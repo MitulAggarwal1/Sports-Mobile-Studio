@@ -13,8 +13,8 @@ data class CameraEndpoint(
 
 data class GolfCamSettings(
     val operatingMode: OperatingMode = OperatingMode.DEMO,
-    val face: CameraEndpoint = CameraEndpoint("golfcam1.local"),
-    val dtl: CameraEndpoint = CameraEndpoint("golfcam2.local"),
+    val face: CameraEndpoint = CameraEndpoint(""),
+    val dtl: CameraEndpoint = CameraEndpoint(""),
     val recordingDurationSeconds: Int = 10
 ) {
     fun devices() = listOf(

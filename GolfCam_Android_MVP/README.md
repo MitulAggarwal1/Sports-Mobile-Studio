@@ -32,19 +32,20 @@ uses sample videos.
 
 1. Connect the Android phone and both Pi Zeros to the same Wi-Fi network or
    iPhone hotspot.
-2. Confirm `golfcam1.local` and `golfcam2.local` are reachable.
-3. Open **Settings** in GolfCam.
-4. Select **Real cameras over SSH**.
-5. Select **Import private key** and choose the private `id_ed25519` file, not
+2. Open **Settings** in GolfCam.
+3. Select **Real cameras over SSH**.
+4. Select **Import private key** and choose the private `id_ed25519` file, not
    `id_ed25519.pub`. Its public key must already be in
    `/home/golf/.ssh/authorized_keys` on both Pis. Password-protected keys are not
    supported by this prototype.
-6. Test each camera. On first contact, compare and approve the displayed
+5. Test both cameras. GolfCam detects the active IPv4 subnet, scans SSH port 22,
+   authenticates responsive devices, and identifies `golfcam1` and `golfcam2`
+   by running `hostname`. On first contact, compare and approve the displayed
    SHA-256 fingerprint. You can obtain the Pi fingerprint with:
 
    `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`
 
-7. Save settings. Recording is enabled only after both cameras pass SSH,
+6. Save settings. Recording is enabled only after both cameras pass SSH,
    Camera Module 3, executable, and directory checks.
 
 The imported private key is AES-GCM encrypted using an Android Keystore key and
@@ -66,8 +67,8 @@ Captures are private to the app under:
 
 ## Troubleshooting
 
-- **A .local host is not found:** confirm all three devices use the same network.
-  A temporary IP can be entered in Settings; no IP is hardcoded.
+- **Cameras are not discovered:** confirm all three devices use the same Wi-Fi
+  subnet, SSH is running on port 22, and the imported key authenticates both Pis.
 - **Connection timeout:** verify the Pi is powered, SSH is running, and hotspot
   client isolation is not blocking peer traffic.
 - **Authentication failed:** import the matching private key and confirm its
@@ -81,8 +82,8 @@ Captures are private to the app under:
 - **SFTP failed:** keep the app open, check Wi-Fi signal, and retry. Partial files
   are deleted automatically.
 
-An emulator may not resolve hotspot `.local` names or reach the Pis. Use a
-physical Android phone on the same network for hardware validation.
+An emulator may not be bridged onto the camera subnet. Use a physical Android
+phone on the same network for hardware validation.
 
 ## Verification
 

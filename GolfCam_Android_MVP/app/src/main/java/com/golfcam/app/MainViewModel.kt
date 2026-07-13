@@ -27,13 +27,18 @@ sealed interface AppState {
     data class Error(val message: String) : AppState
 }
 
-data class PendingHostKey(val host: String, val port: Int, val fingerprint: String)
+data class PendingHostKey(
+    val deviceId: String,
+    val host: String,
+    val fingerprint: String
+)
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsRepository = SettingsRepository(application)
     private val privateKeyStore = PrivateKeyStore(application)
     private val hostKeyStore = HostKeyStore(application)
     private val transport = SshCameraTransport(privateKeyStore, hostKeyStore)
+    private val discoveryService = CameraDiscoveryService(application, privateKeyStore)
 
     private val _state = MutableStateFlow<AppState>(AppState.Discovering)
     val state: StateFlow<AppState> = _state.asStateFlow()
@@ -57,14 +62,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepository.settings.collect { latestSettings = it }
         }
-        discover()
+        viewModelScope.launch {
+            latestSettings = settingsRepository.settings.first()
+            discover()
+        }
     }
 
     fun discover() {
         viewModelScope.launch {
             _state.value = AppState.Discovering
-            val current = latestSettings
-            runCatching { repository(current).discover() }
+            runCatching {
+                val current = resolveCameraAddresses(latestSettings)
+                repository(current).discover()
+            }
                 .onSuccess { _state.value = AppState.Ready(it) }
                 .onFailure { _state.value = AppState.Error(userMessage(it)) }
         }
@@ -81,9 +91,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            val current = latestSettings
-            val duration = current.recordingDurationSeconds
             try {
+                val current = if (latestSettings.operatingMode == OperatingMode.SSH) {
+                    resolveCameraAddresses(latestSettings)
+                } else latestSettings
+                val duration = current.recordingDurationSeconds
                 val capture = async {
                     repository(current).startRecording(duration) { progress ->
                         when (progress) {
@@ -155,9 +167,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun testCamera(role: CameraRole) {
         viewModelScope.launch {
             _testResults.update { it + (role to "Checking…") }
-            val current = latestSettings
-            val device = current.devices().first { it.role == role }
             try {
+                val current = resolveCameraAddresses(latestSettings)
+                val device = current.devices().first { it.role == role }
                 transport.open(device).use { session ->
                     val result = session.execute(
                         "hostname; rpicam-vid --list-cameras 2>&1; command -v ffmpeg",
@@ -169,7 +181,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _testResults.update { it + (role to "Connected • Camera detected • Ready") }
             } catch (confirmation: HostKeyConfirmationRequiredException) {
-                _pendingHostKey.value = PendingHostKey(device.host, device.port, confirmation.fingerprint)
+                _pendingHostKey.value = PendingHostKey(
+                    confirmation.deviceId,
+                    confirmation.host,
+                    confirmation.fingerprint
+                )
                 _testResults.update { it + (role to "Host identity confirmation required") }
             } catch (error: Throwable) {
                 _testResults.update { it + (role to userMessage(error)) }
@@ -179,7 +195,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun approveHostKey() {
         val pending = _pendingHostKey.value ?: return
-        hostKeyStore.approve(pending.host, pending.port, pending.fingerprint)
+        hostKeyStore.approve(pending.deviceId, pending.fingerprint)
         _pendingHostKey.value = null
     }
 
@@ -192,6 +208,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             value,
             transport
         )
+
+    private suspend fun resolveCameraAddresses(value: GolfCamSettings): GolfCamSettings {
+        if (value.operatingMode != OperatingMode.SSH) return value
+        val discovered = discoveryService.discover(value)
+        val resolved = value.copy(
+            face = value.face.copy(host = discovered.faceIp),
+            dtl = value.dtl.copy(host = discovered.dtlIp)
+        )
+        latestSettings = resolved
+        settingsRepository.cacheDiscoveredAddresses(discovered.faceIp, discovered.dtlIp)
+        return resolved
+    }
 
     private fun userMessage(error: Throwable): String {
         val root = generateSequence(error) { it.cause }.last()

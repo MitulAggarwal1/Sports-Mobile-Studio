@@ -154,11 +154,9 @@ private fun EndpointEditor(
     ElevatedCard(modifier) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(
-                endpoint.host,
-                { onChange(endpoint.copy(host = it)) },
-                label = { Text("Host or temporary IP") },
-                singleLine = true
+            Text(
+                "Discovered address: ${endpoint.host.ifBlank { "Not discovered yet" }}",
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(

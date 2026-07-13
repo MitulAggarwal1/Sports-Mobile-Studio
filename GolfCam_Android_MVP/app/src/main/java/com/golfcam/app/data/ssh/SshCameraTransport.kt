@@ -23,7 +23,7 @@ class SshCameraTransport(
         if (!privateKeyStore.isConfigured()) throw SshKeyNotConfiguredException()
         runCatching { InetAddress.getByName(device.host) }.getOrElse {
             throw IllegalStateException(
-                "Could not resolve ${device.host}. Confirm the phone and cameras are on the same network, or enter a temporary IP in Settings.",
+                "Could not reach the discovered camera address. Confirm the phone and cameras are on the same network, then retry discovery.",
                 it
             )
         }
@@ -37,7 +37,7 @@ class SshCameraTransport(
             override fun verify(hostname: String, port: Int, key: PublicKey): Boolean {
                 val fingerprint = fingerprint(key)
                 observedFingerprint = fingerprint
-                val approved = hostKeyStore.approvedFingerprint(device.host, device.port)
+                val approved = hostKeyStore.approvedFingerprint(device.id)
                 keyChanged = approved != null && approved != fingerprint
                 return approved == fingerprint
             }
@@ -49,9 +49,9 @@ class SshCameraTransport(
             client.connect(device.host, device.port)
         } catch (error: Throwable) {
             client.close()
-            if (keyChanged) throw HostKeyChangedException(device.host)
+            if (keyChanged) throw HostKeyChangedException(device.displayName)
             observedFingerprint?.let {
-                throw HostKeyConfirmationRequiredException(device.host, it)
+                throw HostKeyConfirmationRequiredException(device.id, device.host, it)
             }
             throw error
         }

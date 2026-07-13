@@ -11,9 +11,10 @@ class SshKeyNotConfiguredException :
     IllegalStateException("SSH key not configured. Import your private key in Settings.")
 
 class HostKeyConfirmationRequiredException(
+    val deviceId: String,
     val host: String,
     val fingerprint: String
 ) : SecurityException("Confirm the SSH host key for $host in Settings.")
 
-class HostKeyChangedException(val host: String) :
-    SecurityException("The SSH host key for $host has changed. Connection was blocked.")
+class HostKeyChangedException(val deviceName: String) :
+    SecurityException("The SSH host key for $deviceName has changed. Connection was blocked.")

@@ -15,12 +15,12 @@ class SettingsRepository(private val context: Context) {
                 OperatingMode.valueOf(p[Keys.MODE] ?: OperatingMode.DEMO.name)
             }.getOrDefault(OperatingMode.DEMO),
             face = CameraEndpoint(
-                p[Keys.FACE_HOST] ?: "golfcam1.local",
+                p[Keys.FACE_HOST] ?: "",
                 p[Keys.FACE_PORT] ?: 22,
                 p[Keys.FACE_USER] ?: "golf"
             ),
             dtl = CameraEndpoint(
-                p[Keys.DTL_HOST] ?: "golfcam2.local",
+                p[Keys.DTL_HOST] ?: "",
                 p[Keys.DTL_PORT] ?: 22,
                 p[Keys.DTL_USER] ?: "golf"
             ),
@@ -31,10 +31,10 @@ class SettingsRepository(private val context: Context) {
     suspend fun save(value: GolfCamSettings) {
         context.golfCamDataStore.edit { p ->
             p[Keys.MODE] = value.operatingMode.name
-            p[Keys.FACE_HOST] = value.face.host.trim()
+            value.face.host.trim().takeIf { it.isNotBlank() }?.let { p[Keys.FACE_HOST] = it }
             p[Keys.FACE_PORT] = value.face.port
             p[Keys.FACE_USER] = value.face.username.trim()
-            p[Keys.DTL_HOST] = value.dtl.host.trim()
+            value.dtl.host.trim().takeIf { it.isNotBlank() }?.let { p[Keys.DTL_HOST] = it }
             p[Keys.DTL_PORT] = value.dtl.port
             p[Keys.DTL_USER] = value.dtl.username.trim()
             p[Keys.DURATION] = value.recordingDurationSeconds
@@ -43,6 +43,20 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun restoreDefaults() {
         context.golfCamDataStore.edit { it.clear() }
+    }
+
+    suspend fun cacheDiscoveredAddresses(faceIp: String, dtlIp: String) {
+        context.golfCamDataStore.edit { p ->
+            p[Keys.FACE_HOST] = faceIp
+            p[Keys.DTL_HOST] = dtlIp
+        }
+    }
+
+    suspend fun clearCachedAddresses() {
+        context.golfCamDataStore.edit { p ->
+            p.remove(Keys.FACE_HOST)
+            p.remove(Keys.DTL_HOST)
+        }
     }
 
     private object Keys {
