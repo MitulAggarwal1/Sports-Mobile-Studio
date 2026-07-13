@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.schmizz.sshj.SSHClient
+import net.schmizz.sshj.DefaultConfig
 import net.schmizz.sshj.transport.verification.HostKeyVerifier
 import java.net.Inet4Address
 import java.net.InetSocketAddress
@@ -93,7 +94,11 @@ internal class AndroidSshHostnameProbe(
     private val privateKeyStore: PrivateKeyStore
 ) : SshHostnameProbe {
     override suspend fun hostname(ip: String): HostnameProbeResult = withContext(Dispatchers.IO) {
-        val client = SSHClient().apply {
+        SshCryptoProvider.prepare()
+        val config = DefaultConfig()
+        SshCryptoProvider.configure(config)
+        val client = SSHClient(config)
+        client.apply {
             socketFactory = environment.socketFactory()
             connectTimeout = 5_000
             timeout = 8_000

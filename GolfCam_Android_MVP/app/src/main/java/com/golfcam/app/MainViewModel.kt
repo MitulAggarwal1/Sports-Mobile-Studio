@@ -40,7 +40,11 @@ data class ManualSshDiagnostics(
     val commandExitCode: Int? = null,
     val stdout: String = "",
     val stderr: String = "",
-    val error: String? = null
+    val error: String? = null,
+    val androidApiLevel: Int? = null,
+    val selectedProvider: String? = null,
+    val configuredKex: String? = null,
+    val negotiatedKex: String? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -220,16 +224,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         var authenticated = false
         try {
-            val result = manualSshTester.test(device) {
+            val testResult = manualSshTester.test(device) { crypto, negotiatedKex ->
                 authenticated = true
                 _manualSshDiagnostics.update {
                     it + (role to ManualSshDiagnostics(
                         targetIp = device.host,
                         sshConnected = true,
-                        authenticationSuccessful = true
+                        authenticationSuccessful = true,
+                        androidApiLevel = crypto?.androidApiLevel,
+                        selectedProvider = crypto?.selectedProvider,
+                        configuredKex = crypto?.configuredKex?.firstOrNull(),
+                        negotiatedKex = negotiatedKex
                     ))
                 }
             }
+            val result = testResult.command
             run {
                 val expected = if (role == CameraRole.FACE) "golfcam1" else "golfcam2"
                 val identityMatches = result.exitCode == 0 &&
@@ -242,6 +251,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         commandExitCode = result.exitCode,
                         stdout = result.stdout,
                         stderr = result.stderr,
+                        androidApiLevel = testResult.crypto?.androidApiLevel,
+                        selectedProvider = testResult.crypto?.selectedProvider,
+                        configuredKex = testResult.crypto?.configuredKex?.firstOrNull(),
+                        negotiatedKex = testResult.negotiatedKex,
                         error = if (identityMatches) null
                             else "Hostname did not identify the expected camera ($expected)."
                     ))
@@ -270,6 +283,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _testResults.update { it + (role to "Host identity confirmation required") }
         } catch (error: Throwable) {
             val authFailed = error.message?.contains("authentication", ignoreCase = true) == true
+            val crypto = SshCryptoProvider.diagnostics()
             _manualSshDiagnostics.update {
                 it + (role to ManualSshDiagnostics(
                     targetIp = device.host,
@@ -279,6 +293,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         authFailed -> false
                         else -> null
                     },
+                    androidApiLevel = crypto?.androidApiLevel,
+                    selectedProvider = crypto?.selectedProvider,
+                    configuredKex = crypto?.configuredKex?.firstOrNull(),
                     error = userMessage(error)
                 ))
             }

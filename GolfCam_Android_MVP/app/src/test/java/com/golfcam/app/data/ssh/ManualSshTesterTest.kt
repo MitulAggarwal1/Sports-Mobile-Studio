@@ -48,7 +48,7 @@ class ManualSshTesterTest {
 
         assertEquals(listOf("192.168.10.44"), opened)
         assertEquals(listOf("hostname"), commands)
-        assertEquals(0, result.exitCode)
-        assertTrue(result.stdout.contains("golfcam1"))
+        assertEquals(0, result.command.exitCode)
+        assertTrue(result.command.stdout.contains("golfcam1"))
     }
 }

@@ -10,6 +10,8 @@ interface CameraTransport {
 
 interface CameraTransportSession : Closeable {
     val device: CameraDevice
+    val cryptoDiagnostics: SshCryptoDiagnostics? get() = null
+    val negotiatedKex: String? get() = null
     suspend fun execute(command: String, timeoutSeconds: Long): SshCommandResult
     suspend fun download(remotePath: String, destinationPart: File)
 }

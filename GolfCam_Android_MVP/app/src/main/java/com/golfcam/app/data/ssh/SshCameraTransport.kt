@@ -7,6 +7,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import net.schmizz.sshj.SSHClient
+import net.schmizz.sshj.DefaultConfig
 import net.schmizz.sshj.common.Buffer
 import net.schmizz.sshj.transport.verification.HostKeyVerifier
 import java.io.File
@@ -27,7 +28,16 @@ class SshCameraTransport(
                 it
             )
         }
-        val client = SSHClient().apply {
+        SshCryptoProvider.prepare()
+        val config = DefaultConfig()
+        val cryptoDiagnostics = SshCryptoProvider.configure(config)
+        val client = SSHClient(config)
+        var negotiatedKex: String? = null
+        client.transport.addAlgorithmsVerifier { algorithms ->
+            negotiatedKex = algorithms.keyExchangeAlgorithm
+            true
+        }
+        client.apply {
             connectTimeout = 15_000
             timeout = 120_000
         }
@@ -63,7 +73,7 @@ class SshCameraTransport(
             client.close()
             throw IllegalStateException("SSH authentication failed for ${device.displayName}. Check the imported private key.", error)
         }
-        SshCameraSession(device, client)
+        SshCameraSession(device, client, cryptoDiagnostics, negotiatedKex)
     }
 
     private fun fingerprint(key: PublicKey): String {
@@ -75,7 +85,9 @@ class SshCameraTransport(
 
 private class SshCameraSession(
     override val device: CameraDevice,
-    private val client: SSHClient
+    private val client: SSHClient,
+    override val cryptoDiagnostics: SshCryptoDiagnostics,
+    override val negotiatedKex: String?
 ) : CameraTransportSession {
     override suspend fun execute(command: String, timeoutSeconds: Long): SshCommandResult =
         withContext(Dispatchers.IO) {

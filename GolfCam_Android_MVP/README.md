@@ -67,6 +67,16 @@ shows SSH connection state, authentication state, exit code, stdout, and stderr.
 Clear both manual overrides to re-enable cached-address checks and automatic
 subnet discovery.
 
+### Android SSH cryptography
+
+SSHJ 0.40.0 is aligned to Bouncy Castle 1.80.2. Android's older built-in
+provider also uses the name `BC`, so the app replaces that conflicting
+registration with the packaged 1.80.2 provider before creating an SSH
+connection. It self-tests X25519; if unavailable, X25519/Curve25519 hybrid KEX
+factories are removed and SSHJ negotiates a supported ECDH/Diffie-Hellman
+alternative with OpenSSH. Manual SSH diagnostics show the Android API, selected
+provider, preferred KEX, and negotiated KEX.
+
 The imported private key is AES-GCM encrypted using an Android Keystore key and
 stored in app-private internal storage. Removing the key deletes both the
 encrypted file and its Keystore key.
