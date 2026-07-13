@@ -8,8 +8,11 @@ enum class OperatingMode { DEMO, SSH }
 data class CameraEndpoint(
     val host: String,
     val port: Int = 22,
-    val username: String = "golf"
-)
+    val username: String = "golf",
+    val manualHost: String = ""
+) {
+    val effectiveHost: String get() = manualHost.ifBlank { host }
+}
 
 data class GolfCamSettings(
     val operatingMode: OperatingMode = OperatingMode.DEMO,
@@ -18,7 +21,7 @@ data class GolfCamSettings(
     val recordingDurationSeconds: Int = 10
 ) {
     fun devices() = listOf(
-        CameraDevice("face", "GolfCam Face-On", CameraRole.FACE, face.host, face.port, face.username),
-        CameraDevice("dtl", "GolfCam Down-the-Line", CameraRole.DTL, dtl.host, dtl.port, dtl.username)
+        CameraDevice("face", "GolfCam Face-On", CameraRole.FACE, face.effectiveHost, face.port, face.username),
+        CameraDevice("dtl", "GolfCam Down-the-Line", CameraRole.DTL, dtl.effectiveHost, dtl.port, dtl.username)
     )
 }

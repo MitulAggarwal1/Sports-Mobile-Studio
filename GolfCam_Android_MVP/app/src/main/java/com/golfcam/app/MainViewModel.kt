@@ -33,11 +33,22 @@ data class PendingHostKey(
     val fingerprint: String
 )
 
+data class ManualSshDiagnostics(
+    val targetIp: String,
+    val sshConnected: Boolean? = null,
+    val authenticationSuccessful: Boolean? = null,
+    val commandExitCode: Int? = null,
+    val stdout: String = "",
+    val stderr: String = "",
+    val error: String? = null
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsRepository = SettingsRepository(application)
     private val privateKeyStore = PrivateKeyStore(application)
     private val hostKeyStore = HostKeyStore(application)
     private val transport = SshCameraTransport(privateKeyStore, hostKeyStore)
+    private val manualSshTester = ManualSshTester(transport)
     private val discoveryService = CameraDiscoveryService(application, privateKeyStore)
     val discoveryDiagnostics = discoveryService.diagnostics
 
@@ -57,6 +68,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val testResults = _testResults.asStateFlow()
     private val _pendingHostKey = MutableStateFlow<PendingHostKey?>(null)
     val pendingHostKey = _pendingHostKey.asStateFlow()
+    private val _manualSshDiagnostics =
+        MutableStateFlow<Map<CameraRole, ManualSshDiagnostics>>(emptyMap())
+    val manualSshDiagnostics = _manualSshDiagnostics.asStateFlow()
     private val captureInProgress = AtomicBoolean(false)
 
     init {
@@ -168,6 +182,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun testCamera(role: CameraRole) {
         viewModelScope.launch {
             _testResults.update { it + (role to "Checking…") }
+            val endpoint = if (role == CameraRole.FACE) latestSettings.face else latestSettings.dtl
+            if (endpoint.manualHost.isNotBlank()) {
+                testManualAddress(role, latestSettings)
+                return@launch
+            }
             try {
                 val current = resolveCameraAddresses(latestSettings)
                 val device = current.devices().first { it.role == role }
@@ -194,6 +213,79 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun testManualAddress(role: CameraRole, settings: GolfCamSettings) {
+        val device = settings.devices().first { it.role == role }
+        _manualSshDiagnostics.update {
+            it + (role to ManualSshDiagnostics(targetIp = device.host))
+        }
+        var authenticated = false
+        try {
+            val result = manualSshTester.test(device) {
+                authenticated = true
+                _manualSshDiagnostics.update {
+                    it + (role to ManualSshDiagnostics(
+                        targetIp = device.host,
+                        sshConnected = true,
+                        authenticationSuccessful = true
+                    ))
+                }
+            }
+            run {
+                val expected = if (role == CameraRole.FACE) "golfcam1" else "golfcam2"
+                val identityMatches = result.exitCode == 0 &&
+                    result.stdout.contains(expected, ignoreCase = true)
+                _manualSshDiagnostics.update {
+                    it + (role to ManualSshDiagnostics(
+                        targetIp = device.host,
+                        sshConnected = true,
+                        authenticationSuccessful = true,
+                        commandExitCode = result.exitCode,
+                        stdout = result.stdout,
+                        stderr = result.stderr,
+                        error = if (identityMatches) null
+                            else "Hostname did not identify the expected camera ($expected)."
+                    ))
+                }
+                _testResults.update {
+                    it + (role to if (identityMatches) {
+                        "SSH connected • Authentication successful • Hostname verified"
+                    } else {
+                        "Connected, but hostname did not match $expected"
+                    })
+                }
+            }
+        } catch (confirmation: HostKeyConfirmationRequiredException) {
+            _pendingHostKey.value = PendingHostKey(
+                confirmation.deviceId,
+                confirmation.host,
+                confirmation.fingerprint
+            )
+            _manualSshDiagnostics.update {
+                it + (role to ManualSshDiagnostics(
+                    targetIp = device.host,
+                    sshConnected = true,
+                    error = "Host identity confirmation required."
+                ))
+            }
+            _testResults.update { it + (role to "Host identity confirmation required") }
+        } catch (error: Throwable) {
+            val authFailed = error.message?.contains("authentication", ignoreCase = true) == true
+            _manualSshDiagnostics.update {
+                it + (role to ManualSshDiagnostics(
+                    targetIp = device.host,
+                    sshConnected = authenticated || authFailed,
+                    authenticationSuccessful = when {
+                        authenticated -> true
+                        authFailed -> false
+                        else -> null
+                    },
+                    error = userMessage(error)
+                ))
+            }
+            _testResults.update { it + (role to userMessage(error)) }
+        }
+    }
+
     fun approveHostKey() {
         val pending = _pendingHostKey.value ?: return
         hostKeyStore.approve(pending.deviceId, pending.fingerprint)
@@ -212,6 +304,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun resolveCameraAddresses(value: GolfCamSettings): GolfCamSettings {
         if (value.operatingMode != OperatingMode.SSH) return value
+        if (value.face.manualHost.isNotBlank() || value.dtl.manualHost.isNotBlank()) {
+            return value
+        }
         val discovered = discoveryService.discover(value)
         val resolved = value.copy(
             face = value.face.copy(host = discovered.faceIp),

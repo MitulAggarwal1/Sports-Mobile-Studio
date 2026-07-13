@@ -16,6 +16,7 @@ fun GolfCamApp(
     testResults: Map<CameraRole, String>,
     pendingHostKey: PendingHostKey?,
     discoveryDiagnostics: DiscoveryDiagnostics,
+    manualSshDiagnostics: Map<CameraRole, ManualSshDiagnostics>,
     onDiscover: () -> Unit,
     onRecord: () -> Unit,
     onBackToCameras: () -> Unit,
@@ -32,6 +33,7 @@ fun GolfCamApp(
     if (showSettings) {
         SettingsScreen(
             settings, keyConfigured, testResults, pendingHostKey, discoveryDiagnostics,
+            manualSshDiagnostics,
             onCloseSettings, onSaveSettings, onImportKey, onRemoveKey,
             onTestCamera, onApproveHostKey, onResetFingerprints, onRestoreDefaults
         )

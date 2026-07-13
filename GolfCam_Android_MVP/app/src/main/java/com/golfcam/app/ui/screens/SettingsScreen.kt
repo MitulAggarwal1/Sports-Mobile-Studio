@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.golfcam.app.PendingHostKey
+import com.golfcam.app.ManualSshDiagnostics
 import com.golfcam.app.data.settings.CameraEndpoint
 import com.golfcam.app.data.settings.GolfCamSettings
 import com.golfcam.app.data.settings.OperatingMode
@@ -28,6 +29,7 @@ fun SettingsScreen(
     testResults: Map<CameraRole, String>,
     pendingHostKey: PendingHostKey?,
     diagnostics: DiscoveryDiagnostics,
+    manualDiagnostics: Map<CameraRole, ManualSshDiagnostics>,
     onBack: () -> Unit,
     onSave: (GolfCamSettings) -> Unit,
     onImportKey: (android.net.Uri) -> Unit,
@@ -86,6 +88,7 @@ fun SettingsScreen(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 EndpointEditor(
                     "Face-On camera", draft.face, testResults[CameraRole.FACE],
+                    manualDiagnostics[CameraRole.FACE],
                     { draft = draft.copy(face = it) },
                     {
                         onSave(draft)
@@ -95,6 +98,7 @@ fun SettingsScreen(
                 )
                 EndpointEditor(
                     "Down-the-Line camera", draft.dtl, testResults[CameraRole.DTL],
+                    manualDiagnostics[CameraRole.DTL],
                     { draft = draft.copy(dtl = it) },
                     {
                         onSave(draft)
@@ -150,6 +154,7 @@ private fun EndpointEditor(
     title: String,
     endpoint: CameraEndpoint,
     result: String?,
+    manualDiagnostics: ManualSshDiagnostics?,
     onChange: (CameraEndpoint) -> Unit,
     onTest: () -> Unit,
     modifier: Modifier
@@ -162,8 +167,8 @@ private fun EndpointEditor(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             OutlinedTextField(
-                value = endpoint.host,
-                onValueChange = { onChange(endpoint.copy(host = it.trim())) },
+                value = endpoint.manualHost,
+                onValueChange = { onChange(endpoint.copy(manualHost = it.trim())) },
                 label = { Text("Manual IP override (optional)") },
                 placeholder = { Text("Automatically discovered") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -188,8 +193,32 @@ private fun EndpointEditor(
             }
             Button(onClick = onTest) { Text("Test connection") }
             result?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            manualDiagnostics?.let { ManualSshResult(it) }
         }
     }
+}
+
+@Composable
+private fun ManualSshResult(result: ManualSshDiagnostics) {
+    HorizontalDivider()
+    Text("Manual SSH result", style = MaterialTheme.typography.titleSmall)
+    Text("Target: ${result.targetIp}")
+    Text("SSH connected: ${result.sshConnected.asStatus()}")
+    Text("Authentication successful: ${result.authenticationSuccessful.asStatus()}")
+    Text("Command exit code: ${result.commandExitCode?.toString() ?: "Not run"}")
+    Text("stdout:", style = MaterialTheme.typography.labelMedium)
+    Text(result.stdout.ifBlank { "(empty)" }, style = MaterialTheme.typography.bodySmall)
+    Text("stderr:", style = MaterialTheme.typography.labelMedium)
+    Text(result.stderr.ifBlank { "(empty)" }, style = MaterialTheme.typography.bodySmall)
+    result.error?.let {
+        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+private fun Boolean?.asStatus() = when (this) {
+    true -> "Yes"
+    false -> "No"
+    null -> "Not attempted"
 }
 
 @Composable

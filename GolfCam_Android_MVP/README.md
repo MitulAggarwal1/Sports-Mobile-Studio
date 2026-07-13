@@ -58,6 +58,15 @@ The temporary developer diagnostics card reports the phone IPv4 address, prefix,
 subnet, candidate and scanned counts, port 22 matches, SSH authentication
 failures, and all hostnames returned during the scan.
 
+### Manual IP diagnosis
+
+Entering a **Manual IP override** disables automatic discovery for that camera
+setup. The Test connection action connects only to the entered address,
+authenticates with the imported key, and executes only `hostname`. The card
+shows SSH connection state, authentication state, exit code, stdout, and stderr.
+Clear both manual overrides to re-enable cached-address checks and automatic
+subnet discovery.
+
 The imported private key is AES-GCM encrypted using an Android Keystore key and
 stored in app-private internal storage. Removing the key deletes both the
 encrypted file and its Keystore key.
