@@ -1,0 +1,113 @@
+package com.golfcam.app.ui.screens
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BatteryFull
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.golfcam.app.domain.CameraRole
+import com.golfcam.app.domain.CameraUnit
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CameraScreen(
+    cameras: List<CameraUnit>,
+    discovering: Boolean,
+    onDiscover: () -> Unit,
+    onRecord: () -> Unit
+) {
+    val ready = CameraRole.entries.all { role ->
+        cameras.any { it.role == role && it.connected }
+    }
+    Scaffold(topBar = {
+        TopAppBar(
+            title = {
+                Column {
+                    Text("GOLFCAM", style = MaterialTheme.typography.titleLarge)
+                    Text("Dual-angle swing capture", style = MaterialTheme.typography.labelMedium)
+                }
+            },
+            actions = {
+                TextButton(onClick = onDiscover, enabled = !discovering) {
+                    Icon(Icons.Default.Refresh, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Scan")
+                }
+            }
+        )
+    }) { padding ->
+        Column(
+            Modifier.fillMaxSize().padding(padding).padding(horizontal = 24.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column {
+                    Text("Camera setup", style = MaterialTheme.typography.headlineMedium)
+                    Text(
+                        if (ready) "Both camera angles are ready."
+                        else "Power on both cameras and connect this phone to the same hotspot.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                AssistChip(onClick = {}, label = { Text(if (ready) "READY" else "2 CAMERAS REQUIRED") })
+            }
+            if (discovering) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(Modifier.height(12.dp))
+                        Text("Discovering GolfCam units…")
+                    }
+                }
+            } else {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    CameraRole.entries.forEach { role ->
+                        CameraCard(
+                            camera = cameras.firstOrNull { it.role == role },
+                            role = role,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                    }
+                }
+            }
+            Button(
+                onClick = onRecord,
+                enabled = ready,
+                modifier = Modifier.fillMaxWidth().height(64.dp)
+            ) {
+                Icon(Icons.Default.CameraAlt, null)
+                Spacer(Modifier.width(10.dp))
+                Text("RECORD SWING", style = MaterialTheme.typography.titleLarge)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraCard(camera: CameraUnit?, role: CameraRole, modifier: Modifier = Modifier) {
+    ElevatedCard(modifier) {
+        Column(Modifier.fillMaxSize().padding(22.dp), verticalArrangement = Arrangement.SpaceBetween) {
+            Column {
+                Text(role.title, style = MaterialTheme.typography.headlineSmall)
+                Text(camera?.displayName ?: "Not found", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                camera?.let { Text(it.host, style = MaterialTheme.typography.labelMedium) }
+            }
+            if (camera != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.BatteryFull, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("${camera.batteryPercent}%", style = MaterialTheme.typography.headlineSmall)
+                }
+            }
+            AssistChip(
+                onClick = {},
+                label = { Text(if (camera?.connected == true) "Connected" else "Disconnected") }
+            )
+        }
+    }
+}
