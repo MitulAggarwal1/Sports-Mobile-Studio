@@ -48,6 +48,16 @@ uses sample videos.
 6. Save settings. Recording is enabled only after both cameras pass SSH,
    Camera Module 3, executable, and directory checks.
 
+Discovery uses the prefix reported by Android `LinkProperties`, probes TCP port
+22 with sockets bound to the active Wi-Fi `Network`, and identifies responsive
+devices with the SSH `hostname` command. Saved addresses are tested first and a
+subnet scan starts automatically if either saved camera fails. Settings retains
+an optional manual IP override for diagnosis.
+
+The temporary developer diagnostics card reports the phone IPv4 address, prefix,
+subnet, candidate and scanned counts, port 22 matches, SSH authentication
+failures, and all hostnames returned during the scan.
+
 The imported private key is AES-GCM encrypted using an Android Keystore key and
 stored in app-private internal storage. Removing the key deletes both the
 encrypted file and its Keystore key.

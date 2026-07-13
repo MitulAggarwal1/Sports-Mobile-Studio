@@ -39,6 +39,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val hostKeyStore = HostKeyStore(application)
     private val transport = SshCameraTransport(privateKeyStore, hostKeyStore)
     private val discoveryService = CameraDiscoveryService(application, privateKeyStore)
+    val discoveryDiagnostics = discoveryService.diagnostics
 
     private val _state = MutableStateFlow<AppState>(AppState.Discovering)
     val state: StateFlow<AppState> = _state.asStateFlow()

@@ -23,6 +23,7 @@ class MainActivity : ComponentActivity() {
                 val keyConfigured by viewModel.keyConfigured.collectAsStateWithLifecycle()
                 val testResults by viewModel.testResults.collectAsStateWithLifecycle()
                 val pendingHostKey by viewModel.pendingHostKey.collectAsStateWithLifecycle()
+                val discoveryDiagnostics by viewModel.discoveryDiagnostics.collectAsStateWithLifecycle()
                 GolfCamApp(
                     state = state,
                     showSettings = showSettings,
@@ -30,6 +31,7 @@ class MainActivity : ComponentActivity() {
                     keyConfigured = keyConfigured,
                     testResults = testResults,
                     pendingHostKey = pendingHostKey,
+                    discoveryDiagnostics = discoveryDiagnostics,
                     onDiscover = viewModel::discover,
                     onRecord = viewModel::record,
                     onBackToCameras = viewModel::returnToCameras,

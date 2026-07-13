@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import com.golfcam.app.*
 import com.golfcam.app.data.settings.GolfCamSettings
 import com.golfcam.app.domain.CameraRole
+import com.golfcam.app.data.ssh.DiscoveryDiagnostics
 import com.golfcam.app.ui.screens.*
 
 @Composable
@@ -14,6 +15,7 @@ fun GolfCamApp(
     keyConfigured: Boolean,
     testResults: Map<CameraRole, String>,
     pendingHostKey: PendingHostKey?,
+    discoveryDiagnostics: DiscoveryDiagnostics,
     onDiscover: () -> Unit,
     onRecord: () -> Unit,
     onBackToCameras: () -> Unit,
@@ -29,15 +31,19 @@ fun GolfCamApp(
 ) {
     if (showSettings) {
         SettingsScreen(
-            settings, keyConfigured, testResults, pendingHostKey,
+            settings, keyConfigured, testResults, pendingHostKey, discoveryDiagnostics,
             onCloseSettings, onSaveSettings, onImportKey, onRemoveKey,
             onTestCamera, onApproveHostKey, onResetFingerprints, onRestoreDefaults
         )
         return
     }
     when (state) {
-        AppState.Discovering -> CameraScreen(emptyList(), true, onDiscover, onRecord, onOpenSettings)
-        is AppState.Ready -> CameraScreen(state.cameras, false, onDiscover, onRecord, onOpenSettings)
+        AppState.Discovering -> CameraScreen(
+            emptyList(), true, onDiscover, onRecord, onOpenSettings, discoveryDiagnostics.statusText
+        )
+        is AppState.Ready -> CameraScreen(
+            state.cameras, false, onDiscover, onRecord, onOpenSettings, discoveryDiagnostics.statusText
+        )
         is AppState.Recording -> RecordingScreen(state.cameras, state.secondsRemaining)
         is AppState.Working -> RecordingScreen(
             state.cameras, 0, preparingReview = true, title = state.title, detail = state.detail

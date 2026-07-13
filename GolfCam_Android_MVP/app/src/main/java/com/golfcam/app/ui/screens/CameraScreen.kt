@@ -21,7 +21,8 @@ fun CameraScreen(
     discovering: Boolean,
     onDiscover: () -> Unit,
     onRecord: () -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    discoveryStatus: String
 ) {
     val ready = CameraRole.entries.all { role ->
         cameras.any { it.role == role && it.ready }
@@ -66,7 +67,7 @@ fun CameraScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator()
                         Spacer(Modifier.height(12.dp))
-                        Text("Discovering GolfCam units…")
+                        Text(discoveryStatus)
                     }
                 }
             } else {

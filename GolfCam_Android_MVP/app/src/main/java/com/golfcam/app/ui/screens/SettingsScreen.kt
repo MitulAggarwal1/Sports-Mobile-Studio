@@ -18,6 +18,7 @@ import com.golfcam.app.data.settings.CameraEndpoint
 import com.golfcam.app.data.settings.GolfCamSettings
 import com.golfcam.app.data.settings.OperatingMode
 import com.golfcam.app.domain.CameraRole
+import com.golfcam.app.data.ssh.DiscoveryDiagnostics
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -26,6 +27,7 @@ fun SettingsScreen(
     keyConfigured: Boolean,
     testResults: Map<CameraRole, String>,
     pendingHostKey: PendingHostKey?,
+    diagnostics: DiscoveryDiagnostics,
     onBack: () -> Unit,
     onSave: (GolfCamSettings) -> Unit,
     onImportKey: (android.net.Uri) -> Unit,
@@ -106,6 +108,7 @@ fun SettingsScreen(
                 onTestCamera(CameraRole.FACE)
                 onTestCamera(CameraRole.DTL)
             }) { Text("Test both cameras") }
+            DiscoveryDiagnosticsPanel(diagnostics)
             HorizontalDivider()
             Text("SSH identity", style = MaterialTheme.typography.titleLarge)
             Text(if (keyConfigured) "Key configured" else "Key not configured")
@@ -158,6 +161,14 @@ private fun EndpointEditor(
                 "Discovered address: ${endpoint.host.ifBlank { "Not discovered yet" }}",
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            OutlinedTextField(
+                value = endpoint.host,
+                onValueChange = { onChange(endpoint.copy(host = it.trim())) },
+                label = { Text("Manual IP override (optional)") },
+                placeholder = { Text("Automatically discovered") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     endpoint.port.toString(),
@@ -177,6 +188,33 @@ private fun EndpointEditor(
             }
             Button(onClick = onTest) { Text("Test connection") }
             result?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+}
+
+@Composable
+private fun DiscoveryDiagnosticsPanel(diagnostics: DiscoveryDiagnostics) {
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Developer discovery diagnostics", style = MaterialTheme.typography.titleMedium)
+            Text("Status: ${diagnostics.statusText}")
+            Text("Phone IPv4: ${diagnostics.phoneIp ?: "Not determined"}")
+            Text("Prefix: ${diagnostics.prefixLength?.let { "/$it" } ?: "Not determined"}")
+            Text("Subnet: ${diagnostics.subnetLabel ?: "Not determined"}")
+            Text("Candidates: ${diagnostics.candidateCount}")
+            Text("Scanned: ${diagnostics.scannedCount}/${diagnostics.candidateCount}")
+            Text("TCP port 22 matches: ${diagnostics.tcpPort22Matches}")
+            Text("SSH authentication failures: ${diagnostics.sshAuthenticationFailures}")
+            Text(
+                "Hostnames: " + diagnostics.discoveredHostnames.entries
+                    .joinToString { "${it.key} → ${it.value}" }
+                    .ifBlank { "None" }
+            )
+            diagnostics.faceIp?.let { Text("Face-On: $it") }
+            diagnostics.dtlIp?.let { Text("DTL: $it") }
+            diagnostics.lastError?.let {
+                Text("Last error: $it", color = MaterialTheme.colorScheme.error)
+            }
         }
     }
 }
