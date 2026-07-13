@@ -1,118 +1,90 @@
 # GolfCam Android MVP
 
-Landscape-first native Android controller and dual-video review app for the
-GolfCam Raspberry Pi prototype.
+Landscape-first Android controller and dual-video review app for two GolfCam
+Raspberry Pi cameras.
 
 ## Architecture
 
-`Compose UI → MainViewModel → CameraRepository → DemoCameraRepository | SshCameraRepository`
+`Compose UI → MainViewModel → CameraRepository → DemoCameraRepository | RestCameraRepository`
 
-The UI has no SSH dependency. The temporary SSH repository can later be replaced
-by a REST repository without changing capture or review screens.
+The UI and review player only depend on `CameraRepository`. Real-camera mode uses
+Retrofit and OkHttp; it does not use SSH, SFTP, private keys, host fingerprints,
+or hostname discovery.
 
-The SSH implementation uses SSHJ 0.40.0, the current stable Maven Central release
-when this prototype was implemented. It supports command execution, OpenSSH
-Ed25519 keys, SFTP, timeouts, and pinned host-key verification.
+## Running the app
 
-## Prototype warning
+1. Open this existing project in Android Studio and let Gradle sync.
+2. Use an emulator with **Demo** mode, which keeps the original sample-video flow.
+3. Use a physical phone on the cameras' Wi-Fi for **Real cameras over REST**.
+4. In Settings, edit the Face-On and DTL base URLs if the Pi addresses changed.
+5. Tap each camera's test button or **Test both REST cameras**.
+6. Save settings. Record becomes available only when `/health` succeeds and
+   `/status` reports the expected role without an error for both cameras.
 
-SSH is for private hardware testing only. It is not the intended production
-camera protocol. No passwords or private keys are included in the source or APK.
+The editable defaults are:
 
-## Android Studio
+- Face-On: `http://192.0.2.11:8080`
+- Down-the-Line: `http://192.0.2.12:8080`
 
-1. Open this directory in Android Studio.
-2. Allow Gradle sync to finish.
-3. Run on an emulator for Demo mode or a physical Android phone for real cameras.
+The prototype cleartext policy permits HTTP only for those two known local
+camera addresses. HTTPS remains available for other edited URLs. If the cameras
+move to different HTTP addresses, update the two domains in
+`app/src/main/res/xml/network_security_config.xml` as well as the in-app URLs.
+Release-wide cleartext traffic remains disabled.
 
-Demo mode remains the default and uses public sample videos. Real SSH mode never
-uses sample videos.
+## REST camera contract
 
-## Real-camera setup
+Both cameras must expose:
 
-1. Connect the Android phone and both Pi Zeros to the same Wi-Fi network or
-   iPhone hotspot.
-2. Open **Settings** in GolfCam.
-3. Select **Real cameras over SSH**.
-4. Select **Import private key** and choose the private `id_ed25519` file, not
-   `id_ed25519.pub`. Its public key must already be in
-   `/home/golf/.ssh/authorized_keys` on both Pis. Password-protected keys are not
-   supported by this prototype.
-5. Test both cameras. GolfCam detects the active IPv4 subnet, scans SSH port 22,
-   authenticates responsive devices, and identifies `golfcam1` and `golfcam2`
-   by running `hostname`. On first contact, compare and approve the displayed
-   SHA-256 fingerprint. You can obtain the Pi fingerprint with:
+- `GET /health`
+- `GET /status`
+- `POST /record`
+- `GET /latest`
+- `GET /download/latest`
+- `POST /reset`
 
-   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`
+The Face-On camera must return role `face`; DTL must return `dtl`.
 
-6. Save settings. Recording is enabled only after both cameras pass SSH,
-   Camera Module 3, executable, and directory checks.
+Record sends `POST /record` concurrently to both cameras with:
 
-Discovery uses the prefix reported by Android `LinkProperties`, probes TCP port
-22 with sockets bound to the active Wi-Fi `Network`, and identifies responsive
-devices with the SSH `hostname` command. Saved addresses are tested first and a
-subnet scan starts automatically if either saved camera fails. Settings retains
-an optional manual IP override for diagnosis.
+```json
+{"durationMs": 10000}
+```
 
-The temporary developer diagnostics card reports the phone IPv4 address, prefix,
-subnet, candidate and scanned counts, port 22 matches, SSH authentication
-failures, and all hostnames returned during the scan.
+Both responses must be HTTP 202 with `accepted=true`. The app then polls both
+status endpoints every 750 ms for up to 45 seconds. A camera error stops the
+flow and is shown without opening review. When both cameras report `state=ready`
+and `latestAvailable=true`, both MP4s download concurrently.
 
-### Manual IP diagnosis
+Downloads use OkHttp streaming and are written to `.part` files. A transient
+failure is retried three times after 1, 2, and 4 seconds; the partial file is
+deleted before every retry. A declared `Content-Length` below 100,000 bytes or a
+downloaded file below 100,000 bytes is rejected. Valid captures are atomically
+promoted to app-private storage:
 
-Entering a **Manual IP override** disables automatic discovery for that camera
-setup. The Test connection action connects only to the entered address,
-authenticates with the imported key, and executes only `hostname`. The card
-shows SSH connection state, authentication state, exit code, stdout, and stderr.
-Clear both manual overrides to re-enable cached-address checks and automatic
-subnet discovery.
+```text
+files/captures/<capture-id>/face.mp4
+files/captures/<capture-id>/dtl.mp4
+```
 
-### Android SSH cryptography
+Those local file URIs are passed to the existing dual-review screen. Real REST
+mode never falls back to internet sample videos.
 
-SSHJ 0.40.0 is aligned to Bouncy Castle 1.80.2. Android's older built-in
-provider also uses the name `BC`, so the app replaces that conflicting
-registration with the packaged 1.80.2 provider before creating an SSH
-connection. It self-tests X25519; if unavailable, X25519/Curve25519 hybrid KEX
-factories are removed and SSHJ negotiates a supported ECDH/Diffie-Hellman
-alternative with OpenSSH. Manual SSH diagnostics show the Android API, selected
-provider, preferred KEX, and negotiated KEX.
+## Camera API checks
 
-The imported private key is AES-GCM encrypted using an Android Keystore key and
-stored in app-private internal storage. Removing the key deletes both the
-encrypted file and its Keystore key.
+From a computer on the same network, these commands are useful before testing
+the Android app:
 
-## Capture workflow
+```powershell
+Invoke-RestMethod http://192.0.2.11:8080/health
+Invoke-RestMethod http://192.0.2.11:8080/status
+Invoke-RestMethod http://192.0.2.12:8080/health
+Invoke-RestMethod http://192.0.2.12:8080/status
+```
 
-The app opens both SSH connections, checks both cameras, removes stale files,
-launches both `rpicam-vid` commands concurrently, converts on each Pi, validates
-both MP4 sizes, and downloads both files concurrently through SFTP. Downloads use
-`.part` files and are promoted only after validation.
-
-Captures are private to the app under:
-
-`files/captures/<capture-id>/face.mp4`
-
-`files/captures/<capture-id>/dtl.mp4`
-
-## Troubleshooting
-
-- **Cameras are not discovered:** confirm all three devices use the same Wi-Fi
-  subnet, SSH is running on port 22, and the imported key authenticates both Pis.
-- **Connection timeout:** verify the Pi is powered, SSH is running, and hotspot
-  client isolation is not blocking peer traffic.
-- **Authentication failed:** import the matching private key and confirm its
-  public key is authorized on both Pis.
-- **Host key changed:** do not reset the fingerprint until you have verified why
-  the Pi identity changed.
-- **Camera unavailable:** run `rpicam-vid --list-cameras` and confirm it reports
-  `imx708`.
-- **Recording missing/too small:** confirm `rpicam-vid`, `ffmpeg`, free space,
-  and write access under `/home/golf`.
-- **SFTP failed:** keep the app open, check Wi-Fi signal, and retry. Partial files
-  are deleted automatically.
-
-An emulator may not be bridged onto the camera subnet. Use a physical Android
-phone on the same network for hardware validation.
+If Android cannot connect, verify that the phone and Pis share the same Wi-Fi,
+the API listens on all interfaces at port 8080, and client isolation is disabled.
+An emulator often cannot route directly to the physical camera subnet.
 
 ## Verification
 
@@ -121,4 +93,6 @@ phone on the same network for hardware validation.
 .\gradlew.bat :app:lintDebug
 ```
 
-Unit tests use a fake SSH transport and do not require real cameras.
+Unit tests use fake REST clients and cover readiness, offline cameras, rejected
+recording, camera errors, concurrent downloads, undersized files, the fixed
+10-second request, and polling timeout. They do not require physical cameras.

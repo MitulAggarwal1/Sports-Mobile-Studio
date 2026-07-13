@@ -1,7 +1,6 @@
 package com.golfcam.app.data
 
 import com.golfcam.app.domain.CameraRole
-import com.golfcam.app.domain.CameraStatus
 import com.golfcam.app.domain.CameraUnit
 import com.golfcam.app.domain.GolfSession
 import kotlinx.coroutines.delay
@@ -10,7 +9,6 @@ enum class CaptureProgress { PREPARING, RECORDING, PROCESSING, DOWNLOADING }
 
 interface CameraRepository {
     suspend fun discover(): List<CameraUnit>
-    suspend fun cameraStatuses(): List<CameraStatus> = emptyList()
     suspend fun startRecording(
         durationSeconds: Int,
         onProgress: (CaptureProgress) -> Unit = {}

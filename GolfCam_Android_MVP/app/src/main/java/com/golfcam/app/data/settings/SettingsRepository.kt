@@ -15,35 +15,21 @@ class SettingsRepository(private val context: Context) {
                 OperatingMode.valueOf(p[Keys.MODE] ?: OperatingMode.DEMO.name)
             }.getOrDefault(OperatingMode.DEMO),
             face = CameraEndpoint(
-                p[Keys.FACE_HOST] ?: "",
-                p[Keys.FACE_PORT] ?: 22,
-                p[Keys.FACE_USER] ?: "golf",
-                p[Keys.FACE_MANUAL_HOST] ?: ""
+                normalizeBaseUrl(p[Keys.FACE_URL] ?: GolfCamSettings.DEFAULT_FACE_URL)
             ),
             dtl = CameraEndpoint(
-                p[Keys.DTL_HOST] ?: "",
-                p[Keys.DTL_PORT] ?: 22,
-                p[Keys.DTL_USER] ?: "golf",
-                p[Keys.DTL_MANUAL_HOST] ?: ""
+                normalizeBaseUrl(p[Keys.DTL_URL] ?: GolfCamSettings.DEFAULT_DTL_URL)
             ),
-            recordingDurationSeconds = (p[Keys.DURATION] ?: 10).coerceIn(3, 60)
+            recordingDurationSeconds = (p[Keys.DURATION] ?: 10).coerceIn(3, 30)
         )
     }
 
     suspend fun save(value: GolfCamSettings) {
         context.golfCamDataStore.edit { p ->
             p[Keys.MODE] = value.operatingMode.name
-            value.face.host.trim().takeIf { it.isNotBlank() }?.let { p[Keys.FACE_HOST] = it }
-            p[Keys.FACE_PORT] = value.face.port
-            p[Keys.FACE_USER] = value.face.username.trim()
-            if (value.face.manualHost.isBlank()) p.remove(Keys.FACE_MANUAL_HOST)
-            else p[Keys.FACE_MANUAL_HOST] = value.face.manualHost.trim()
-            value.dtl.host.trim().takeIf { it.isNotBlank() }?.let { p[Keys.DTL_HOST] = it }
-            p[Keys.DTL_PORT] = value.dtl.port
-            p[Keys.DTL_USER] = value.dtl.username.trim()
-            if (value.dtl.manualHost.isBlank()) p.remove(Keys.DTL_MANUAL_HOST)
-            else p[Keys.DTL_MANUAL_HOST] = value.dtl.manualHost.trim()
-            p[Keys.DURATION] = value.recordingDurationSeconds
+            p[Keys.FACE_URL] = normalizeBaseUrl(value.face.baseUrl)
+            p[Keys.DTL_URL] = normalizeBaseUrl(value.dtl.baseUrl)
+            p[Keys.DURATION] = value.recordingDurationSeconds.coerceIn(3, 30)
         }
     }
 
@@ -51,30 +37,18 @@ class SettingsRepository(private val context: Context) {
         context.golfCamDataStore.edit { it.clear() }
     }
 
-    suspend fun cacheDiscoveredAddresses(faceIp: String, dtlIp: String) {
-        context.golfCamDataStore.edit { p ->
-            p[Keys.FACE_HOST] = faceIp
-            p[Keys.DTL_HOST] = dtlIp
-        }
-    }
-
-    suspend fun clearCachedAddresses() {
-        context.golfCamDataStore.edit { p ->
-            p.remove(Keys.FACE_HOST)
-            p.remove(Keys.DTL_HOST)
-        }
-    }
-
     private object Keys {
-        val MODE = stringPreferencesKey("mode")
-        val FACE_HOST = stringPreferencesKey("face_host")
-        val FACE_PORT = intPreferencesKey("face_port")
-        val FACE_USER = stringPreferencesKey("face_user")
-        val FACE_MANUAL_HOST = stringPreferencesKey("face_manual_host")
-        val DTL_HOST = stringPreferencesKey("dtl_host")
-        val DTL_PORT = intPreferencesKey("dtl_port")
-        val DTL_USER = stringPreferencesKey("dtl_user")
-        val DTL_MANUAL_HOST = stringPreferencesKey("dtl_manual_host")
+        val MODE = stringPreferencesKey("mode_v2")
+        val FACE_URL = stringPreferencesKey("face_base_url")
+        val DTL_URL = stringPreferencesKey("dtl_base_url")
         val DURATION = intPreferencesKey("duration")
     }
+}
+
+fun normalizeBaseUrl(value: String): String {
+    val trimmed = value.trim()
+    require(trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+        "Camera URL must start with http:// or https://"
+    }
+    return trimmed.trimEnd('/')
 }
