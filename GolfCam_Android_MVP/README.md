@@ -1,38 +1,94 @@
 # GolfCam Android MVP
 
-Native, landscape-first Android MVP for the GolfCam commercial dual-camera system.
+Landscape-first native Android controller and dual-video review app for the
+GolfCam Raspberry Pi prototype.
 
-## Included
-- Kotlin + Jetpack Compose + Material 3
-- Landscape-first interface
-- Camera readiness screen using a demo repository
-- Synchronized 10-second capture flow with transfer state
-- Dual Media3 ExoPlayer review screen
-- Independent seeking and frame stepping
-- Playback speed controls
-- Manual impact sync data model
-- Retrofit interface matching the future camera REST API
+## Architecture
 
-## Open and run
-1. Extract this folder.
-2. Open the folder in Android Studio.
-3. Allow Gradle sync to complete.
-4. Run on an Android emulator or physical Android device.
+`Compose UI → MainViewModel → CameraRepository → DemoCameraRepository | SshCameraRepository`
 
-The current repository is `DemoCameraRepository`, so the app can be tested before the Pi REST service exists.
+The UI has no SSH dependency. The temporary SSH repository can later be replaced
+by a REST repository without changing capture or review screens.
 
-## Current hardware boundary
-The supplied Raspberry Pi V1 still exposes SSH only. This app deliberately uses
-`DemoCameraRepository` until the camera REST firmware contract is implemented; an
-unused Retrofit contract documents the intended boundary without embedding SSH or
-PowerShell into the mobile product.
+The SSH implementation uses SSHJ 0.40.0, the current stable Maven Central release
+when this prototype was implemented. It supports command execution, OpenSSH
+Ed25519 keys, SFTP, timeouts, and pinned host-key verification.
 
-The next implementation step is `NsdCameraDiscovery` for `_golfcam._tcp` and a
-`RestCameraRepository`. Camera firmware should advertise its role in mDNS TXT records and implement:
-- `GET /status`
-- `POST /record`
-- `GET /latest`
-- `GET /download/latest`
+## Prototype warning
 
-## Intended monorepo location
-`GolfCam/Android/`
+SSH is for private hardware testing only. It is not the intended production
+camera protocol. No passwords or private keys are included in the source or APK.
+
+## Android Studio
+
+1. Open this directory in Android Studio.
+2. Allow Gradle sync to finish.
+3. Run on an emulator for Demo mode or a physical Android phone for real cameras.
+
+Demo mode remains the default and uses public sample videos. Real SSH mode never
+uses sample videos.
+
+## Real-camera setup
+
+1. Connect the Android phone and both Pi Zeros to the same Wi-Fi network or
+   iPhone hotspot.
+2. Confirm `golfcam1.local` and `golfcam2.local` are reachable.
+3. Open **Settings** in GolfCam.
+4. Select **Real cameras over SSH**.
+5. Select **Import private key** and choose the private `id_ed25519` file, not
+   `id_ed25519.pub`. Its public key must already be in
+   `/home/golf/.ssh/authorized_keys` on both Pis. Password-protected keys are not
+   supported by this prototype.
+6. Test each camera. On first contact, compare and approve the displayed
+   SHA-256 fingerprint. You can obtain the Pi fingerprint with:
+
+   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`
+
+7. Save settings. Recording is enabled only after both cameras pass SSH,
+   Camera Module 3, executable, and directory checks.
+
+The imported private key is AES-GCM encrypted using an Android Keystore key and
+stored in app-private internal storage. Removing the key deletes both the
+encrypted file and its Keystore key.
+
+## Capture workflow
+
+The app opens both SSH connections, checks both cameras, removes stale files,
+launches both `rpicam-vid` commands concurrently, converts on each Pi, validates
+both MP4 sizes, and downloads both files concurrently through SFTP. Downloads use
+`.part` files and are promoted only after validation.
+
+Captures are private to the app under:
+
+`files/captures/<capture-id>/face.mp4`
+
+`files/captures/<capture-id>/dtl.mp4`
+
+## Troubleshooting
+
+- **A .local host is not found:** confirm all three devices use the same network.
+  A temporary IP can be entered in Settings; no IP is hardcoded.
+- **Connection timeout:** verify the Pi is powered, SSH is running, and hotspot
+  client isolation is not blocking peer traffic.
+- **Authentication failed:** import the matching private key and confirm its
+  public key is authorized on both Pis.
+- **Host key changed:** do not reset the fingerprint until you have verified why
+  the Pi identity changed.
+- **Camera unavailable:** run `rpicam-vid --list-cameras` and confirm it reports
+  `imx708`.
+- **Recording missing/too small:** confirm `rpicam-vid`, `ffmpeg`, free space,
+  and write access under `/home/golf`.
+- **SFTP failed:** keep the app open, check Wi-Fi signal, and retry. Partial files
+  are deleted automatically.
+
+An emulator may not resolve hotspot `.local` names or reach the Pis. Use a
+physical Android phone on the same network for hardware validation.
+
+## Verification
+
+```powershell
+.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug
+.\gradlew.bat :app:lintDebug
+```
+
+Unit tests use a fake SSH transport and do not require real cameras.

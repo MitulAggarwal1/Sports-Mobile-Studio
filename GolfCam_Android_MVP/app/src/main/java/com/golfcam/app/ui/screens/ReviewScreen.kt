@@ -12,6 +12,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -37,6 +39,7 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
     var dtlImpact by remember { mutableStateOf<Long?>(null) }
     var syncOffset by remember { mutableLongStateOf(0L) }
     var syncApplied by remember { mutableStateOf(false) }
+    var zoom by remember { mutableFloatStateOf(1f) }
 
     DisposableEffect(session.id) {
         facePlayer.setMediaItem(MediaItem.fromUri(session.faceVideoUrl))
@@ -72,8 +75,8 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                VideoPanel("Face On", facePlayer, facePosition, session.fps, { step(facePlayer, it) }, { faceImpact = facePlayer.currentPosition }, Modifier.weight(1f))
-                VideoPanel("Down The Line", dtlPlayer, dtlPosition, session.fps, { step(dtlPlayer, it) }, { dtlImpact = dtlPlayer.currentPosition }, Modifier.weight(1f))
+                VideoPanel("Face On", facePlayer, facePosition, session.fps, zoom, { step(facePlayer, it) }, { faceImpact = facePlayer.currentPosition }, Modifier.weight(1f))
+                VideoPanel("Down The Line", dtlPlayer, dtlPosition, session.fps, zoom, { step(dtlPlayer, it) }, { dtlImpact = dtlPlayer.currentPosition }, Modifier.weight(1f))
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = { if (playing) pauseBoth() else playBoth() }) {
@@ -94,6 +97,17 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
                     val f = faceImpact; val d = dtlImpact
                     if (f != null && d != null) { syncOffset = d - f; syncApplied = true }
                 }) { Text(if (syncApplied) "Synced" else "Apply sync") }
+                TextButton(
+                    onClick = {
+                        syncApplied = false
+                        faceImpact = null
+                        dtlImpact = null
+                        syncOffset = 0
+                    }
+                ) { Text("Clear") }
+                OutlinedButton(onClick = { zoom = (zoom - .25f).coerceAtLeast(1f) }) { Text("−") }
+                Text("${"%.2f".format(zoom)}×", modifier = Modifier.padding(horizontal = 6.dp))
+                OutlinedButton(onClick = { zoom = (zoom + .25f).coerceAtMost(2.5f) }) { Text("+") }
             }
         }
     }
@@ -106,6 +120,7 @@ private fun VideoPanel(
     player: ExoPlayer,
     positionMs: Long,
     fps: Int,
+    zoom: Float,
     onStep: (Int) -> Unit,
     onSetImpact: () -> Unit,
     modifier: Modifier
@@ -115,7 +130,8 @@ private fun VideoPanel(
         Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.align(Alignment.CenterHorizontally))
         AndroidView(
             factory = { context -> PlayerView(context).apply { this.player = player; useController = false; layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT) } },
-            modifier = Modifier.weight(1f).fillMaxWidth()
+            modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()
+                .graphicsLayer(scaleX = zoom, scaleY = zoom)
         )
         Slider(
             value = positionMs.coerceAtMost(duration).toFloat(),

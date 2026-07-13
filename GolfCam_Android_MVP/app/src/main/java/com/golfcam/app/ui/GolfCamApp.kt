@@ -1,24 +1,47 @@
 package com.golfcam.app.ui
 
 import androidx.compose.runtime.Composable
-import com.golfcam.app.AppState
-import com.golfcam.app.ui.screens.CameraScreen
-import com.golfcam.app.ui.screens.ErrorScreen
-import com.golfcam.app.ui.screens.RecordingScreen
-import com.golfcam.app.ui.screens.ReviewScreen
+import com.golfcam.app.*
+import com.golfcam.app.data.settings.GolfCamSettings
+import com.golfcam.app.domain.CameraRole
+import com.golfcam.app.ui.screens.*
 
 @Composable
 fun GolfCamApp(
     state: AppState,
+    showSettings: Boolean,
+    settings: GolfCamSettings,
+    keyConfigured: Boolean,
+    testResults: Map<CameraRole, String>,
+    pendingHostKey: PendingHostKey?,
     onDiscover: () -> Unit,
     onRecord: () -> Unit,
-    onBackToCameras: () -> Unit
+    onBackToCameras: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onCloseSettings: () -> Unit,
+    onSaveSettings: (GolfCamSettings) -> Unit,
+    onImportKey: (android.net.Uri) -> Unit,
+    onRemoveKey: () -> Unit,
+    onTestCamera: (CameraRole) -> Unit,
+    onApproveHostKey: () -> Unit,
+    onResetFingerprints: () -> Unit,
+    onRestoreDefaults: () -> Unit
 ) {
+    if (showSettings) {
+        SettingsScreen(
+            settings, keyConfigured, testResults, pendingHostKey,
+            onCloseSettings, onSaveSettings, onImportKey, onRemoveKey,
+            onTestCamera, onApproveHostKey, onResetFingerprints, onRestoreDefaults
+        )
+        return
+    }
     when (state) {
-        AppState.Discovering -> CameraScreen(emptyList(), true, onDiscover, onRecord)
-        is AppState.Ready -> CameraScreen(state.cameras, false, onDiscover, onRecord)
+        AppState.Discovering -> CameraScreen(emptyList(), true, onDiscover, onRecord, onOpenSettings)
+        is AppState.Ready -> CameraScreen(state.cameras, false, onDiscover, onRecord, onOpenSettings)
         is AppState.Recording -> RecordingScreen(state.cameras, state.secondsRemaining)
-        is AppState.PreparingReview -> RecordingScreen(state.cameras, 0, preparingReview = true)
+        is AppState.Working -> RecordingScreen(
+            state.cameras, 0, preparingReview = true, title = state.title, detail = state.detail
+        )
         is AppState.Review -> ReviewScreen(state.session, onBackToCameras)
         is AppState.Error -> ErrorScreen(state.message, onDiscover)
     }

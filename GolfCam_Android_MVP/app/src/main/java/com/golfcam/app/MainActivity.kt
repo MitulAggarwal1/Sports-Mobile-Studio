@@ -18,11 +18,30 @@ class MainActivity : ComponentActivity() {
             GolfCamTheme {
                 val viewModel: MainViewModel = viewModel()
                 val state by viewModel.state.collectAsStateWithLifecycle()
+                val showSettings by viewModel.showSettings.collectAsStateWithLifecycle()
+                val settings by viewModel.settings.collectAsStateWithLifecycle()
+                val keyConfigured by viewModel.keyConfigured.collectAsStateWithLifecycle()
+                val testResults by viewModel.testResults.collectAsStateWithLifecycle()
+                val pendingHostKey by viewModel.pendingHostKey.collectAsStateWithLifecycle()
                 GolfCamApp(
                     state = state,
+                    showSettings = showSettings,
+                    settings = settings,
+                    keyConfigured = keyConfigured,
+                    testResults = testResults,
+                    pendingHostKey = pendingHostKey,
                     onDiscover = viewModel::discover,
                     onRecord = viewModel::record,
-                    onBackToCameras = viewModel::returnToCameras
+                    onBackToCameras = viewModel::returnToCameras,
+                    onOpenSettings = viewModel::openSettings,
+                    onCloseSettings = viewModel::closeSettings,
+                    onSaveSettings = viewModel::saveSettings,
+                    onImportKey = viewModel::importPrivateKey,
+                    onRemoveKey = viewModel::removePrivateKey,
+                    onTestCamera = viewModel::testCamera,
+                    onApproveHostKey = viewModel::approveHostKey,
+                    onResetFingerprints = viewModel::resetFingerprints,
+                    onRestoreDefaults = viewModel::restoreDefaults
                 )
             }
         }

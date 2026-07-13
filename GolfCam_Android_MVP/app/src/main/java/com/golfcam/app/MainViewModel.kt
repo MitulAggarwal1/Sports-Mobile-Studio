@@ -1,64 +1,207 @@
 package com.golfcam.app
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.golfcam.app.data.CameraRepository
-import com.golfcam.app.data.DemoCameraRepository
+import com.golfcam.app.data.*
+import com.golfcam.app.data.settings.GolfCamSettings
+import com.golfcam.app.data.settings.OperatingMode
+import com.golfcam.app.data.settings.SettingsRepository
+import com.golfcam.app.data.ssh.*
+import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.CameraUnit
 import com.golfcam.app.domain.GolfSession
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface AppState {
     data object Discovering : AppState
     data class Ready(val cameras: List<CameraUnit>) : AppState
     data class Recording(val cameras: List<CameraUnit>, val secondsRemaining: Int) : AppState
-    data class PreparingReview(val cameras: List<CameraUnit>) : AppState
+    data class Working(val cameras: List<CameraUnit>, val title: String, val detail: String) : AppState
     data class Review(val session: GolfSession) : AppState
     data class Error(val message: String) : AppState
 }
 
-class MainViewModel(
-    private val repository: CameraRepository = DemoCameraRepository()
-) : ViewModel() {
+data class PendingHostKey(val host: String, val port: Int, val fingerprint: String)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val settingsRepository = SettingsRepository(application)
+    private val privateKeyStore = PrivateKeyStore(application)
+    private val hostKeyStore = HostKeyStore(application)
+    private val transport = SshCameraTransport(privateKeyStore, hostKeyStore)
+
     private val _state = MutableStateFlow<AppState>(AppState.Discovering)
     val state: StateFlow<AppState> = _state.asStateFlow()
+    val settings = settingsRepository.settings.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        GolfCamSettings()
+    )
+    @Volatile private var latestSettings = GolfCamSettings()
+    private val _showSettings = MutableStateFlow(false)
+    val showSettings = _showSettings.asStateFlow()
+    private val _keyConfigured = MutableStateFlow(privateKeyStore.isConfigured())
+    val keyConfigured = _keyConfigured.asStateFlow()
+    private val _testResults = MutableStateFlow<Map<CameraRole, String>>(emptyMap())
+    val testResults = _testResults.asStateFlow()
+    private val _pendingHostKey = MutableStateFlow<PendingHostKey?>(null)
+    val pendingHostKey = _pendingHostKey.asStateFlow()
+    private val captureInProgress = AtomicBoolean(false)
 
-    init { discover() }
+    init {
+        viewModelScope.launch {
+            settingsRepository.settings.collect { latestSettings = it }
+        }
+        discover()
+    }
 
     fun discover() {
         viewModelScope.launch {
             _state.value = AppState.Discovering
-            runCatching { repository.discover() }
+            val current = latestSettings
+            runCatching { repository(current).discover() }
                 .onSuccess { _state.value = AppState.Ready(it) }
-                .onFailure { _state.value = AppState.Error(it.message ?: "Discovery failed") }
+                .onFailure { _state.value = AppState.Error(userMessage(it)) }
         }
     }
 
     fun record() {
-        val cameras = (state.value as? AppState.Ready)?.cameras ?: return
+        if (!captureInProgress.compareAndSet(false, true)) return
+        val cameras = (state.value as? AppState.Ready)?.cameras ?: run {
+            captureInProgress.set(false)
+            return
+        }
+        if (!cameras.all { it.ready }) {
+            captureInProgress.set(false)
+            return
+        }
         viewModelScope.launch {
+            val current = latestSettings
+            val duration = current.recordingDurationSeconds
             try {
-                val recording = async { repository.startRecording(RECORDING_SECONDS) }
-                for (remaining in 10 downTo 1) {
+                val capture = async {
+                    repository(current).startRecording(duration) { progress ->
+                        when (progress) {
+                            CaptureProgress.PREPARING ->
+                                _state.value = AppState.Working(cameras, "Preparing", "Removing old camera files…")
+                            CaptureProgress.PROCESSING ->
+                                _state.value = AppState.Working(cameras, "Processing", "Creating MP4 files on both cameras…")
+                            CaptureProgress.DOWNLOADING ->
+                                _state.value = AppState.Working(cameras, "Downloading", "Transferring both videos securely…")
+                            CaptureProgress.RECORDING -> Unit
+                        }
+                    }
+                }
+                for (remaining in duration downTo 1) {
                     _state.value = AppState.Recording(cameras, remaining)
                     delay(1_000)
                 }
-                _state.value = AppState.PreparingReview(cameras)
-                _state.value = AppState.Review(recording.await())
+                _state.value = AppState.Review(capture.await())
             } catch (error: Throwable) {
-                _state.value = AppState.Error(error.message ?: "Recording failed")
+                _state.value = AppState.Error(userMessage(error))
+            } finally {
+                captureInProgress.set(false)
             }
         }
     }
 
+    fun openSettings() { _showSettings.value = true }
+    fun closeSettings() {
+        _showSettings.value = false
+        discover()
+    }
+
+    fun saveSettings(value: GolfCamSettings) {
+        latestSettings = value
+        viewModelScope.launch { settingsRepository.save(value) }
+    }
+
+    fun restoreDefaults() {
+        viewModelScope.launch { settingsRepository.restoreDefaults() }
+    }
+
+    fun importPrivateKey(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val bytes = getApplication<Application>().contentResolver.openInputStream(uri)
+                    ?.use { it.readBytes() } ?: error("Could not read the selected key.")
+                privateKeyStore.import(bytes)
+            }.onSuccess {
+                _keyConfigured.value = true
+                _testResults.value = emptyMap()
+            }.onFailure {
+                _testResults.value = mapOf(CameraRole.FACE to userMessage(it))
+            }
+        }
+    }
+
+    fun removePrivateKey() {
+        privateKeyStore.remove()
+        _keyConfigured.value = false
+        _testResults.value = emptyMap()
+    }
+
+    fun resetFingerprints() {
+        hostKeyStore.clear()
+        _pendingHostKey.value = null
+        _testResults.value = emptyMap()
+    }
+
+    fun testCamera(role: CameraRole) {
+        viewModelScope.launch {
+            _testResults.update { it + (role to "Checking…") }
+            val current = latestSettings
+            val device = current.devices().first { it.role == role }
+            try {
+                transport.open(device).use { session ->
+                    val result = session.execute(
+                        "hostname; rpicam-vid --list-cameras 2>&1; command -v ffmpeg",
+                        20
+                    )
+                    check(result.exitCode == 0 && result.stdout.contains("imx708", ignoreCase = true)) {
+                        "Connected, but Camera Module 3 or ffmpeg was not detected."
+                    }
+                }
+                _testResults.update { it + (role to "Connected • Camera detected • Ready") }
+            } catch (confirmation: HostKeyConfirmationRequiredException) {
+                _pendingHostKey.value = PendingHostKey(device.host, device.port, confirmation.fingerprint)
+                _testResults.update { it + (role to "Host identity confirmation required") }
+            } catch (error: Throwable) {
+                _testResults.update { it + (role to userMessage(error)) }
+            }
+        }
+    }
+
+    fun approveHostKey() {
+        val pending = _pendingHostKey.value ?: return
+        hostKeyStore.approve(pending.host, pending.port, pending.fingerprint)
+        _pendingHostKey.value = null
+    }
+
     fun returnToCameras() = discover()
 
-    private companion object {
-        const val RECORDING_SECONDS = 10
+    private fun repository(value: GolfCamSettings): CameraRepository =
+        if (value.operatingMode == OperatingMode.DEMO) DemoCameraRepository()
+        else SshCameraRepository(
+            java.io.File(getApplication<Application>().filesDir, "captures"),
+            value,
+            transport
+        )
+
+    private fun userMessage(error: Throwable): String {
+        val root = generateSequence(error) { it.cause }.last()
+        return when (error) {
+            is HostKeyChangedException -> error.message.orEmpty()
+            is SshKeyNotConfiguredException -> error.message.orEmpty()
+            is HostKeyConfirmationRequiredException -> error.message.orEmpty()
+            is IllegalStateException
+                -> error.message ?: root.message ?: "GolfCam operation failed."
+            else -> root.message ?: error.message ?: "GolfCam operation failed."
+        }
     }
 }

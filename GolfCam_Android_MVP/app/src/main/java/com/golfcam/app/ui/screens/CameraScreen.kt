@@ -5,6 +5,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -19,10 +20,11 @@ fun CameraScreen(
     cameras: List<CameraUnit>,
     discovering: Boolean,
     onDiscover: () -> Unit,
-    onRecord: () -> Unit
+    onRecord: () -> Unit,
+    onSettings: () -> Unit
 ) {
     val ready = CameraRole.entries.all { role ->
-        cameras.any { it.role == role && it.connected }
+        cameras.any { it.role == role && it.ready }
     }
     Scaffold(topBar = {
         TopAppBar(
@@ -37,6 +39,9 @@ fun CameraScreen(
                     Icon(Icons.Default.Refresh, null)
                     Spacer(Modifier.width(6.dp))
                     Text("Scan")
+                }
+                IconButton(onClick = onSettings) {
+                    Icon(Icons.Default.Settings, "Settings")
                 }
             }
         )
@@ -101,13 +106,21 @@ private fun CameraCard(camera: CameraUnit?, role: CameraRole, modifier: Modifier
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.BatteryFull, null)
                     Spacer(Modifier.width(8.dp))
-                    Text("${camera.batteryPercent}%", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        if (camera.batteryPercent >= 0) "${camera.batteryPercent}%"
+                        else "Battery unavailable",
+                        style = MaterialTheme.typography.titleMedium
+                    )
                 }
             }
-            AssistChip(
-                onClick = {},
-                label = { Text(if (camera?.connected == true) "Connected" else "Disconnected") }
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(if (camera?.connected == true) "● Connected" else "○ Not connected")
+                Text(if (camera?.cameraDetected == true) "● Camera detected" else "○ Camera unavailable")
+                Text(if (camera?.ready == true) "● Ready" else "○ Setup required")
+                camera?.errorMessage?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
         }
     }
 }

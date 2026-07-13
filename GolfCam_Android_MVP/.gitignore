@@ -1,0 +1,14 @@
+*.iml
+.gradle/
+.idea/
+local.properties
+**/build/
+captures/
+*.part
+*.h264
+*.mp4
+*.key
+*.pem
+id_ed25519*
+diagnostics/
+*.log

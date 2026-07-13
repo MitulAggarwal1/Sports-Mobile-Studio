@@ -12,12 +12,14 @@ import com.golfcam.app.domain.CameraUnit
 fun RecordingScreen(
     cameras: List<CameraUnit>,
     secondsRemaining: Int,
-    preparingReview: Boolean = false
+    preparingReview: Boolean = false,
+    title: String = "Preparing review",
+    detail: String = "Transferring both videos…"
 ) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                if (preparingReview) "Preparing review" else "Recording",
+                if (preparingReview) title else "Recording",
                 style = MaterialTheme.typography.displaySmall
             )
             Spacer(Modifier.height(16.dp))
@@ -30,7 +32,7 @@ fun RecordingScreen(
             )
             Spacer(Modifier.height(24.dp))
             Text(
-                if (preparingReview) "Transferring both videos…"
+                if (preparingReview) detail
                 else cameras.joinToString("  •  ") { it.displayName }
             )
         }
