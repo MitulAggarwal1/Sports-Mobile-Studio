@@ -38,6 +38,56 @@ class ReviewLayoutStateTest {
     }
 
     @Test
+    fun scrubbingIsLinkedByDefaultAndCanBeSeparated() {
+        val initial = ReviewUiState()
+
+        assertTrue(initial.linkedScrubbing)
+        assertFalse(initial.toggleLinkedScrubbing().linkedScrubbing)
+    }
+
+    @Test
+    fun linkedFaceSliderMovesDtlByTheSyncOffset() {
+        val targets = reviewSeekTargets(
+            movedRole = CameraRole.FACE,
+            requestedMs = 2_000L,
+            currentFaceMs = 500L,
+            currentDtlMs = 800L,
+            linked = true,
+            syncOffsetMs = 250L
+        )
+
+        assertEquals(ReviewSeekTargets(2_000L, 2_250L), targets)
+    }
+
+    @Test
+    fun linkedDtlSliderMovesFaceByTheSyncOffset() {
+        val targets = reviewSeekTargets(
+            movedRole = CameraRole.DTL,
+            requestedMs = 2_250L,
+            currentFaceMs = 500L,
+            currentDtlMs = 800L,
+            linked = true,
+            syncOffsetMs = 250L
+        )
+
+        assertEquals(ReviewSeekTargets(2_000L, 2_250L), targets)
+    }
+
+    @Test
+    fun separatedSliderLeavesTheOtherVideoUnchanged() {
+        val targets = reviewSeekTargets(
+            movedRole = CameraRole.FACE,
+            requestedMs = 2_000L,
+            currentFaceMs = 500L,
+            currentDtlMs = 800L,
+            linked = false,
+            syncOffsetMs = 250L
+        )
+
+        assertEquals(ReviewSeekTargets(2_000L, 800L), targets)
+    }
+
+    @Test
     fun faceCanBeMaximisedAndRestored() {
         val maximised = ReviewUiState().maximise(CameraRole.FACE)
 

@@ -75,6 +75,7 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
     var zoom by rememberSaveable(session.id) { mutableFloatStateOf(1f) }
     var layoutMode by rememberSaveable(session.id) { mutableStateOf(ReviewLayoutMode.SPLIT) }
     var showAdvanced by rememberSaveable(session.id) { mutableStateOf(false) }
+    var linkedScrubbing by rememberSaveable(session.id) { mutableStateOf(true) }
     var showSpeedMenu by remember { mutableStateOf(false) }
 
     DisposableEffect(session.id, bindings) {
@@ -163,6 +164,32 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
         dtlPlayer.setPlaybackSpeed(value)
     }
 
+    fun restartBoth() {
+        facePlayer.seekTo(0L)
+        dtlPlayer.seekTo(0L)
+        facePosition = 0L
+        dtlPosition = 0L
+    }
+
+    fun seekFromSlider(role: CameraRole, positionMs: Long) {
+        val targets = reviewSeekTargets(
+            movedRole = role,
+            requestedMs = positionMs,
+            currentFaceMs = facePlayer.currentPosition,
+            currentDtlMs = dtlPlayer.currentPosition,
+            linked = linkedScrubbing,
+            syncOffsetMs = if (syncApplied) syncOffset else 0L
+        )
+        if (role == CameraRole.FACE || linkedScrubbing) {
+            facePlayer.seekTo(targets.faceMs)
+            facePosition = targets.faceMs
+        }
+        if (role == CameraRole.DTL || linkedScrubbing) {
+            dtlPlayer.seekTo(targets.dtlMs)
+            dtlPosition = targets.dtlMs
+        }
+    }
+
     val maximiseFace = { layoutMode = ReviewLayoutMode.FACE_FULLSCREEN }
     val maximiseDtl = { layoutMode = ReviewLayoutMode.DTL_FULLSCREEN }
     val restoreSplit = { layoutMode = ReviewLayoutMode.SPLIT }
@@ -230,6 +257,7 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
                         fps = session.fps,
                         zoom = zoom,
                         onStep = { step(facePlayer, it) },
+                        onSeek = { seekFromSlider(CameraRole.FACE, it) },
                         onMaximise = maximiseFace,
                         debugLogging = debugLogging,
                         modifier = Modifier.weight(1f).fillMaxHeight()
@@ -242,6 +270,7 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
                         fps = session.fps,
                         zoom = zoom,
                         onStep = { step(dtlPlayer, it) },
+                        onSeek = { seekFromSlider(CameraRole.DTL, it) },
                         onMaximise = maximiseDtl,
                         debugLogging = debugLogging,
                         modifier = Modifier.weight(1f).fillMaxHeight()
@@ -257,12 +286,14 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
                 ) {
                     VideoPanel(
                         "Face-On", CameraRole.FACE, facePlayer, facePosition, session.fps, zoom,
-                        { step(facePlayer, it) }, maximiseFace, debugLogging,
+                        { step(facePlayer, it) }, { seekFromSlider(CameraRole.FACE, it) },
+                        maximiseFace, debugLogging,
                         Modifier.fillMaxWidth(), portraitVideo = true
                     )
                     VideoPanel(
                         "Down-the-Line", CameraRole.DTL, dtlPlayer, dtlPosition, session.fps, zoom,
-                        { step(dtlPlayer, it) }, maximiseDtl, debugLogging,
+                        { step(dtlPlayer, it) }, { seekFromSlider(CameraRole.DTL, it) },
+                        maximiseDtl, debugLogging,
                         Modifier.fillMaxWidth(), portraitVideo = true
                     )
                 }
@@ -277,6 +308,9 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
                         fps = session.fps,
                         zoom = zoom,
                         onStep = { frames -> step(if (showFace) facePlayer else dtlPlayer, frames) },
+                        onSeek = {
+                            seekFromSlider(if (showFace) CameraRole.FACE else CameraRole.DTL, it)
+                        },
                         onMaximise = restoreSplit,
                         debugLogging = debugLogging,
                         modifier = Modifier.fillMaxSize(),
@@ -292,6 +326,7 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
             layoutMode = layoutMode,
             showSpeedMenu = showSpeedMenu,
             onTogglePlayback = { if (playing) pauseBoth() else playBoth() },
+            onRestartBoth = ::restartBoth,
             onStepBack = { stepBoth(-1) },
             onStepForward = { stepBoth(1) },
             onToggleSpeedMenu = { showSpeedMenu = !showSpeedMenu },
@@ -311,6 +346,8 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
                 }
             },
             syncApplied = syncApplied,
+            linkedScrubbing = linkedScrubbing,
+            onToggleLinkedScrubbing = { linkedScrubbing = !linkedScrubbing },
             onMaximiseFace = maximiseFace,
             onMaximiseDtl = maximiseDtl,
             onRestoreSplit = restoreSplit,
@@ -367,6 +404,7 @@ private fun VideoPanel(
     fps: Int,
     zoom: Float,
     onStep: (Int) -> Unit,
+    onSeek: (Long) -> Unit,
     onMaximise: () -> Unit,
     debugLogging: Boolean,
     modifier: Modifier,
@@ -445,7 +483,7 @@ private fun VideoPanel(
                 }
                 Slider(
                     value = positionMs.coerceIn(0L, duration).toFloat(),
-                    onValueChange = { player.seekTo(it.toLong()) },
+                    onValueChange = { onSeek(it.toLong()) },
                     valueRange = 0f..duration.toFloat(),
                     modifier = Modifier.fillMaxWidth().height(28.dp)
                 )
@@ -464,6 +502,7 @@ private fun SharedReviewToolbar(
     layoutMode: ReviewLayoutMode,
     showSpeedMenu: Boolean,
     onTogglePlayback: () -> Unit,
+    onRestartBoth: () -> Unit,
     onStepBack: () -> Unit,
     onStepForward: () -> Unit,
     onToggleSpeedMenu: () -> Unit,
@@ -471,6 +510,8 @@ private fun SharedReviewToolbar(
     onSpeed: (Float) -> Unit,
     onSync: () -> Unit,
     syncApplied: Boolean,
+    linkedScrubbing: Boolean,
+    onToggleLinkedScrubbing: () -> Unit,
     onMaximiseFace: () -> Unit,
     onMaximiseDtl: () -> Unit,
     onRestoreSplit: () -> Unit,
@@ -490,6 +531,11 @@ private fun SharedReviewToolbar(
                 Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, null)
                 Spacer(Modifier.width(4.dp))
                 Text(if (playing) "Pause" else "Play both")
+            }
+            TextButton(onClick = onRestartBoth, modifier = Modifier.heightIn(min = 48.dp)) {
+                Icon(Icons.Default.Replay, null)
+                Spacer(Modifier.width(4.dp))
+                Text("Start")
             }
             IconButton(onClick = onStepBack) {
                 Icon(Icons.Default.FastRewind, "Both videos back one frame")
@@ -519,6 +565,17 @@ private fun SharedReviewToolbar(
                 Icon(Icons.Default.Sync, null)
                 Spacer(Modifier.width(4.dp))
                 Text(if (syncApplied) "Synced" else "Sync")
+            }
+            TextButton(
+                onClick = onToggleLinkedScrubbing,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Icon(
+                    if (linkedScrubbing) Icons.Default.LinkOff else Icons.Default.Link,
+                    null
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(if (linkedScrubbing) "Separate" else "Link sliders")
             }
             if (layoutMode == ReviewLayoutMode.SPLIT) {
                 IconButton(onClick = onMaximiseFace) {
