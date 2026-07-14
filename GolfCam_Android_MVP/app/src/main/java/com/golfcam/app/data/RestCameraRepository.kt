@@ -28,7 +28,7 @@ class RetrofitCameraClientFactory(
         val retrofit = Retrofit.Builder()
             .baseUrl(normalizeBaseUrl(baseUrl) + "/")
             .client(okHttpClient)
-            .addConverterFactory(MoshiConverterFactory.create())
+            .addConverterFactory(MoshiConverterFactory.create(golfCamMoshi))
             .build()
         return RetrofitCameraClient(retrofit.create(CameraApi::class.java))
     }
@@ -214,10 +214,7 @@ class RestCameraRepository(
     }
 
     private fun HealthResponse?.isHealthy(): Boolean {
-        if (this == null) return true
-        return healthy ?: ok ?: status?.lowercase().let {
-            it == null || it == "ok" || it == "healthy" || it == "ready"
-        }
+        return this?.ok == true
     }
 
     private companion object {

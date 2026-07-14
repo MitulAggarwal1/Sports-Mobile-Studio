@@ -199,7 +199,7 @@ class RestCameraRepositoryTest {
     private class FakeClient(
         private val role: String = "face",
         private val healthBlock: suspend () -> ApiResult<HealthResponse> = {
-            ApiResult(200, HealthResponse(ok = true))
+            ApiResult(200, HealthResponse("1.0", "golfcam1", true, role))
         },
         private val statusBlock: suspend () -> ApiResult<StatusResponse> = {
             ApiResult(200, StatusResponse(role, "ready", latestAvailable = true))

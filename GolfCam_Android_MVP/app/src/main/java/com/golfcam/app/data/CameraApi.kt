@@ -1,14 +1,21 @@
 package com.golfcam.app.data
 
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.*
 
 data class HealthResponse(
-    val ok: Boolean? = null,
-    val healthy: Boolean? = null,
-    val status: String? = null
+    val apiVersion: String,
+    val hostname: String,
+    val ok: Boolean,
+    val role: String
 )
+
+internal val golfCamMoshi: Moshi = Moshi.Builder()
+    .addLast(KotlinJsonAdapterFactory())
+    .build()
 
 data class StatusResponse(
     val role: String? = null,
@@ -31,7 +38,7 @@ data class LatestResponse(
 )
 
 interface CameraApi {
-    @GET("health") suspend fun health(): Response<HealthResponse>
+    @GET("health") suspend fun health(): HealthResponse
     @GET("status") suspend fun status(): Response<StatusResponse>
     @POST("record") suspend fun record(@Body request: RecordRequest): Response<RecordResponse>
     @GET("latest") suspend fun latest(): Response<LatestResponse>
@@ -58,7 +65,7 @@ interface RestCameraClient {
 }
 
 class RetrofitCameraClient(private val api: CameraApi) : RestCameraClient {
-    override suspend fun health() = api.health().toResult()
+    override suspend fun health() = ApiResult(200, api.health())
     override suspend fun status() = api.status().toResult()
     override suspend fun record(request: RecordRequest) = api.record(request).toResult()
     override suspend fun latest() = api.latest().toResult()
