@@ -1,54 +1,111 @@
 package com.golfcam.app.ui.screens
 
+import android.content.pm.ApplicationInfo
+import android.content.res.Configuration
+import android.util.Log
+import android.view.LayoutInflater
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.TextView
+import android.view.Gravity
 import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.GolfSession
+import com.golfcam.app.R
 import kotlinx.coroutines.delay
+
+private const val REVIEW_LOG_TAG = "GolfCamReview"
+private const val REVIEW_TITLE_TAG = "golfcam_review_title"
+private const val REVIEW_MAXIMISE_TAG = "golfcam_review_maximise"
 
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isPortrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+    val debugLogging = remember(context) {
+        context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+    }
+    val bindings = remember(session.id, session.faceVideoUrl, session.dtlVideoUrl) {
+        ReviewMediaBindings.from(session)
+    }
     val facePlayer = remember { ExoPlayer.Builder(context).build() }
     val dtlPlayer = remember { ExoPlayer.Builder(context).build() }
-    var playing by remember { mutableStateOf(false) }
-    var speed by remember { mutableFloatStateOf(1f) }
-    var facePosition by remember { mutableLongStateOf(0L) }
-    var dtlPosition by remember { mutableLongStateOf(0L) }
-    var faceImpact by remember { mutableStateOf<Long?>(null) }
-    var dtlImpact by remember { mutableStateOf<Long?>(null) }
-    var syncOffset by remember { mutableLongStateOf(0L) }
-    var syncApplied by remember { mutableStateOf(false) }
-    var zoom by remember { mutableFloatStateOf(1f) }
+    var playing by rememberSaveable(session.id) { mutableStateOf(false) }
+    var speed by rememberSaveable(session.id) { mutableFloatStateOf(1f) }
+    var facePosition by rememberSaveable(session.id) { mutableLongStateOf(0L) }
+    var dtlPosition by rememberSaveable(session.id) { mutableLongStateOf(0L) }
+    var faceImpact by rememberSaveable(session.id) { mutableStateOf<Long?>(null) }
+    var dtlImpact by rememberSaveable(session.id) { mutableStateOf<Long?>(null) }
+    var syncOffset by rememberSaveable(session.id) { mutableLongStateOf(0L) }
+    var syncApplied by rememberSaveable(session.id) { mutableStateOf(false) }
+    var zoom by rememberSaveable(session.id) { mutableFloatStateOf(1f) }
+    var layoutMode by rememberSaveable(session.id) { mutableStateOf(ReviewLayoutMode.SPLIT) }
+    var showAdvanced by rememberSaveable(session.id) { mutableStateOf(false) }
+    var showSpeedMenu by remember { mutableStateOf(false) }
 
-    DisposableEffect(session.id) {
-        facePlayer.setMediaItem(MediaItem.fromUri(session.faceVideoUrl))
-        dtlPlayer.setMediaItem(MediaItem.fromUri(session.dtlVideoUrl))
-        facePlayer.prepare(); dtlPlayer.prepare()
-        onDispose { facePlayer.release(); dtlPlayer.release() }
+    DisposableEffect(session.id, bindings) {
+        facePlayer.setMediaItem(MediaItem.fromUri(bindings.faceUri))
+        dtlPlayer.setMediaItem(MediaItem.fromUri(bindings.dtlUri))
+        facePlayer.setPlaybackSpeed(speed)
+        dtlPlayer.setPlaybackSpeed(speed)
+        facePlayer.prepare()
+        dtlPlayer.prepare()
+        if (facePosition > 0) facePlayer.seekTo(facePosition)
+        if (dtlPosition > 0) dtlPlayer.seekTo(dtlPosition)
+        facePlayer.playWhenReady = playing
+        dtlPlayer.playWhenReady = playing
+        onDispose {
+            facePlayer.release()
+            dtlPlayer.release()
+        }
     }
 
-    LaunchedEffect(Unit) {
+    DisposableEffect(facePlayer, dtlPlayer, debugLogging) {
+        val faceListener = videoSizeLogger("Face-On", debugLogging)
+        val dtlListener = videoSizeLogger("DTL", debugLogging)
+        facePlayer.addListener(faceListener)
+        dtlPlayer.addListener(dtlListener)
+        onDispose {
+            facePlayer.removeListener(faceListener)
+            dtlPlayer.removeListener(dtlListener)
+        }
+    }
+
+    LaunchedEffect(facePlayer, dtlPlayer) {
         while (true) {
             facePosition = facePlayer.currentPosition
             dtlPosition = dtlPlayer.currentPosition
@@ -56,58 +113,245 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
         }
     }
 
-    fun pauseBoth() { facePlayer.pause(); dtlPlayer.pause(); playing = false }
-    fun playBoth() {
-        if (syncApplied) dtlPlayer.seekTo((facePlayer.currentPosition + syncOffset).coerceAtLeast(0))
-        facePlayer.play(); dtlPlayer.play(); playing = true
-    }
-    fun step(player: ExoPlayer, frames: Int) {
-        pauseBoth(); player.seekTo((player.currentPosition + frames * 1000L / session.fps).coerceAtLeast(0))
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Swing Review") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }
+    LaunchedEffect(
+        configuration.screenWidthDp,
+        configuration.screenHeightDp,
+        configuration.orientation,
+        layoutMode,
+        debugLogging
+    ) {
+        if (debugLogging) {
+            Log.d(
+                REVIEW_LOG_TAG,
+                "screen=${configuration.screenWidthDp}x${configuration.screenHeightDp}dp " +
+                    "orientation=${if (isPortrait) "portrait" else "landscape"} " +
+                    "layout=$layoutMode resizeMode=FIT"
             )
         }
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                VideoPanel("Face On", facePlayer, facePosition, session.fps, zoom, { step(facePlayer, it) }, { faceImpact = facePlayer.currentPosition }, Modifier.weight(1f))
-                VideoPanel("Down The Line", dtlPlayer, dtlPosition, session.fps, zoom, { step(dtlPlayer, it) }, { dtlImpact = dtlPlayer.currentPosition }, Modifier.weight(1f))
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = { if (playing) pauseBoth() else playBoth() }) {
-                    Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, null)
-                    Text(if (playing) "Pause both" else "Play both")
-                }
-                Spacer(Modifier.width(12.dp))
-                listOf(.25f, .5f, 1f).forEach { value ->
-                    FilterChip(
-                        selected = speed == value,
-                        onClick = { speed = value; facePlayer.setPlaybackSpeed(value); dtlPlayer.setPlaybackSpeed(value) },
-                        label = { Text("${value}x") },
-                        modifier = Modifier.padding(horizontal = 3.dp)
+    }
+
+    fun pauseBoth() {
+        facePlayer.pause()
+        dtlPlayer.pause()
+        playing = false
+    }
+
+    fun playBoth() {
+        if (syncApplied) {
+            dtlPlayer.seekTo((facePlayer.currentPosition + syncOffset).coerceAtLeast(0))
+        }
+        facePlayer.play()
+        dtlPlayer.play()
+        playing = true
+    }
+
+    fun step(player: ExoPlayer, frames: Int) {
+        pauseBoth()
+        player.seekTo(
+            (player.currentPosition + frames * 1000L / session.fps).coerceAtLeast(0)
+        )
+    }
+
+    fun stepBoth(frames: Int) {
+        step(facePlayer, frames)
+        step(dtlPlayer, frames)
+    }
+
+    fun setSharedSpeed(value: Float) {
+        speed = value
+        facePlayer.setPlaybackSpeed(value)
+        dtlPlayer.setPlaybackSpeed(value)
+    }
+
+    val maximiseFace = { layoutMode = ReviewLayoutMode.FACE_FULLSCREEN }
+    val maximiseDtl = { layoutMode = ReviewLayoutMode.DTL_FULLSCREEN }
+    val restoreSplit = { layoutMode = ReviewLayoutMode.SPLIT }
+
+    if (showAdvanced) {
+        ModalBottomSheet(onDismissRequest = { showAdvanced = false }) {
+            AdvancedReviewControls(
+                faceImpact = faceImpact,
+                dtlImpact = dtlImpact,
+                syncApplied = syncApplied,
+                zoom = zoom,
+                onSetFaceImpact = { faceImpact = facePlayer.currentPosition },
+                onSetDtlImpact = { dtlImpact = dtlPlayer.currentPosition },
+                onApplySync = {
+                    val face = faceImpact
+                    val dtl = dtlImpact
+                    if (face != null && dtl != null) {
+                        syncOffset = dtl - face
+                        syncApplied = true
+                    }
+                },
+                onClear = {
+                    syncApplied = false
+                    faceImpact = null
+                    dtlImpact = null
+                    syncOffset = 0
+                },
+                onZoomOut = { zoom = (zoom - .25f).coerceAtLeast(1f) },
+                onZoomIn = { zoom = (zoom + .25f).coerceAtMost(2.5f) }
+            )
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+    ) {
+        CompactReviewTopBar(
+            layoutMode = layoutMode,
+            onBack = onBack,
+            onRestoreSplit = restoreSplit
+        )
+
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            if (debugLogging) {
+                LaunchedEffect(maxWidth, maxHeight, layoutMode) {
+                    Log.d(
+                        REVIEW_LOG_TAG,
+                        "reviewContent=${maxWidth}x${maxHeight} mode=$layoutMode"
                     )
                 }
-                Spacer(Modifier.width(12.dp))
-                FilledTonalButton(onClick = {
-                    val f = faceImpact; val d = dtlImpact
-                    if (f != null && d != null) { syncOffset = d - f; syncApplied = true }
-                }) { Text(if (syncApplied) "Synced" else "Apply sync") }
-                TextButton(
-                    onClick = {
-                        syncApplied = false
-                        faceImpact = null
-                        dtlImpact = null
-                        syncOffset = 0
-                    }
-                ) { Text("Clear") }
-                OutlinedButton(onClick = { zoom = (zoom - .25f).coerceAtLeast(1f) }) { Text("−") }
-                Text("${"%.2f".format(zoom)}×", modifier = Modifier.padding(horizontal = 6.dp))
-                OutlinedButton(onClick = { zoom = (zoom + .25f).coerceAtMost(2.5f) }) { Text("+") }
+            }
+            when (reviewArrangement(layoutMode, isPortrait)) {
+                ReviewArrangement.SIDE_BY_SIDE -> Row(
+                    Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    VideoPanel(
+                        title = "Face-On",
+                        role = CameraRole.FACE,
+                        player = facePlayer,
+                        positionMs = facePosition,
+                        fps = session.fps,
+                        zoom = zoom,
+                        onStep = { step(facePlayer, it) },
+                        onMaximise = maximiseFace,
+                        debugLogging = debugLogging,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                    VideoPanel(
+                        title = "Down-the-Line",
+                        role = CameraRole.DTL,
+                        player = dtlPlayer,
+                        positionMs = dtlPosition,
+                        fps = session.fps,
+                        zoom = zoom,
+                        onStep = { step(dtlPlayer, it) },
+                        onMaximise = maximiseDtl,
+                        debugLogging = debugLogging,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                }
+
+                ReviewArrangement.STACKED -> Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    VideoPanel(
+                        "Face-On", CameraRole.FACE, facePlayer, facePosition, session.fps, zoom,
+                        { step(facePlayer, it) }, maximiseFace, debugLogging,
+                        Modifier.fillMaxWidth(), portraitVideo = true
+                    )
+                    VideoPanel(
+                        "Down-the-Line", CameraRole.DTL, dtlPlayer, dtlPosition, session.fps, zoom,
+                        { step(dtlPlayer, it) }, maximiseDtl, debugLogging,
+                        Modifier.fillMaxWidth(), portraitVideo = true
+                    )
+                }
+
+                ReviewArrangement.SINGLE -> {
+                    val showFace = layoutMode == ReviewLayoutMode.FACE_FULLSCREEN
+                    VideoPanel(
+                        title = if (showFace) "Face-On" else "Down-the-Line",
+                        role = if (showFace) CameraRole.FACE else CameraRole.DTL,
+                        player = if (showFace) facePlayer else dtlPlayer,
+                        positionMs = if (showFace) facePosition else dtlPosition,
+                        fps = session.fps,
+                        zoom = zoom,
+                        onStep = { frames -> step(if (showFace) facePlayer else dtlPlayer, frames) },
+                        onMaximise = restoreSplit,
+                        debugLogging = debugLogging,
+                        modifier = Modifier.fillMaxSize(),
+                        maximised = true
+                    )
+                }
+            }
+        }
+
+        SharedReviewToolbar(
+            playing = playing,
+            speed = speed,
+            layoutMode = layoutMode,
+            showSpeedMenu = showSpeedMenu,
+            onTogglePlayback = { if (playing) pauseBoth() else playBoth() },
+            onStepBack = { stepBoth(-1) },
+            onStepForward = { stepBoth(1) },
+            onToggleSpeedMenu = { showSpeedMenu = !showSpeedMenu },
+            onDismissSpeedMenu = { showSpeedMenu = false },
+            onSpeed = {
+                setSharedSpeed(it)
+                showSpeedMenu = false
+            },
+            onSync = {
+                val face = faceImpact
+                val dtl = dtlImpact
+                if (face != null && dtl != null) {
+                    syncOffset = dtl - face
+                    syncApplied = true
+                } else {
+                    showAdvanced = true
+                }
+            },
+            syncApplied = syncApplied,
+            onMaximiseFace = maximiseFace,
+            onMaximiseDtl = maximiseDtl,
+            onRestoreSplit = restoreSplit,
+            onAdvanced = { showAdvanced = true }
+        )
+    }
+}
+
+@Composable
+private fun CompactReviewTopBar(
+    layoutMode: ReviewLayoutMode,
+    onBack: () -> Unit,
+    onRestoreSplit: () -> Unit
+) {
+    Surface(tonalElevation = 2.dp) {
+        Row(
+            Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+            }
+            Text(
+                "Swing Review",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.weight(1f))
+            if (layoutMode != ReviewLayoutMode.SPLIT) {
+                TextButton(onClick = onRestoreSplit) {
+                    Icon(Icons.Default.ViewColumn, "Restore split view")
+                    Spacer(Modifier.width(6.dp))
+                    Text("Split view")
+                }
+            } else {
+                Text(
+                    "FACE-ON  •  DTL",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(end = 12.dp)
+                )
             }
         }
     }
@@ -117,34 +361,316 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
 @Composable
 private fun VideoPanel(
     title: String,
+    role: CameraRole,
     player: ExoPlayer,
     positionMs: Long,
     fps: Int,
     zoom: Float,
     onStep: (Int) -> Unit,
-    onSetImpact: () -> Unit,
-    modifier: Modifier
+    onMaximise: () -> Unit,
+    debugLogging: Boolean,
+    modifier: Modifier,
+    portraitVideo: Boolean = false,
+    maximised: Boolean = false
 ) {
     val duration = player.duration.takeIf { it > 0 } ?: 1L
-    Column(modifier) {
-        Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.align(Alignment.CenterHorizontally))
-        AndroidView(
-            factory = { context -> PlayerView(context).apply { this.player = player; useController = false; layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT) } },
-            modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()
-                .graphicsLayer(scaleX = zoom, scaleY = zoom)
-        )
-        Slider(
-            value = positionMs.coerceAtMost(duration).toFloat(),
-            onValueChange = { player.seekTo(it.toLong()) },
-            valueRange = 0f..duration.toFloat()
-        )
-        Text("${"%.2f".format(positionMs / 1000f)}s  |  Frame ${(positionMs * fps / 1000)}", modifier = Modifier.align(Alignment.CenterHorizontally))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-            OutlinedButton(onClick = { onStep(-1) }) { Text("◀ 1") }
-            Spacer(Modifier.width(6.dp))
-            OutlinedButton(onClick = { onStep(1) }) { Text("1 ▶") }
-            Spacer(Modifier.width(6.dp))
-            Button(onClick = onSetImpact) { Text("Set impact") }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Box(
+            Modifier
+                .then(
+                    if (portraitVideo) Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                    else Modifier.weight(1f).fillMaxWidth()
+                )
+                .clip(RoundedCornerShape(8.dp))
+                .clipToBounds()
+                .background(Color.Black)
+                .onSizeChanged { size ->
+                    if (debugLogging) {
+                        Log.d(
+                            REVIEW_LOG_TAG,
+                            "$title surface=${size.width}x${size.height}px mode=" +
+                                if (maximised) "fullscreen" else "panel"
+                        )
+                    }
+                }
+        ) {
+            AndroidView(
+                factory = { viewContext ->
+                    (LayoutInflater.from(viewContext).inflate(
+                        R.layout.review_player_view,
+                        FrameLayout(viewContext),
+                        false
+                    ) as PlayerView).apply {
+                        this.player = player
+                        layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
+                        addReviewOverlay(title)
+                    }
+                },
+                update = { view ->
+                    view.player = player
+                    view.findViewWithTag<TextView>(REVIEW_TITLE_TAG)?.text = title
+                    view.findViewWithTag<ImageButton>(REVIEW_MAXIMISE_TAG)?.apply {
+                        contentDescription = if (maximised) {
+                            "Restore split view"
+                        } else {
+                            "Maximise $title"
+                        }
+                        setOnClickListener { onMaximise() }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(scaleX = zoom, scaleY = zoom)
+            )
+        }
+
+        Row(
+            Modifier.fillMaxWidth().height(50.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = { onStep(-1) }) {
+                Icon(Icons.Default.SkipPrevious, "$title back one frame")
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        formatReviewTime(positionMs),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    Text(
+                        "Frame ${positionMs * fps / 1000}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Slider(
+                    value = positionMs.coerceIn(0L, duration).toFloat(),
+                    onValueChange = { player.seekTo(it.toLong()) },
+                    valueRange = 0f..duration.toFloat(),
+                    modifier = Modifier.fillMaxWidth().height(28.dp)
+                )
+            }
+            IconButton(onClick = { onStep(1) }) {
+                Icon(Icons.Default.SkipNext, "$title forward one frame")
+            }
         }
     }
 }
+
+@Composable
+private fun SharedReviewToolbar(
+    playing: Boolean,
+    speed: Float,
+    layoutMode: ReviewLayoutMode,
+    showSpeedMenu: Boolean,
+    onTogglePlayback: () -> Unit,
+    onStepBack: () -> Unit,
+    onStepForward: () -> Unit,
+    onToggleSpeedMenu: () -> Unit,
+    onDismissSpeedMenu: () -> Unit,
+    onSpeed: (Float) -> Unit,
+    onSync: () -> Unit,
+    syncApplied: Boolean,
+    onMaximiseFace: () -> Unit,
+    onMaximiseDtl: () -> Unit,
+    onRestoreSplit: () -> Unit,
+    onAdvanced: () -> Unit
+) {
+    Surface(tonalElevation = 4.dp) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            FilledTonalButton(onClick = onTogglePlayback, contentPadding = PaddingValues(12.dp)) {
+                Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, null)
+                Spacer(Modifier.width(4.dp))
+                Text(if (playing) "Pause" else "Play both")
+            }
+            IconButton(onClick = onStepBack) {
+                Icon(Icons.Default.FastRewind, "Both videos back one frame")
+            }
+            IconButton(onClick = onStepForward) {
+                Icon(Icons.Default.FastForward, "Both videos forward one frame")
+            }
+            Box {
+                TextButton(onClick = onToggleSpeedMenu, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(Icons.Default.Speed, null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("${formatSpeed(speed)}×")
+                }
+                DropdownMenu(expanded = showSpeedMenu, onDismissRequest = onDismissSpeedMenu) {
+                    listOf(.25f, .5f, 1f).forEach { value ->
+                        DropdownMenuItem(
+                            text = { Text("${formatSpeed(value)}×") },
+                            onClick = { onSpeed(value) },
+                            leadingIcon = {
+                                if (speed == value) Icon(Icons.Default.Check, null)
+                            }
+                        )
+                    }
+                }
+            }
+            TextButton(onClick = onSync, modifier = Modifier.heightIn(min = 48.dp)) {
+                Icon(Icons.Default.Sync, null)
+                Spacer(Modifier.width(4.dp))
+                Text(if (syncApplied) "Synced" else "Sync")
+            }
+            if (layoutMode == ReviewLayoutMode.SPLIT) {
+                IconButton(onClick = onMaximiseFace) {
+                    Icon(Icons.Default.Fullscreen, "Maximise Face-On")
+                }
+                IconButton(onClick = onMaximiseDtl) {
+                    Icon(Icons.Default.Fullscreen, "Maximise DTL")
+                }
+            } else {
+                IconButton(onClick = onRestoreSplit) {
+                    Icon(Icons.Default.ViewColumn, "Restore split view")
+                }
+            }
+            TextButton(onClick = onAdvanced, modifier = Modifier.heightIn(min = 48.dp)) {
+                Icon(Icons.Default.Tune, null)
+                Spacer(Modifier.width(4.dp))
+                Text("Advanced")
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdvancedReviewControls(
+    faceImpact: Long?,
+    dtlImpact: Long?,
+    syncApplied: Boolean,
+    zoom: Float,
+    onSetFaceImpact: () -> Unit,
+    onSetDtlImpact: () -> Unit,
+    onApplySync: () -> Unit,
+    onClear: () -> Unit,
+    onZoomOut: () -> Unit,
+    onZoomIn: () -> Unit
+) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Advanced review", style = MaterialTheme.typography.titleMedium)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            ImpactControl(
+                "Face-On impact", faceImpact, onSetFaceImpact, Modifier.weight(1f)
+            )
+            ImpactControl(
+                "DTL impact", dtlImpact, onSetDtlImpact, Modifier.weight(1f)
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilledTonalButton(
+                onClick = onApplySync,
+                enabled = faceImpact != null && dtlImpact != null
+            ) {
+                Icon(Icons.Default.Sync, null)
+                Spacer(Modifier.width(6.dp))
+                Text(if (syncApplied) "Synced" else "Apply sync")
+            }
+            TextButton(onClick = onClear) { Text("Clear markers") }
+            Spacer(Modifier.weight(1f))
+            Text("Zoom", style = MaterialTheme.typography.labelLarge)
+            IconButton(onClick = onZoomOut) {
+                Icon(Icons.Default.Remove, "Zoom out")
+            }
+            Text("${"%.2f".format(zoom)}×")
+            IconButton(onClick = onZoomIn) {
+                Icon(Icons.Default.Add, "Zoom in")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImpactControl(
+    title: String,
+    impactMs: Long?,
+    onSet: () -> Unit,
+    modifier: Modifier
+) {
+    ElevatedCard(modifier) {
+        Row(
+            Modifier.fillMaxWidth().padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.labelLarge)
+                Text(
+                    impactMs?.let(::formatReviewTime) ?: "Not set",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Button(onClick = onSet) { Text("Set") }
+        }
+    }
+}
+
+private fun formatReviewTime(milliseconds: Long): String =
+    "%d:%05.2f".format(milliseconds / 60_000, (milliseconds % 60_000) / 1000f)
+
+private fun formatSpeed(speed: Float): String =
+    if (speed == 1f) "1.0" else speed.toString()
+
+private fun PlayerView.addReviewOverlay(title: String) {
+    val density = resources.displayMetrics.density
+    val horizontalPadding = (10 * density).toInt()
+    val verticalPadding = (5 * density).toInt()
+    val touchTarget = (48 * density).toInt()
+    addView(
+        TextView(context).apply {
+            tag = REVIEW_TITLE_TAG
+            text = title
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 13f
+            setPadding(horizontalPadding, verticalPadding, horizontalPadding, verticalPadding)
+            setBackgroundColor(0x99000000.toInt())
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            )
+        }
+    )
+    addView(
+        ImageButton(context).apply {
+            tag = REVIEW_MAXIMISE_TAG
+            setImageResource(R.drawable.ic_fullscreen)
+            imageTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
+            setBackgroundColor(0x73000000)
+            layoutParams = FrameLayout.LayoutParams(
+                touchTarget,
+                touchTarget,
+                Gravity.TOP or Gravity.END
+            )
+        }
+    )
+}
+
+private fun videoSizeLogger(label: String, enabled: Boolean): Player.Listener =
+    object : Player.Listener {
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (enabled) {
+                Log.d(
+                    REVIEW_LOG_TAG,
+                    "$label video=${videoSize.width}x${videoSize.height}px resizeMode=FIT"
+                )
+            }
+        }
+    }
