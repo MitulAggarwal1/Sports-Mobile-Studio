@@ -10,10 +10,12 @@ import com.golfcam.app.data.settings.SettingsRepository
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.CameraUnit
 import com.golfcam.app.domain.GolfSession
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface AppState {
     data object Discovering : AppState
@@ -39,7 +41,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val showSettings = _showSettings.asStateFlow()
     private val _testResults = MutableStateFlow<Map<CameraRole, String>>(emptyMap())
     val testResults = _testResults.asStateFlow()
-    private val captureInProgress = AtomicBoolean(false)
+    private val captureJobLock = Any()
+    private var captureJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -85,38 +88,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun record() {
-        if (!captureInProgress.compareAndSet(false, true)) return
         val cameras = (state.value as? AppState.Ready)?.cameras ?: run {
-            captureInProgress.set(false)
             return
         }
-        if (!cameras.all { it.ready }) {
-            captureInProgress.set(false)
-            return
-        }
-        viewModelScope.launch {
-            try {
-                val current = latestSettings
-                val duration = if (current.operatingMode == OperatingMode.REST) 10
-                    else current.recordingDurationSeconds
-                val session = repository(current).startRecording(duration) { progress ->
-                    when (progress) {
-                        CaptureProgress.PREPARING ->
-                            _state.value = AppState.Working(cameras, "Preparing", "Starting both cameras…")
-                        CaptureProgress.RECORDING ->
-                            _state.value = AppState.Recording(cameras, duration)
-                        CaptureProgress.PROCESSING ->
-                            _state.value = AppState.Working(cameras, "Processing", "Cameras are preparing the videos…")
-                        CaptureProgress.DOWNLOADING ->
-                            _state.value = AppState.Working(cameras, "Downloading", "Downloading both videos…")
+        if (!cameras.all { it.ready }) return
+        synchronized(captureJobLock) {
+            if (captureJob?.isActive == true) return
+            val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val current = latestSettings
+                    val duration = if (current.operatingMode == OperatingMode.REST) 10
+                        else current.recordingDurationSeconds
+                    val session = repository(current).startRecording(duration) { progress ->
+                        when (progress) {
+                            CaptureProgress.PREPARING ->
+                                _state.value = AppState.Working(cameras, "Preparing", "Starting both cameras…")
+                            CaptureProgress.RECORDING ->
+                                _state.value = AppState.Recording(cameras, duration)
+                            CaptureProgress.PROCESSING ->
+                                _state.value = AppState.Working(cameras, "Processing", "Cameras are preparing the videos…")
+                            CaptureProgress.DOWNLOADING ->
+                                _state.value = AppState.Working(cameras, "Downloading", "Downloading both videos…")
+                        }
+                    }
+                    _state.value = AppState.Review(session)
+                } catch (error: Throwable) {
+                    GolfCamLogger.error("Capture workflow failed", error)
+                    _state.value = AppState.Error(userMessage(error))
+                } finally {
+                    val currentJob = currentCoroutineContext()[Job]
+                    synchronized(captureJobLock) {
+                        if (captureJob === currentJob) captureJob = null
                     }
                 }
-                _state.value = AppState.Review(session)
-            } catch (error: Throwable) {
-                _state.value = AppState.Error(userMessage(error))
-            } finally {
-                captureInProgress.set(false)
             }
+            captureJob = job
+            job.start()
         }
     }
 

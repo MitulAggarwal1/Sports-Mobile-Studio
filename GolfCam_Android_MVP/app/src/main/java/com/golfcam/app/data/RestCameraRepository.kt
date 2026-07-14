@@ -5,13 +5,14 @@ import com.golfcam.app.data.settings.normalizeBaseUrl
 import com.golfcam.app.domain.*
 import kotlinx.coroutines.*
 import okhttp3.OkHttpClient
-import okhttp3.ResponseBody
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import java.io.File
+import java.io.IOException
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 fun interface RestCameraClientFactory {
     fun create(baseUrl: String): RestCameraClient
@@ -30,7 +31,11 @@ class RetrofitCameraClientFactory(
             .client(okHttpClient)
             .addConverterFactory(MoshiConverterFactory.create(golfCamMoshi))
             .build()
-        return RetrofitCameraClient(retrofit.create(CameraApi::class.java))
+        return RetrofitCameraClient(
+            retrofit.create(CameraApi::class.java),
+            okHttpClient,
+            baseUrl
+        )
     }
 }
 
@@ -43,10 +48,12 @@ class RestCameraRepository(
     private val delayFunction: suspend (Long) -> Unit = { delay(it) },
     private val captureIdProvider: () -> String = {
         DateTimeFormatter.ISO_INSTANT.format(Instant.now()).replace(":", "-")
-    }
+    },
+    private val logger: CameraLogger = GolfCamLogger
 ) : CameraRepository {
     private val faceClient = clientFactory.create(settings.face.baseUrl)
     private val dtlClient = clientFactory.create(settings.dtl.baseUrl)
+    private val captureActive = AtomicBoolean(false)
 
     override suspend fun discover(): List<CameraUnit> = coroutineScope {
         listOf(
@@ -93,52 +100,96 @@ class RestCameraRepository(
     override suspend fun startRecording(
         durationSeconds: Int,
         onProgress: (CaptureProgress) -> Unit
-    ): GolfSession = coroutineScope {
-        onProgress(CaptureProgress.PREPARING)
-        // The Pi API contract currently records a fixed ten-second swing.
-        val request = RecordRequest(RECORD_DURATION_MS)
-        val recordResponses = listOf(
-            async { CameraRole.FACE to faceClient.record(request) },
-            async { CameraRole.DTL to dtlClient.record(request) }
-        ).map { it.await() }
-        recordResponses.forEach { (role, response) ->
-            check(response.code == 202 && response.body?.accepted == true) {
-                "${role.title} rejected recording (HTTP ${response.code}): " +
-                    (response.body?.error ?: response.errorBody ?: "accepted=false")
-            }
-        }
-
-        onProgress(CaptureProgress.RECORDING)
-        withTimeout(captureTimeoutMs) {
-            while (true) {
-                val statuses = listOf(
-                    async { CameraRole.FACE to faceClient.status() },
-                    async { CameraRole.DTL to dtlClient.status() }
+    ): GolfSession {
+        check(captureActive.compareAndSet(false, true)) { "Capture already in progress" }
+        return try {
+            coroutineScope {
+                logger.debug("Workflow stage: preparing")
+                onProgress(CaptureProgress.PREPARING)
+                val request = RecordRequest(RECORD_DURATION_MS)
+                val recordResponses = listOf(
+                    async { CameraRole.FACE to faceClient.record(request) },
+                    async { CameraRole.DTL to dtlClient.record(request) }
                 ).map { it.await() }
-                statuses.forEach { (role, response) ->
-                    check(response.successful && response.body != null) {
-                        "${role.title} status failed (HTTP ${response.code})"
-                    }
-                    if (response.body.state.equals("error", ignoreCase = true)) {
-                        error(
-                            "${role.title}: " +
-                                (response.body.error ?: response.body.message ?: "camera entered error state")
+                recordResponses.forEach { (role, response) ->
+                    val body = response.body
+                    if (response.code != 202 || body?.accepted != true) {
+                        throw workflowError(
+                            "Preparing", role,
+                            "record rejected (HTTP ${response.code}): " +
+                                (body?.error ?: response.errorBody ?: "accepted=false")
                         )
                     }
                 }
-                val bodies = statuses.map { it.second.body!! }
-                if (bodies.all {
-                        it.state.equals("ready", ignoreCase = true) && it.latestAvailable
-                    }) break
-                if (bodies.any { it.state.equals("processing", ignoreCase = true) }) {
-                    onProgress(CaptureProgress.PROCESSING)
-                } else {
-                    onProgress(CaptureProgress.RECORDING)
-                }
-                delayFunction(pollIntervalMs)
-            }
-        }
 
+                logger.debug("Workflow stage: recording")
+                onProgress(CaptureProgress.RECORDING)
+                pollUntilReady(onProgress)
+                downloadBoth(onProgress)
+            }
+        } catch (error: CancellationException) {
+            logger.error("Workflow cancelled", error)
+            throw error
+        } catch (error: Throwable) {
+            logger.error("Workflow failed: ${error.message}", error)
+            throw error
+        } finally {
+            captureActive.set(false)
+        }
+    }
+
+    private suspend fun pollUntilReady(onProgress: (CaptureProgress) -> Unit) {
+        try {
+            withTimeout(captureTimeoutMs) {
+                var iteration = 0
+                while (currentCoroutineContext().isActive) {
+                    iteration++
+                    logger.debug("Polling iteration=$iteration")
+                    val statuses = coroutineScope {
+                        listOf(
+                            async { CameraRole.FACE to faceClient.status() },
+                            async { CameraRole.DTL to dtlClient.status() }
+                        ).map { it.await() }
+                    }
+                    statuses.forEach { (role, response) ->
+                        val body = response.body
+                        if (!response.successful || body == null) {
+                            throw workflowError(
+                                "Polling", role, "status failed (HTTP ${response.code})"
+                            )
+                        }
+                        if (body.state.equals("error", ignoreCase = true)) {
+                            throw workflowError(
+                                "Polling", role,
+                                body.error ?: body.message ?: "camera entered error state"
+                            )
+                        }
+                    }
+                    val bodies = statuses.map { it.second.body!! }
+                    if (bodies.all {
+                            it.state.equals("ready", ignoreCase = true) && it.latestAvailable
+                        }) {
+                        logger.debug("Polling complete: both cameras ready iteration=$iteration")
+                        return@withTimeout
+                    }
+                    if (bodies.any { it.state.equals("processing", ignoreCase = true) }) {
+                        logger.debug("Workflow stage: processing")
+                        onProgress(CaptureProgress.PROCESSING)
+                    } else {
+                        onProgress(CaptureProgress.RECORDING)
+                    }
+                    delayFunction(pollIntervalMs)
+                }
+            }
+        } catch (error: TimeoutCancellationException) {
+            throw workflowError("Polling", null, "timed out after ${captureTimeoutMs}ms", error)
+        }
+    }
+
+    private suspend fun downloadBoth(
+        onProgress: (CaptureProgress) -> Unit
+    ): GolfSession = coroutineScope {
+        logger.debug("Workflow stage: downloading")
         onProgress(CaptureProgress.DOWNLOADING)
         val captureId = captureIdProvider()
         val directory = File(capturesRoot, captureId).apply { mkdirs() }
@@ -150,8 +201,9 @@ class RestCameraRepository(
                 async { downloadWithRetries(dtlClient, dtlPart, CameraRole.DTL) }
             )
             downloads.forEach { it.await() }
-            val face = finalizePart(facePart)
-            val dtl = finalizePart(dtlPart)
+            val face = finalizePart(facePart, CameraRole.FACE)
+            val dtl = finalizePart(dtlPart, CameraRole.DTL)
+            logger.debug("Workflow stage: ready")
             GolfSession(
                 id = captureId,
                 faceVideoUrl = face.toURI().toString(),
@@ -174,47 +226,58 @@ class RestCameraRepository(
         repeat(MAX_DOWNLOAD_ATTEMPTS) { attempt ->
             part.delete()
             try {
-                val response = client.downloadLatest()
-                check(response.successful && response.body != null) {
-                    "${role.title} download failed (HTTP ${response.code})"
-                }
-                response.body.use { body ->
-                    validateContentLength(body, role)
-                    body.byteStream().use { input ->
-                        part.outputStream().buffered().use { output -> input.copyTo(output) }
-                    }
-                }
-                check(part.length() >= MINIMUM_MP4_BYTES) {
-                    "${role.title} download is too small (${part.length()} bytes)"
-                }
+                val result = client.downloadLatest(part, role, attempt + 1)
+                logger.debug(
+                    "Download ${role.title}: attempt=${attempt + 1} " +
+                        "expected=${result.expectedBytes ?: "unknown"} bytes=${result.bytesWritten}"
+                )
                 return
-            } catch (error: Throwable) {
+            } catch (error: IOException) {
+                currentCoroutineContext().ensureActive()
                 part.delete()
                 lastError = error
-                if (attempt < DOWNLOAD_BACKOFF_MS.lastIndex + 1) {
+                if (attempt < DOWNLOAD_BACKOFF_MS.size) {
+                    logger.debug(
+                        "Download ${role.title}: transient failure attempt=${attempt + 1}; retrying"
+                    )
                     delayFunction(DOWNLOAD_BACKOFF_MS[attempt])
                 }
+            } catch (error: Throwable) {
+                part.delete()
+                throw workflowError("Downloading", role, error.message ?: "download failed", error)
             }
         }
-        throw lastError ?: error("${role.title} download failed")
+        throw workflowError(
+            "Downloading", role,
+            lastError?.message ?: "download failed after $MAX_DOWNLOAD_ATTEMPTS attempts",
+            lastError
+        )
     }
 
-    private fun validateContentLength(body: ResponseBody, role: CameraRole) {
-        val length = body.contentLength()
-        check(length < 0 || length >= MINIMUM_MP4_BYTES) {
-            "${role.title} Content-Length is too small ($length bytes)"
+    private fun finalizePart(part: File, role: CameraRole): File {
+        if (!part.isFile || part.length() < MINIMUM_MP4_BYTES) {
+            throw workflowError("Saving", role, "partial video is missing or undersized")
         }
-    }
-
-    private fun finalizePart(part: File): File {
-        check(part.isFile && part.length() >= MINIMUM_MP4_BYTES)
         val final = File(part.parentFile, part.name.removeSuffix(".part"))
-        check(part.renameTo(final)) { "Could not finalize ${final.name}" }
+        if (!part.renameTo(final)) {
+            throw workflowError("Saving", role, "rename returned false for ${final.name}")
+        }
+        logger.debug("Saving ${role.title}: local final path=${final.absolutePath}")
         return final
     }
 
     private fun HealthResponse?.isHealthy(): Boolean {
         return this?.ok == true
+    }
+
+    private fun workflowError(
+        stage: String,
+        role: CameraRole?,
+        detail: String,
+        cause: Throwable? = null
+    ): IllegalStateException {
+        val camera = role?.let { " ${if (it == CameraRole.FACE) "Face-On" else "DTL"}" }.orEmpty()
+        return IllegalStateException("$stage$camera failed: $detail", cause)
     }
 
     private companion object {

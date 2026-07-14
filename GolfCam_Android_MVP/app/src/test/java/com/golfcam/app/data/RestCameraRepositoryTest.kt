@@ -2,14 +2,14 @@ package com.golfcam.app.data
 
 import com.golfcam.app.data.settings.GolfCamSettings
 import com.golfcam.app.domain.CameraRole
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.ResponseBody
-import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import kotlin.io.path.createTempDirectory
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -76,9 +76,9 @@ class RestCameraRepositoryTest {
             statusBlock = {
                 ApiResult(200, StatusResponse("dtl", "error", error = "encoder failed"))
             },
-            downloadBlock = {
+            downloadBlock = { target, _, _ ->
                 downloads++
-                videoResult()
+                videoResult(target)
             }
         )
 
@@ -96,10 +96,10 @@ class RestCameraRepositoryTest {
         val starts = mutableMapOf<String, Long>()
         fun client(role: String) = FakeClient(
             role = role,
-            downloadBlock = {
+            downloadBlock = { target, _, _ ->
                 starts[role] = testScheduler.currentTime
                 delay(100)
-                videoResult()
+                videoResult(target)
             }
         )
 
@@ -113,9 +113,12 @@ class RestCameraRepositoryTest {
     @Test
     fun undersizedDownloadIsRejectedAndPartialFilesAreDeleted() = runTest {
         val root = createTempDirectory("golfcam-rest-test").toFile()
+        var attempts = 0
         val small = FakeClient(
-            downloadBlock = {
-                ApiResult(200, ByteArray(99_999).toResponseBody(VIDEO_TYPE))
+            downloadBlock = { target, _, _ ->
+                attempts++
+                target.writeBytes(ByteArray(99_999))
+                DownloadResult(99_999, 99_999)
             }
         )
         val repository = repository(small, FakeClient(role = "dtl"), root)
@@ -123,6 +126,7 @@ class RestCameraRepositoryTest {
         val error = runCatching { repository.startRecording(10) }.exceptionOrNull()
 
         assertNotNull(error)
+        assertEquals(1, attempts)
         assertTrue(root.walkTopDown().none { it.extension == "part" || it.extension == "mp4" })
     }
 
@@ -131,10 +135,10 @@ class RestCameraRepositoryTest {
         var attempts = 0
         val backoffs = mutableListOf<Long>()
         val flaky = FakeClient(
-            downloadBlock = {
+            downloadBlock = { target, _, _ ->
                 attempts++
-                if (attempts <= 3) error("connection reset")
-                videoResult()
+                if (attempts <= 3) throw IOException("connection reset")
+                videoResult(target)
             }
         )
         val repository = RestCameraRepository(
@@ -143,7 +147,8 @@ class RestCameraRepositoryTest {
             clientFactory = FixedFactory(flaky, FakeClient(role = "dtl")),
             pollIntervalMs = 10,
             delayFunction = { backoffs += it },
-            captureIdProvider = { "retry-capture" }
+            captureIdProvider = { "retry-capture" },
+            logger = NOOP_LOGGER
         )
 
         val session = repository.startRecording(10)
@@ -151,6 +156,59 @@ class RestCameraRepositoryTest {
         assertEquals(4, attempts)
         assertEquals(listOf(1_000L, 2_000L, 4_000L), backoffs)
         assertTrue(File(java.net.URI(session.faceVideoUrl)).isFile)
+    }
+
+    @Test
+    fun pollingCallsForEachCameraNeverOverlap() = runTest {
+        fun pollingClient(role: String): Pair<FakeClient, () -> Int> {
+            var active = 0
+            var maximum = 0
+            var calls = 0
+            val client = FakeClient(
+                role = role,
+                statusBlock = {
+                    active++
+                    maximum = maxOf(maximum, active)
+                    delay(20)
+                    active--
+                    calls++
+                    ApiResult(
+                        200,
+                        StatusResponse(role, if (calls < 3) "recording" else "ready", calls >= 3)
+                    )
+                }
+            )
+            return client to { maximum }
+        }
+        val (face, faceMaximum) = pollingClient("face")
+        val (dtl, dtlMaximum) = pollingClient("dtl")
+
+        repository(face, dtl).startRecording(10)
+
+        assertEquals(1, faceMaximum())
+        assertEquals(1, dtlMaximum())
+    }
+
+    @Test
+    fun duplicateCaptureRequestIsRejected() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val face = FakeClient(
+            recordBlock = {
+                entered.complete(Unit)
+                release.await()
+                ApiResult(202, RecordResponse(accepted = true))
+            }
+        )
+        val repository = repository(face, FakeClient(role = "dtl"))
+        val first = async { repository.startRecording(10) }
+        entered.await()
+
+        val duplicateError = runCatching { repository.startRecording(10) }.exceptionOrNull()
+
+        assertEquals("Capture already in progress", duplicateError?.message)
+        release.complete(Unit)
+        first.await()
     }
 
     @Test
@@ -167,13 +225,14 @@ class RestCameraRepositoryTest {
             settings = GolfCamSettings(),
             clientFactory = FixedFactory(recording, recordingDtl),
             pollIntervalMs = 500,
-            captureTimeoutMs = 2_000
+            captureTimeoutMs = 2_000,
+            logger = NOOP_LOGGER
         )
 
         val error = runCatching { repository.startRecording(10) }.exceptionOrNull()
 
         assertNotNull(error)
-        assertTrue(error is kotlinx.coroutines.TimeoutCancellationException)
+        assertTrue(error!!.message.orEmpty().contains("Polling failed"))
     }
 
     private fun repository(
@@ -185,7 +244,8 @@ class RestCameraRepositoryTest {
         GolfCamSettings(),
         FixedFactory(face, dtl),
         pollIntervalMs = 10,
-        captureIdProvider = { "test-capture" }
+        captureIdProvider = { "test-capture" },
+        logger = NOOP_LOGGER
     )
 
     private class FixedFactory(
@@ -207,19 +267,27 @@ class RestCameraRepositoryTest {
         private val recordBlock: suspend (RecordRequest) -> ApiResult<RecordResponse> = {
             ApiResult(202, RecordResponse(accepted = true))
         },
-        private val downloadBlock: suspend () -> ApiResult<ResponseBody> = { videoResult() }
+        private val downloadBlock: suspend (File, CameraRole, Int) -> DownloadResult =
+            { target, _, _ -> videoResult(target) }
     ) : RestCameraClient {
         override suspend fun health() = healthBlock()
         override suspend fun status() = statusBlock()
         override suspend fun record(request: RecordRequest) = recordBlock(request)
         override suspend fun latest() = ApiResult(200, LatestResponse(latestAvailable = true))
-        override suspend fun downloadLatest() = downloadBlock()
+        override suspend fun downloadLatest(target: File, role: CameraRole, attempt: Int) =
+            downloadBlock(target, role, attempt)
         override suspend fun reset() = ApiResult<Unit>(200, Unit)
     }
 
     companion object {
-        private val VIDEO_TYPE = "video/mp4".toMediaType()
-        private fun videoResult() =
-            ApiResult(200, ByteArray(120_000).toResponseBody(VIDEO_TYPE))
+        private val NOOP_LOGGER = object : CameraLogger {
+            override fun debug(message: String) = Unit
+            override fun error(message: String, error: Throwable) = Unit
+        }
+
+        private fun videoResult(target: File): DownloadResult {
+            target.writeBytes(ByteArray(120_000))
+            return DownloadResult(120_000, 120_000)
+        }
     }
 }
