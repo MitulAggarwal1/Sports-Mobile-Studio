@@ -1,0 +1,37 @@
+import SwiftUI
+
+struct RecordingView: View {
+    let cameras: [CameraUnit]
+    let stage: CaptureStage
+    let secondsRemaining: Int?
+    let detail: String
+
+    var body: some View {
+        VStack(spacing: 28) {
+            GolfCamHeader(title: "GolfCam")
+            Spacer()
+            ZStack {
+                Circle().stroke(.white.opacity(0.12), lineWidth: 12)
+                Circle().trim(from: 0, to: stage == .recording ? 0.78 : 0.28)
+                    .stroke(stage == .recording ? Color.red : GolfCamStyle.green, style: StrokeStyle(lineWidth: 12, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                if let secondsRemaining {
+                    Text("\(secondsRemaining)").font(.system(size: 60, weight: .bold, design: .rounded)).contentTransition(.numericText())
+                } else {
+                    ProgressView().controlSize(.large)
+                }
+            }
+            .frame(width: 180, height: 180)
+            Text(stage.rawValue.capitalized).font(.largeTitle.bold())
+            Text(detail).foregroundStyle(.secondary)
+            HStack {
+                ForEach(cameras) { camera in
+                    Label(camera.role.shortTitle, systemImage: "video.fill")
+                        .foregroundStyle(GolfCamStyle.green).frame(maxWidth: .infinity)
+                }
+            }
+            .padding().background(GolfCamStyle.panel, in: .rect(cornerRadius: 16)).padding(.horizontal)
+            Spacer()
+        }
+    }
+}

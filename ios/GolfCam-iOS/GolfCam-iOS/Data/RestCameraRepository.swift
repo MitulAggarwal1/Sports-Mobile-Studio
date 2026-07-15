@@ -1,0 +1,247 @@
+import Foundation
+
+struct HTTPResult<Value: Sendable>: Sendable {
+    let statusCode: Int
+    let value: Value
+}
+
+protocol CameraHTTPClient: Sendable {
+    func health(at baseURL: URL) async throws -> HealthResponse
+    func status(at baseURL: URL) async throws -> HTTPResult<StatusResponse>
+    func record(at baseURL: URL, request: RecordRequest) async throws -> HTTPResult<RecordResponse>
+    func latest(at baseURL: URL) async throws -> HTTPResult<LatestResponse>
+    func reset(at baseURL: URL) async throws
+    func downloadLatest(from baseURL: URL, to partURL: URL, role: CameraRole) async throws -> Int64
+}
+
+final class URLSessionCameraClient: CameraHTTPClient, @unchecked Sendable {
+    static let shared = URLSessionCameraClient()
+
+    private let session: URLSession
+    private let decoder: JSONDecoder
+    private let encoder: JSONEncoder
+
+    init(session: URLSession = .shared) {
+        self.session = session
+        decoder = JSONDecoder()
+        encoder = JSONEncoder()
+    }
+
+    func health(at baseURL: URL) async throws -> HealthResponse {
+        let result: HTTPResult<HealthResponse> = try await json(baseURL: baseURL, path: "health")
+        return result.value
+    }
+
+    func status(at baseURL: URL) async throws -> HTTPResult<StatusResponse> {
+        try await json(baseURL: baseURL, path: "status")
+    }
+
+    func record(at baseURL: URL, request body: RecordRequest) async throws -> HTTPResult<RecordResponse> {
+        try await json(baseURL: baseURL, path: "record", method: "POST", body: encoder.encode(body))
+    }
+
+    func latest(at baseURL: URL) async throws -> HTTPResult<LatestResponse> {
+        try await json(baseURL: baseURL, path: "latest")
+    }
+
+    func reset(at baseURL: URL) async throws {
+        var request = URLRequest(url: endpoint(baseURL, "reset"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 10
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200...299).contains(http.statusCode) else {
+            throw GolfCamError.http(stage: "Reset", role: nil, code: http.statusCode, message: String(data: data, encoding: .utf8) ?? "server rejected reset")
+        }
+    }
+
+    func downloadLatest(from baseURL: URL, to partURL: URL, role: CameraRole) async throws -> Int64 {
+        var lastTransientError: Error?
+        for attempt in 0..<4 {
+            try Task.checkCancellation()
+            try? FileManager.default.removeItem(at: partURL)
+            do {
+                var request = URLRequest(url: endpoint(baseURL, "download/latest"))
+                request.timeoutInterval = 120
+                request.httpMethod = "GET"
+                let (temporaryURL, response) = try await session.download(for: request)
+                guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                guard (200...299).contains(http.statusCode) else {
+                    throw GolfCamError.http(stage: "Downloading", role: role, code: http.statusCode, message: "server rejected download")
+                }
+                let expected = response.expectedContentLength
+                if expected >= 0 && expected < 100_000 { throw GolfCamError.undersized(role: role, bytes: expected) }
+                try FileManager.default.moveItem(at: temporaryURL, to: partURL)
+                let bytes = Int64((try partURL.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0)
+                guard bytes >= 100_000 else { throw GolfCamError.undersized(role: role, bytes: bytes) }
+                return bytes
+            } catch let error as GolfCamError {
+                try? FileManager.default.removeItem(at: partURL)
+                throw error
+            } catch let error as URLError where Self.isTransient(error) {
+                try? FileManager.default.removeItem(at: partURL)
+                lastTransientError = error
+                guard attempt < 3 else { break }
+                let backoff: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]
+                try await Task.sleep(for: backoff[attempt])
+            } catch {
+                try? FileManager.default.removeItem(at: partURL)
+                throw error
+            }
+        }
+        throw GolfCamError.camera(stage: "Downloading", role: role, message: lastTransientError?.localizedDescription ?? "connection failed")
+    }
+
+    private func json<T: Decodable & Sendable>(
+        baseURL: URL,
+        path: String,
+        method: String = "GET",
+        body: Data? = nil
+    ) async throws -> HTTPResult<T> {
+        var request = URLRequest(url: endpoint(baseURL, path))
+        request.httpMethod = method
+        request.httpBody = body
+        request.timeoutInterval = 10
+        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200...299).contains(http.statusCode) else {
+            let message = String(data: data, encoding: .utf8) ?? "No error body"
+            throw GolfCamError.http(stage: path.capitalized, role: nil, code: http.statusCode, message: message)
+        }
+        return HTTPResult(statusCode: http.statusCode, value: try decoder.decode(T.self, from: data))
+    }
+
+    private func endpoint(_ baseURL: URL, _ path: String) -> URL {
+        path.split(separator: "/").reduce(baseURL) { $0.appending(path: String($1)) }
+    }
+
+    private static func isTransient(_ error: URLError) -> Bool {
+        [.timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .notConnectedToInternet, .dnsLookupFailed].contains(error.code)
+    }
+}
+
+actor RestCameraRepository: CameraRepository {
+    private let urls: CameraURLs
+    private let client: CameraHTTPClient
+    private let captureBank: CaptureBank
+    private var captureActive = false
+    private let pollInterval: Duration
+    private let timeout: Duration
+
+    init(
+        urls: CameraURLs,
+        client: CameraHTTPClient = URLSessionCameraClient.shared,
+        captureBank: CaptureBank,
+        pollInterval: Duration = .milliseconds(750),
+        timeout: Duration = .seconds(45)
+    ) {
+        self.urls = urls
+        self.client = client
+        self.captureBank = captureBank
+        self.pollInterval = pollInterval
+        self.timeout = timeout
+    }
+
+    func discover() async -> [CameraUnit] {
+        await withTaskGroup(of: CameraUnit?.self) { group in
+            for role in CameraRole.allCases {
+                guard let url = urls[role] else { continue }
+                group.addTask { await Self.readiness(role: role, url: url, client: self.client) }
+            }
+            var cameras: [CameraUnit] = []
+            for await unit in group { if let unit { cameras.append(unit) } }
+            return cameras.sorted { $0.role.rawValue < $1.role.rawValue }
+        }
+    }
+
+    func startRecording(
+        durationSeconds: Int,
+        progress: @escaping @Sendable (CaptureStage) async -> Void
+    ) async throws -> GolfSession {
+        guard !captureActive else { throw GolfCamError.captureInProgress }
+        captureActive = true
+        defer { captureActive = false }
+        guard let faceURL = urls.face, let dtlURL = urls.dtl else { throw GolfCamError.invalidURL("Missing camera URL") }
+
+        await progress(.preparing)
+        let request = RecordRequest(durationMs: 10_000)
+        async let faceRecord = client.record(at: faceURL, request: request)
+        async let dtlRecord = client.record(at: dtlURL, request: request)
+        let (faceRecordResult, dtlRecordResult) = try await (faceRecord, dtlRecord)
+        let responses = [(CameraRole.face, faceRecordResult), (.dtl, dtlRecordResult)]
+        for (role, response) in responses where response.statusCode != 202 || !response.value.accepted {
+            throw GolfCamError.camera(stage: "Preparing", role: role, message: response.value.error ?? "record rejected")
+        }
+
+        await progress(.recording)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await self.pollUntilReady(faceURL: faceURL, dtlURL: dtlURL, progress: progress) }
+            group.addTask {
+                try await Task.sleep(for: self.timeout)
+                throw GolfCamError.timeout
+            }
+            _ = try await group.next()
+            group.cancelAll()
+        }
+
+        await progress(.downloading)
+        let captureID = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let directory = captureBank.root.appending(path: captureID, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let facePart = directory.appending(path: "face.mp4.part")
+        let dtlPart = directory.appending(path: "dtl.mp4.part")
+        do {
+            async let faceBytes = client.downloadLatest(from: faceURL, to: facePart, role: .face)
+            async let dtlBytes = client.downloadLatest(from: dtlURL, to: dtlPart, role: .dtl)
+            _ = try await (faceBytes, dtlBytes)
+            let face = try finalize(part: facePart, role: .face)
+            let dtl = try finalize(part: dtlPart, role: .dtl)
+            await progress(.ready)
+            return GolfSession(id: captureID, faceVideoURL: face, dtlVideoURL: dtl, fps: 30)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    private func pollUntilReady(
+        faceURL: URL,
+        dtlURL: URL,
+        progress: @escaping @Sendable (CaptureStage) async -> Void
+    ) async throws {
+        while !Task.isCancelled {
+            async let face = client.status(at: faceURL)
+            async let dtl = client.status(at: dtlURL)
+            let (faceResult, dtlResult) = try await (face, dtl)
+            let statuses = [(CameraRole.face, faceResult.value), (.dtl, dtlResult.value)]
+            for (role, status) in statuses where status.state?.lowercased() == "error" {
+                throw GolfCamError.camera(stage: "Polling", role: role, message: status.error ?? status.message ?? "camera entered error state")
+            }
+            if statuses.allSatisfy({ $0.1.hasLatestVideo }) { return }
+            await progress(statuses.contains(where: { $0.1.state?.lowercased() == "processing" }) ? .processing : .recording)
+            try await Task.sleep(for: pollInterval)
+        }
+        throw CancellationError()
+    }
+
+    private func finalize(part: URL, role: CameraRole) throws -> URL {
+        let final = part.deletingPathExtension()
+        guard FileManager.default.fileExists(atPath: part.path) else { throw GolfCamError.saving(role: role, message: "partial file is missing") }
+        try? FileManager.default.removeItem(at: final)
+        do { try FileManager.default.moveItem(at: part, to: final) }
+        catch { throw GolfCamError.saving(role: role, message: error.localizedDescription) }
+        return final
+    }
+
+    private static func readiness(role: CameraRole, url: URL, client: CameraHTTPClient) async -> CameraUnit? {
+        do {
+            async let health = client.health(at: url)
+            async let status = client.status(at: url)
+            let (h, s) = try await (health, status.value)
+            guard h.role == role else { return nil }
+            let error = s.state?.lowercased() == "error" ? (s.error ?? s.message ?? "Camera error") : nil
+            return CameraUnit(role: role, baseURL: url, hostname: h.hostname, healthy: h.ok, ready: h.ok && s.isReadyForCapture && error == nil, state: s.state ?? "unknown", error: error)
+        } catch { return nil }
+    }
+}
