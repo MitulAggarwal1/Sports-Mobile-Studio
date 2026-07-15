@@ -10,18 +10,13 @@ import com.golfcam.app.data.settings.SettingsRepository
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.CameraUnit
 import com.golfcam.app.domain.GolfSession
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 
 sealed interface AppState {
-    data object Discovering : AppState
-    data class Ready(val cameras: List<CameraUnit>) : AppState
+    data class Discovering(val status: String) : AppState
+    data class Ready(val cameras: List<CameraUnit>, val discoveryStatus: String) : AppState
     data class Recording(val cameras: List<CameraUnit>, val secondsRemaining: Int) : AppState
     data class Working(val cameras: List<CameraUnit>, val title: String, val detail: String) : AppState
     data class Review(val session: GolfSession) : AppState
@@ -36,15 +31,20 @@ data class VideoBankState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsRepository = SettingsRepository(application)
     private val restClientFactory = RetrofitCameraClientFactory()
+    private val restDiscovery = RestCameraDiscovery(
+        AndroidActiveSubnetProvider(application),
+        OkHttpRestDiscoveryProbe(restClientFactory.okHttpClient)
+    )
     private val capturesRoot = File(application.filesDir, "captures")
     private val localCaptureBank = LocalCaptureBank(capturesRoot)
 
-    private val _state = MutableStateFlow<AppState>(AppState.Discovering)
+    private val _state = MutableStateFlow<AppState>(AppState.Discovering("Starting camera check"))
     val state: StateFlow<AppState> = _state.asStateFlow()
     val settings = settingsRepository.settings.stateIn(
         viewModelScope, SharingStarted.Eagerly, GolfCamSettings()
     )
     @Volatile private var latestSettings = GolfCamSettings()
+    @Volatile private var activeRestSettings = GolfCamSettings()
     private val _showSettings = MutableStateFlow(false)
     val showSettings = _showSettings.asStateFlow()
     private val _showVideoBank = MutableStateFlow(false)
@@ -56,6 +56,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val testResults = _testResults.asStateFlow()
     private val captureJobLock = Any()
     private var captureJob: Job? = null
+    private val discoveryJobLock = Any()
+    private var discoveryJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -63,25 +65,103 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             latestSettings = settingsRepository.settings.first()
+            activeRestSettings = latestSettings
             discover()
         }
     }
 
     fun discover() {
-        viewModelScope.launch {
-            _state.value = AppState.Discovering
-            runCatching { repository(latestSettings).discover() }
-                .onSuccess { cameras ->
-                    cameras.forEach { camera ->
-                        _testResults.update {
-                            it + (camera.role to if (camera.ready) "Healthy • Ready"
-                            else camera.errorMessage.orEmpty())
-                        }
+        synchronized(discoveryJobLock) {
+            if (discoveryJob?.isActive == true) return
+            val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    performDiscovery()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    _state.value = AppState.Error(userMessage(error))
+                } finally {
+                    val currentJob = currentCoroutineContext()[Job]
+                    synchronized(discoveryJobLock) {
+                        if (discoveryJob === currentJob) discoveryJob = null
                     }
-                    _state.value = AppState.Ready(cameras)
                 }
-                .onFailure { _state.value = AppState.Error(userMessage(it)) }
+            }
+            discoveryJob = job
+            job.start()
         }
+    }
+
+    private suspend fun performDiscovery() {
+        val manual = latestSettings
+        if (manual.operatingMode == OperatingMode.DEMO) {
+            _state.value = AppState.Discovering("Starting Demo cameras")
+            val cameras = repository(manual).discover()
+            _state.value = AppState.Ready(cameras, "Demo cameras ready")
+            return
+        }
+
+        val cached = settingsRepository.cachedCameraUrls()
+        val configured = CameraUrls(manual.face.baseUrl, manual.dtl.baseUrl)
+        val result = restDiscovery.discover(cached, configured) { progress ->
+            _state.value = AppState.Discovering(progress.message)
+        }
+        settingsRepository.saveCachedCameraUrls(result.urls.mergeFallback(cached))
+        activeRestSettings = resolveRuntimeSettings(manual, result.urls)
+        val cameras = CameraRole.entries.map { role -> cameraUnit(role, result, configured) }
+        cameras.forEach { camera ->
+            _testResults.update {
+                it + (camera.role to if (camera.ready) "Healthy • Ready"
+                else camera.errorMessage.orEmpty())
+            }
+        }
+        _state.value = AppState.Ready(cameras, discoverySummary(result))
+    }
+
+    private fun cameraUnit(
+        role: CameraRole,
+        result: RestDiscoveryResult,
+        configured: CameraUrls
+    ): CameraUnit {
+        val discovered = result.cameras[role]
+        val displayName = if (role == CameraRole.FACE) "GolfCam Face-On" else "GolfCam Down-the-Line"
+        return if (discovered != null) {
+            CameraUnit(
+                role = role,
+                displayName = displayName,
+                host = discovered.baseUrl,
+                batteryPercent = -1,
+                connected = discovered.healthy,
+                cameraDetected = true,
+                ready = discovered.healthy && discovered.ready,
+                errorMessage = discovered.error
+            )
+        } else {
+            CameraUnit(
+                role = role,
+                displayName = displayName,
+                host = configured.url(role).orEmpty(),
+                batteryPercent = -1,
+                connected = false,
+                cameraDetected = false,
+                ready = false,
+                errorMessage = "Not found"
+            )
+        }
+    }
+
+    private fun discoverySummary(result: RestDiscoveryResult): String {
+        val parts = mutableListOf(
+            if (result.cameras.containsKey(CameraRole.FACE)) "Face-On found" else "Face-On missing",
+            if (result.cameras.containsKey(CameraRole.DTL)) "DTL found" else "DTL missing"
+        )
+        result.phoneIpv4?.let { phone ->
+            parts += "phone $phone/${result.prefixLength}"
+            parts += "${result.scannedCount}/${result.candidateCount} scanned"
+            parts += "${result.portMatches} port 8080 matches"
+        }
+        result.diagnostics.lastOrNull()?.let(parts::add)
+        return parts.joinToString(" • ")
     }
 
     fun testCamera(role: CameraRole) {
@@ -101,16 +181,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun record() {
-        val cameras = (state.value as? AppState.Ready)?.cameras ?: run {
-            return
-        }
+        val cameras = (state.value as? AppState.Ready)?.cameras ?: return
         if (!cameras.all { it.ready }) return
         synchronized(captureJobLock) {
             if (captureJob?.isActive == true) return
             reviewReturnsToBank = false
             val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    val current = latestSettings
+                    val current = if (latestSettings.operatingMode == OperatingMode.REST) {
+                        activeRestSettings
+                    } else {
+                        latestSettings
+                    }
                     val duration = if (current.operatingMode == OperatingMode.REST) 10
                         else current.recordingDurationSeconds
                     val session = repository(current).startRecording(duration) { progress ->
@@ -142,21 +224,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSettings() { _showSettings.value = true }
+
     fun closeSettings() {
         _showSettings.value = false
         discover()
     }
+
     fun saveSettings(value: GolfCamSettings) {
         latestSettings = value
+        activeRestSettings = value
         viewModelScope.launch {
             runCatching { settingsRepository.save(value) }
                 .onFailure { _state.value = AppState.Error(userMessage(it)) }
         }
     }
+
     fun restoreDefaults() {
         latestSettings = GolfCamSettings()
+        activeRestSettings = latestSettings
         viewModelScope.launch { settingsRepository.restoreDefaults() }
     }
+
     fun openVideoBank() {
         _showVideoBank.value = true
         refreshVideoBank()

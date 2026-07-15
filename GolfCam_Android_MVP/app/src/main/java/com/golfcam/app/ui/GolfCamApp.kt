@@ -51,13 +51,13 @@ fun GolfCamApp(
         return
     }
     when (state) {
-        AppState.Discovering -> CameraScreen(
+        is AppState.Discovering -> CameraScreen(
             emptyList(), true, onDiscover, onRecord, onOpenVideoBank, onOpenSettings,
-            "Checking REST cameras…"
+            state.status
         )
         is AppState.Ready -> CameraScreen(
             state.cameras, false, onDiscover, onRecord, onOpenVideoBank, onOpenSettings,
-            "Camera check complete"
+            state.discoveryStatus
         )
         is AppState.Recording -> RecordingScreen(state.cameras, state.secondsRemaining)
         is AppState.Working -> RecordingScreen(

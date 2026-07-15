@@ -19,7 +19,7 @@ fun interface RestCameraClientFactory {
 }
 
 class RetrofitCameraClientFactory(
-    private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+    internal val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)

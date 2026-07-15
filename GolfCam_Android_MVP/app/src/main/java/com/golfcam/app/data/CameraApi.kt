@@ -35,7 +35,9 @@ data class StatusResponse(
     val state: String? = null,
     val latestAvailable: Boolean = false,
     val error: String? = null,
-    val message: String? = null
+    val message: String? = null,
+    val ready: Boolean = false,
+    val busy: Boolean = false
 )
 
 data class RecordRequest(val durationMs: Long)

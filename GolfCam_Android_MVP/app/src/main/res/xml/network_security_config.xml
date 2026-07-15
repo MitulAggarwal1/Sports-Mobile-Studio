@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
+    <!-- Android network-security XML cannot express a dynamic private IPv4 CIDR.
+         Discovery itself only generates addresses inside the active Wi-Fi subnet. -->
+    <base-config cleartextTrafficPermitted="true" />
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">192.0.2.11</domain>
         <domain includeSubdomains="false">192.0.2.12</domain>

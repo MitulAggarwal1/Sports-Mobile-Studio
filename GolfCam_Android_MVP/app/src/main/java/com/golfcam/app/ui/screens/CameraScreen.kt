@@ -78,13 +78,20 @@ fun CameraScreen(
                     }
                 }
             } else {
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    CameraRole.entries.forEach { role ->
-                        CameraCard(
-                            camera = cameras.firstOrNull { it.role == role },
-                            role = role,
-                            modifier = Modifier.weight(1f).fillMaxHeight()
-                        )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        discoveryStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        CameraRole.entries.forEach { role ->
+                            CameraCard(
+                                camera = cameras.firstOrNull { it.role == role },
+                                role = role,
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                        }
                     }
                 }
             }
