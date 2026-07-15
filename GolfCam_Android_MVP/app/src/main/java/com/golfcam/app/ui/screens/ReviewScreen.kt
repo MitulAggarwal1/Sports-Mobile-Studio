@@ -4,6 +4,7 @@ import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.util.Log
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -27,7 +28,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -442,10 +442,12 @@ private fun VideoPanel(
                         this.player = player
                         layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
                         addReviewOverlay(title)
+                        applyUprightVideoTransform(zoom)
                     }
                 },
                 update = { view ->
                     view.player = player
+                    view.applyUprightVideoTransform(zoom)
                     view.findViewWithTag<TextView>(REVIEW_TITLE_TAG)?.text = title
                     view.findViewWithTag<ImageButton>(REVIEW_MAXIMISE_TAG)?.apply {
                         contentDescription = if (maximised) {
@@ -456,9 +458,7 @@ private fun VideoPanel(
                         setOnClickListener { onMaximise() }
                     }
                 },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer(scaleX = zoom, scaleY = zoom)
+                modifier = Modifier.fillMaxSize()
             )
         }
 
@@ -718,6 +718,50 @@ private fun PlayerView.addReviewOverlay(title: String) {
             )
         }
     )
+}
+
+private data class ReviewSurfaceTransformState(
+    var zoom: Float,
+    val listener: View.OnLayoutChangeListener
+)
+
+@OptIn(UnstableApi::class)
+private fun PlayerView.applyUprightVideoTransform(zoom: Float) {
+    val existing = getTag(R.id.review_surface_transform) as? ReviewSurfaceTransformState
+    val state = existing ?: run {
+        lateinit var created: ReviewSurfaceTransformState
+        val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            post { updateUprightVideoTransform(created.zoom) }
+        }
+        created = ReviewSurfaceTransformState(zoom, listener)
+        setTag(R.id.review_surface_transform, created)
+        addOnLayoutChangeListener(listener)
+        videoSurfaceView?.addOnLayoutChangeListener(listener)
+        created
+    }
+    state.zoom = zoom
+    post { updateUprightVideoTransform(state.zoom) }
+}
+
+@OptIn(UnstableApi::class)
+private fun PlayerView.updateUprightVideoTransform(zoom: Float) {
+    val surface = videoSurfaceView ?: return
+    if (width <= 0 || height <= 0 || surface.width <= 0 || surface.height <= 0) return
+    val videoSize = player?.videoSize
+    val scales = rotatedSurfaceFitScales(
+        containerWidth = width,
+        containerHeight = height,
+        surfaceWidth = surface.width,
+        surfaceHeight = surface.height,
+        videoWidth = videoSize?.width?.takeIf { it > 0 } ?: 16,
+        videoHeight = videoSize?.height?.takeIf { it > 0 } ?: 9,
+        zoom = zoom
+    )
+    surface.pivotX = surface.width / 2f
+    surface.pivotY = surface.height / 2f
+    surface.rotation = 90f
+    surface.scaleX = scales.scaleX
+    surface.scaleY = scales.scaleY
 }
 
 private fun videoSizeLogger(label: String, enabled: Boolean): Player.Listener =

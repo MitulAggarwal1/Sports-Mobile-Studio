@@ -135,4 +135,37 @@ class ReviewLayoutStateTest {
         assertTrue(real.faceUri.startsWith("file://"))
         assertTrue(real.dtlUri.startsWith("file://"))
     }
+
+    @Test
+    fun clockwiseRotationFitsLandscapeSurfaceInsideLandscapePanel() {
+        val scales = rotatedSurfaceFitScales(
+            containerWidth = 500,
+            containerHeight = 300,
+            surfaceWidth = 500,
+            surfaceHeight = 300
+        )
+
+        assertEquals(0.6f, scales.scaleX, 0.0001f)
+        assertEquals(0.5625f, scales.scaleY, 0.0001f)
+    }
+
+    @Test
+    fun rotatedFitScalePreservesZoomMultiplier() {
+        val normal = rotatedSurfaceFitScales(500, 300, 500, 300, zoom = 1f)
+        val zoomed = rotatedSurfaceFitScales(500, 300, 500, 300, zoom = 2f)
+
+        assertEquals(normal.scaleX * 2f, zoomed.scaleX, 0.0001f)
+        assertEquals(normal.scaleY * 2f, zoomed.scaleY, 0.0001f)
+    }
+
+    @Test
+    fun rotatedFitScaleHandlesFullscreenAndUnmeasuredSurface() {
+        assertEquals(
+            RotatedSurfaceScales(1f, 1f),
+            rotatedSurfaceFitScales(0, 0, 0, 0)
+        )
+        val fullscreen = rotatedSurfaceFitScales(1080, 1452, 1080, 1452)
+        assertEquals(1.3444444f, fullscreen.scaleX, 0.0001f)
+        assertEquals(0.5625f, fullscreen.scaleY, 0.0001f)
+    }
 }

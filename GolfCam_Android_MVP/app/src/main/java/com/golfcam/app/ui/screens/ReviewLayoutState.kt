@@ -2,6 +2,7 @@ package com.golfcam.app.ui.screens
 
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.GolfSession
+import kotlin.math.min
 
 enum class ReviewLayoutMode { SPLIT, FACE_FULLSCREEN, DTL_FULLSCREEN }
 enum class ReviewArrangement { SIDE_BY_SIDE, STACKED, SINGLE }
@@ -73,4 +74,31 @@ fun visibleReviewRoles(layoutMode: ReviewLayoutMode): List<CameraRole> = when (l
     ReviewLayoutMode.SPLIT -> listOf(CameraRole.FACE, CameraRole.DTL)
     ReviewLayoutMode.FACE_FULLSCREEN -> listOf(CameraRole.FACE)
     ReviewLayoutMode.DTL_FULLSCREEN -> listOf(CameraRole.DTL)
+}
+
+data class RotatedSurfaceScales(val scaleX: Float, val scaleY: Float)
+
+fun rotatedSurfaceFitScales(
+    containerWidth: Int,
+    containerHeight: Int,
+    surfaceWidth: Int,
+    surfaceHeight: Int,
+    videoWidth: Int = 16,
+    videoHeight: Int = 9,
+    zoom: Float = 1f
+): RotatedSurfaceScales {
+    if (containerWidth <= 0 || containerHeight <= 0 || surfaceWidth <= 0 ||
+        surfaceHeight <= 0 || videoWidth <= 0 || videoHeight <= 0
+    ) {
+        return RotatedSurfaceScales(zoom, zoom)
+    }
+    val uprightAspect = videoHeight.toFloat() / videoWidth
+    val targetWidth = min(containerWidth.toFloat(), containerHeight * uprightAspect)
+    val targetHeight = targetWidth / uprightAspect
+    // After a 90° rotation, the surface's local X dimension is screen height
+    // and its local Y dimension is screen width.
+    return RotatedSurfaceScales(
+        scaleX = targetHeight / surfaceWidth * zoom,
+        scaleY = targetWidth / surfaceHeight * zoom
+    )
 }
