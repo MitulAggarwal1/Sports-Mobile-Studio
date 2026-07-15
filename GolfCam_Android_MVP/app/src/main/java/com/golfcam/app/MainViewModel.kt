@@ -11,10 +11,12 @@ import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.CameraUnit
 import com.golfcam.app.domain.GolfSession
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 sealed interface AppState {
@@ -26,10 +28,16 @@ sealed interface AppState {
     data class Error(val message: String) : AppState
 }
 
+data class VideoBankState(
+    val captures: List<LocalCapture> = emptyList(),
+    val loading: Boolean = false
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsRepository = SettingsRepository(application)
     private val restClientFactory = RetrofitCameraClientFactory()
     private val capturesRoot = File(application.filesDir, "captures")
+    private val localCaptureBank = LocalCaptureBank(capturesRoot)
 
     private val _state = MutableStateFlow<AppState>(AppState.Discovering)
     val state: StateFlow<AppState> = _state.asStateFlow()
@@ -39,6 +47,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var latestSettings = GolfCamSettings()
     private val _showSettings = MutableStateFlow(false)
     val showSettings = _showSettings.asStateFlow()
+    private val _showVideoBank = MutableStateFlow(false)
+    val showVideoBank = _showVideoBank.asStateFlow()
+    private val _videoBankState = MutableStateFlow(VideoBankState())
+    val videoBankState = _videoBankState.asStateFlow()
+    private var reviewReturnsToBank = false
     private val _testResults = MutableStateFlow<Map<CameraRole, String>>(emptyMap())
     val testResults = _testResults.asStateFlow()
     private val captureJobLock = Any()
@@ -94,6 +107,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!cameras.all { it.ready }) return
         synchronized(captureJobLock) {
             if (captureJob?.isActive == true) return
+            reviewReturnsToBank = false
             val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
                 try {
                     val current = latestSettings
@@ -143,7 +157,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         latestSettings = GolfCamSettings()
         viewModelScope.launch { settingsRepository.restoreDefaults() }
     }
-    fun returnToCameras() = discover()
+    fun openVideoBank() {
+        _showVideoBank.value = true
+        refreshVideoBank()
+    }
+
+    fun closeVideoBank() {
+        _showVideoBank.value = false
+    }
+
+    fun refreshVideoBank() {
+        viewModelScope.launch {
+            _videoBankState.update { it.copy(loading = true) }
+            val captures = withContext(Dispatchers.IO) { localCaptureBank.listCaptures() }
+            _videoBankState.value = VideoBankState(captures = captures)
+        }
+    }
+
+    fun openBankCapture(capture: LocalCapture) {
+        reviewReturnsToBank = true
+        _showVideoBank.value = false
+        _state.value = AppState.Review(capture.session)
+    }
+
+    fun leaveReview() {
+        if (reviewReturnsToBank) {
+            reviewReturnsToBank = false
+            openVideoBank()
+        } else {
+            discover()
+        }
+    }
 
     private fun repository(value: GolfCamSettings): CameraRepository =
         if (value.operatingMode == OperatingMode.DEMO) DemoCameraRepository()

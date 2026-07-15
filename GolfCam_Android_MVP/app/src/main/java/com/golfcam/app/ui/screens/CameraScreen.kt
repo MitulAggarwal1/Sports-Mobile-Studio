@@ -6,6 +6,7 @@ import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -21,6 +22,7 @@ fun CameraScreen(
     discovering: Boolean,
     onDiscover: () -> Unit,
     onRecord: () -> Unit,
+    onVideoBank: () -> Unit,
     onSettings: () -> Unit,
     discoveryStatus: String
 ) {
@@ -36,6 +38,11 @@ fun CameraScreen(
                 }
             },
             actions = {
+                TextButton(onClick = onVideoBank) {
+                    Icon(Icons.Default.VideoLibrary, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Bank")
+                }
                 TextButton(onClick = onDiscover, enabled = !discovering) {
                     Icon(Icons.Default.Refresh, null)
                     Spacer(Modifier.width(6.dp))

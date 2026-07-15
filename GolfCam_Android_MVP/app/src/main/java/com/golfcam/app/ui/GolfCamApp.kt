@@ -2,6 +2,8 @@ package com.golfcam.app.ui
 
 import androidx.compose.runtime.Composable
 import com.golfcam.app.AppState
+import com.golfcam.app.VideoBankState
+import com.golfcam.app.data.LocalCapture
 import com.golfcam.app.data.settings.GolfCamSettings
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.ui.screens.*
@@ -10,11 +12,17 @@ import com.golfcam.app.ui.screens.*
 fun GolfCamApp(
     state: AppState,
     showSettings: Boolean,
+    showVideoBank: Boolean,
+    videoBankState: VideoBankState,
     settings: GolfCamSettings,
     testResults: Map<CameraRole, String>,
     onDiscover: () -> Unit,
     onRecord: () -> Unit,
     onBackToCameras: () -> Unit,
+    onOpenVideoBank: () -> Unit,
+    onCloseVideoBank: () -> Unit,
+    onRefreshVideoBank: () -> Unit,
+    onOpenBankCapture: (LocalCapture) -> Unit,
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
     onSaveSettings: (GolfCamSettings) -> Unit,
@@ -32,12 +40,24 @@ fun GolfCamApp(
         )
         return
     }
+    if (showVideoBank) {
+        VideoBankScreen(
+            captures = videoBankState.captures,
+            loading = videoBankState.loading,
+            onBack = onCloseVideoBank,
+            onRefresh = onRefreshVideoBank,
+            onOpenCapture = onOpenBankCapture
+        )
+        return
+    }
     when (state) {
         AppState.Discovering -> CameraScreen(
-            emptyList(), true, onDiscover, onRecord, onOpenSettings, "Checking REST cameras…"
+            emptyList(), true, onDiscover, onRecord, onOpenVideoBank, onOpenSettings,
+            "Checking REST cameras…"
         )
         is AppState.Ready -> CameraScreen(
-            state.cameras, false, onDiscover, onRecord, onOpenSettings, "Camera check complete"
+            state.cameras, false, onDiscover, onRecord, onOpenVideoBank, onOpenSettings,
+            "Camera check complete"
         )
         is AppState.Recording -> RecordingScreen(state.cameras, state.secondsRemaining)
         is AppState.Working -> RecordingScreen(
