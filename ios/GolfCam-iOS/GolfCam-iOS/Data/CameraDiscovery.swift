@@ -44,8 +44,12 @@ struct SystemActiveSubnetProvider: ActiveSubnetProviding {
                   String(cString: interface.ifa_name) == "en0",
                   rawAddress.pointee.sa_family == UInt8(AF_INET),
                   (interface.ifa_flags & UInt32(IFF_UP)) != 0 else { continue }
-            let address = rawAddress.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { ntohl($0.pointee.sin_addr.s_addr) }
-            let mask = rawMask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { ntohl($0.pointee.sin_addr.s_addr) }
+            let address = rawAddress.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
+            }
+            let mask = rawMask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
+            }
             return ActiveSubnet(address: address, prefixLength: mask.nonzeroBitCount)
         }
         throw GolfCamError.noWiFi
