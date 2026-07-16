@@ -6,7 +6,9 @@ workflows:
     working_directory: ios/GolfCam-iOS
 
     environment:
-      xcode: latest
+      # This project targets iOS 17 and was created with Xcode 15. Pin the
+      # compiler instead of silently moving to Codemagic's newest Xcode.
+      xcode: "16.4"
       vars:
         XCODE_PROJECT: "GolfCam-iOS.xcodeproj"
         XCODE_SCHEME: "GolfCam-iOS"
@@ -21,6 +23,11 @@ workflows:
 
       - name: Build unsigned simulator app
         script: |
+          set -o pipefail
+          BUILD_LOG="$CM_BUILD_DIR/build/ios-simulator-xcodebuild.log"
+          mkdir -p "$(dirname "$BUILD_LOG")"
+
+          set +e
           xcodebuild build \
             -project "$XCODE_PROJECT" \
             -scheme "$XCODE_SCHEME" \
@@ -30,9 +37,21 @@ workflows:
             -derivedDataPath "$CM_BUILD_DIR/build/ios-simulator" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee "$BUILD_LOG"
+          BUILD_STATUS=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$BUILD_STATUS" -ne 0 ]; then
+            echo ""
+            echo "===== XCODE COMPILER ERRORS ====="
+            grep -n -B 4 -A 8 -E '(^|:)[[:space:]]*(fatal )?error:' "$BUILD_LOG" || true
+            echo "===== END XCODE COMPILER ERRORS ====="
+            exit "$BUILD_STATUS"
+          fi
 
     artifacts:
       - build/ios-simulator/Build/Products/Debug-iphonesimulator/GolfCam-iOS.app
       - build/ios-simulator/Build/Products/Debug-iphonesimulator/GolfCam-iOS.app.dSYM
+      - build/ios-simulator-xcodebuild.log
       - /tmp/xcodebuild_logs/*.log
