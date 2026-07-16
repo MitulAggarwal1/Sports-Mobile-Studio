@@ -1,7 +1,10 @@
 package com.golfcam.app.ui.screens
 
+import android.Manifest
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Build
 import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
@@ -9,13 +12,17 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.TextView
+import android.widget.Toast
 import android.view.Gravity
 import androidx.annotation.OptIn
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -34,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -44,6 +52,7 @@ import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.GolfSession
 import com.golfcam.app.R
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private const val REVIEW_LOG_TAG = "GolfCamReview"
 private const val REVIEW_TITLE_TAG = "golfcam_review_title"
@@ -64,6 +73,8 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
     }
     val facePlayer = remember { ExoPlayer.Builder(context).build() }
     val dtlPlayer = remember { ExoPlayer.Builder(context).build() }
+    val exporter = remember(context) { ReviewVideoExporter(context.applicationContext) }
+    val scope = rememberCoroutineScope()
     var playing by rememberSaveable(session.id) { mutableStateOf(false) }
     var speed by rememberSaveable(session.id) { mutableFloatStateOf(1f) }
     var facePosition by rememberSaveable(session.id) { mutableLongStateOf(0L) }
@@ -72,11 +83,72 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
     var dtlImpact by rememberSaveable(session.id) { mutableStateOf<Long?>(null) }
     var syncOffset by rememberSaveable(session.id) { mutableLongStateOf(0L) }
     var syncApplied by rememberSaveable(session.id) { mutableStateOf(false) }
-    var zoom by rememberSaveable(session.id) { mutableFloatStateOf(1f) }
+    var faceViewport by rememberSaveable(session.id, stateSaver = VideoViewportSaver) {
+        mutableStateOf(VideoViewport())
+    }
+    var dtlViewport by rememberSaveable(session.id, stateSaver = VideoViewportSaver) {
+        mutableStateOf(VideoViewport())
+    }
+    var annotations by rememberSaveable(session.id, stateSaver = VideoAnnotationsSaver) {
+        mutableStateOf(emptyList())
+    }
+    var showAnnotationTools by rememberSaveable(session.id) { mutableStateOf(false) }
+    var drawingTool by rememberSaveable(session.id) {
+        mutableStateOf<AnnotationKind?>(AnnotationKind.FREEHAND)
+    }
+    var drawingColorValue by rememberSaveable(session.id) {
+        mutableLongStateOf(Color.Yellow.value.toLong())
+    }
     var layoutMode by rememberSaveable(session.id) { mutableStateOf(ReviewLayoutMode.SPLIT) }
     var showAdvanced by rememberSaveable(session.id) { mutableStateOf(false) }
     var linkedScrubbing by rememberSaveable(session.id) { mutableStateOf(true) }
     var showSpeedMenu by remember { mutableStateOf(false) }
+    var showExportChoices by rememberSaveable(session.id) { mutableStateOf(false) }
+    var exportRunning by remember { mutableStateOf(false) }
+    var exportStatus by remember { mutableStateOf("") }
+    var pendingExport by remember { mutableStateOf<ReviewExportMode?>(null) }
+
+    fun startExport(mode: ReviewExportMode) {
+        if (exportRunning) return
+        showExportChoices = false
+        exportRunning = true
+        scope.launch {
+            runCatching {
+                exporter.export(session, annotations, mode) { exportStatus = it }
+            }.onSuccess { result ->
+                Toast.makeText(
+                    context,
+                    "Saved ${result.saved.size} ${if (mode == ReviewExportMode.ANNOTATED) "annotated" else "original"} videos to Movies/GolfCam",
+                    Toast.LENGTH_LONG
+                ).show()
+            }.onFailure { error ->
+                Toast.makeText(context, "Save failed: ${error.message}", Toast.LENGTH_LONG).show()
+            }
+            exportRunning = false
+            exportStatus = ""
+        }
+    }
+
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val requested = pendingExport
+        pendingExport = null
+        if (granted && requested != null) startExport(requested)
+        else if (!granted) Toast.makeText(context, "Storage permission is required to save videos", Toast.LENGTH_LONG).show()
+    }
+
+    fun requestExport(mode: ReviewExportMode) {
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingExport = mode
+            storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            startExport(mode)
+        }
+    }
 
     DisposableEffect(session.id, bindings) {
         facePlayer.setMediaItem(MediaItem.fromUri(bindings.faceUri))
@@ -190,6 +262,10 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
         }
     }
 
+    fun updateViewport(role: CameraRole, value: VideoViewport) {
+        if (role == CameraRole.FACE) faceViewport = value else dtlViewport = value
+    }
+
     val maximiseFace = { layoutMode = ReviewLayoutMode.FACE_FULLSCREEN }
     val maximiseDtl = { layoutMode = ReviewLayoutMode.DTL_FULLSCREEN }
     val restoreSplit = { layoutMode = ReviewLayoutMode.SPLIT }
@@ -200,7 +276,7 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
                 faceImpact = faceImpact,
                 dtlImpact = dtlImpact,
                 syncApplied = syncApplied,
-                zoom = zoom,
+                zoom = maxOf(faceViewport.zoom, dtlViewport.zoom),
                 onSetFaceImpact = { faceImpact = facePlayer.currentPosition },
                 onSetDtlImpact = { dtlImpact = dtlPlayer.currentPosition },
                 onApplySync = {
@@ -217,10 +293,36 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
                     dtlImpact = null
                     syncOffset = 0
                 },
-                onZoomOut = { zoom = (zoom - .25f).coerceAtLeast(1f) },
-                onZoomIn = { zoom = (zoom + .25f).coerceAtMost(2.5f) }
+                onZoomOut = {
+                    faceViewport = faceViewport.withZoom(faceViewport.zoom - .25f)
+                    dtlViewport = dtlViewport.withZoom(dtlViewport.zoom - .25f)
+                },
+                onZoomIn = {
+                    faceViewport = faceViewport.withZoom(faceViewport.zoom + .25f)
+                    dtlViewport = dtlViewport.withZoom(dtlViewport.zoom + .25f)
+                }
             )
         }
+    }
+
+    if (showExportChoices) {
+        ModalBottomSheet(onDismissRequest = { showExportChoices = false }) {
+            ReviewExportChoices(
+                hasAnnotations = annotations.isNotEmpty(),
+                onOriginal = { requestExport(ReviewExportMode.ORIGINAL) },
+                onAnnotated = { requestExport(ReviewExportMode.ANNOTATED) }
+            )
+        }
+    }
+
+    if (exportRunning) {
+        AlertDialog(
+            onDismissRequest = {},
+            confirmButton = {},
+            icon = { CircularProgressIndicator() },
+            title = { Text("Saving videos") },
+            text = { Text(exportStatus.ifBlank { "Preparing export…" }) }
+        )
     }
 
     Column(
@@ -255,7 +357,12 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
                         player = facePlayer,
                         positionMs = facePosition,
                         fps = session.fps,
-                        zoom = zoom,
+                        viewport = faceViewport,
+                        annotations = annotations,
+                        drawingTool = if (showAnnotationTools) drawingTool else null,
+                        drawingColor = Color(drawingColorValue.toULong()),
+                        onViewportChange = { updateViewport(CameraRole.FACE, it) },
+                        onAnnotationAdded = { annotations = annotations + it },
                         onStep = { step(facePlayer, it) },
                         onSeek = { seekFromSlider(CameraRole.FACE, it) },
                         onMaximise = maximiseFace,
@@ -268,7 +375,12 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
                         player = dtlPlayer,
                         positionMs = dtlPosition,
                         fps = session.fps,
-                        zoom = zoom,
+                        viewport = dtlViewport,
+                        annotations = annotations,
+                        drawingTool = if (showAnnotationTools) drawingTool else null,
+                        drawingColor = Color(drawingColorValue.toULong()),
+                        onViewportChange = { updateViewport(CameraRole.DTL, it) },
+                        onAnnotationAdded = { annotations = annotations + it },
                         onStep = { step(dtlPlayer, it) },
                         onSeek = { seekFromSlider(CameraRole.DTL, it) },
                         onMaximise = maximiseDtl,
@@ -285,16 +397,42 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     VideoPanel(
-                        "Face-On", CameraRole.FACE, facePlayer, facePosition, session.fps, zoom,
-                        { step(facePlayer, it) }, { seekFromSlider(CameraRole.FACE, it) },
-                        maximiseFace, debugLogging,
-                        Modifier.fillMaxWidth(), portraitVideo = true
+                        title = "Face-On",
+                        role = CameraRole.FACE,
+                        player = facePlayer,
+                        positionMs = facePosition,
+                        fps = session.fps,
+                        viewport = faceViewport,
+                        annotations = annotations,
+                        drawingTool = if (showAnnotationTools) drawingTool else null,
+                        drawingColor = Color(drawingColorValue.toULong()),
+                        onViewportChange = { updateViewport(CameraRole.FACE, it) },
+                        onAnnotationAdded = { annotations = annotations + it },
+                        onStep = { step(facePlayer, it) },
+                        onSeek = { seekFromSlider(CameraRole.FACE, it) },
+                        onMaximise = maximiseFace,
+                        debugLogging = debugLogging,
+                        modifier = Modifier.fillMaxWidth(),
+                        portraitVideo = true
                     )
                     VideoPanel(
-                        "Down-the-Line", CameraRole.DTL, dtlPlayer, dtlPosition, session.fps, zoom,
-                        { step(dtlPlayer, it) }, { seekFromSlider(CameraRole.DTL, it) },
-                        maximiseDtl, debugLogging,
-                        Modifier.fillMaxWidth(), portraitVideo = true
+                        title = "Down-the-Line",
+                        role = CameraRole.DTL,
+                        player = dtlPlayer,
+                        positionMs = dtlPosition,
+                        fps = session.fps,
+                        viewport = dtlViewport,
+                        annotations = annotations,
+                        drawingTool = if (showAnnotationTools) drawingTool else null,
+                        drawingColor = Color(drawingColorValue.toULong()),
+                        onViewportChange = { updateViewport(CameraRole.DTL, it) },
+                        onAnnotationAdded = { annotations = annotations + it },
+                        onStep = { step(dtlPlayer, it) },
+                        onSeek = { seekFromSlider(CameraRole.DTL, it) },
+                        onMaximise = maximiseDtl,
+                        debugLogging = debugLogging,
+                        modifier = Modifier.fillMaxWidth(),
+                        portraitVideo = true
                     )
                 }
 
@@ -306,7 +444,14 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
                         player = if (showFace) facePlayer else dtlPlayer,
                         positionMs = if (showFace) facePosition else dtlPosition,
                         fps = session.fps,
-                        zoom = zoom,
+                        viewport = if (showFace) faceViewport else dtlViewport,
+                        annotations = annotations,
+                        drawingTool = if (showAnnotationTools) drawingTool else null,
+                        drawingColor = Color(drawingColorValue.toULong()),
+                        onViewportChange = { value ->
+                            updateViewport(if (showFace) CameraRole.FACE else CameraRole.DTL, value)
+                        },
+                        onAnnotationAdded = { annotations = annotations + it },
                         onStep = { frames -> step(if (showFace) facePlayer else dtlPlayer, frames) },
                         onSeek = {
                             seekFromSlider(if (showFace) CameraRole.FACE else CameraRole.DTL, it)
@@ -318,6 +463,22 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
                     )
                 }
             }
+        }
+
+        if (showAnnotationTools) {
+            AnnotationToolbar(
+                drawingTool = drawingTool,
+                selectedColor = Color(drawingColorValue.toULong()),
+                hasAnnotations = annotations.isNotEmpty(),
+                onTool = { drawingTool = it },
+                onColor = { drawingColorValue = it.value.toLong() },
+                onUndo = { if (annotations.isNotEmpty()) annotations = annotations.dropLast(1) },
+                onClear = { annotations = emptyList() },
+                onResetZoom = {
+                    faceViewport = VideoViewport()
+                    dtlViewport = VideoViewport()
+                }
+            )
         }
 
         SharedReviewToolbar(
@@ -351,6 +512,9 @@ fun ReviewScreen(session: GolfSession, onBack: () -> Unit) {
             onMaximiseFace = maximiseFace,
             onMaximiseDtl = maximiseDtl,
             onRestoreSplit = restoreSplit,
+            annotationToolsVisible = showAnnotationTools,
+            onAnnotations = { showAnnotationTools = !showAnnotationTools },
+            onSave = { showExportChoices = true },
             onAdvanced = { showAdvanced = true }
         )
     }
@@ -402,7 +566,12 @@ private fun VideoPanel(
     player: ExoPlayer,
     positionMs: Long,
     fps: Int,
-    zoom: Float,
+    viewport: VideoViewport,
+    annotations: List<VideoAnnotation>,
+    drawingTool: AnnotationKind?,
+    drawingColor: Color,
+    onViewportChange: (VideoViewport) -> Unit,
+    onAnnotationAdded: (VideoAnnotation) -> Unit,
     onStep: (Int) -> Unit,
     onSeek: (Long) -> Unit,
     onMaximise: () -> Unit,
@@ -442,24 +611,42 @@ private fun VideoPanel(
                         this.player = player
                         layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
                         addReviewOverlay(title)
-                        applyUprightVideoTransform(zoom)
+                        applyUprightVideoTransform(viewport)
                     }
                 },
                 update = { view ->
                     view.player = player
-                    view.applyUprightVideoTransform(zoom)
+                    view.applyUprightVideoTransform(viewport)
                     view.findViewWithTag<TextView>(REVIEW_TITLE_TAG)?.text = title
                     view.findViewWithTag<ImageButton>(REVIEW_MAXIMISE_TAG)?.apply {
-                        contentDescription = if (maximised) {
-                            "Restore split view"
-                        } else {
-                            "Maximise $title"
-                        }
-                        setOnClickListener { onMaximise() }
+                        visibility = View.GONE
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
+            VideoInteractionLayer(
+                role = role,
+                viewport = viewport,
+                annotations = annotations,
+                drawingTool = drawingTool,
+                drawingColor = drawingColor,
+                onViewportChange = onViewportChange,
+                onAnnotationAdded = onAnnotationAdded,
+                modifier = Modifier.fillMaxSize()
+            )
+            IconButton(
+                onClick = onMaximise,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .background(Color.Black.copy(alpha = .55f), CircleShape)
+            ) {
+                Icon(
+                    if (maximised) Icons.Default.ViewColumn else Icons.Default.Fullscreen,
+                    if (maximised) "Restore split view" else "Maximise $title",
+                    tint = Color.White
+                )
+            }
         }
 
         Row(
@@ -515,6 +702,9 @@ private fun SharedReviewToolbar(
     onMaximiseFace: () -> Unit,
     onMaximiseDtl: () -> Unit,
     onRestoreSplit: () -> Unit,
+    annotationToolsVisible: Boolean,
+    onAnnotations: () -> Unit,
+    onSave: () -> Unit,
     onAdvanced: () -> Unit
 ) {
     Surface(tonalElevation = 4.dp) {
@@ -589,12 +779,65 @@ private fun SharedReviewToolbar(
                     Icon(Icons.Default.ViewColumn, "Restore split view")
                 }
             }
+            TextButton(onClick = onAnnotations, modifier = Modifier.heightIn(min = 48.dp)) {
+                Icon(Icons.Default.Edit, null)
+                Spacer(Modifier.width(4.dp))
+                Text(if (annotationToolsVisible) "Done drawing" else "Annotate")
+            }
+            TextButton(onClick = onSave, modifier = Modifier.heightIn(min = 48.dp)) {
+                Icon(Icons.Default.SaveAlt, null)
+                Spacer(Modifier.width(4.dp))
+                Text("Save")
+            }
             TextButton(onClick = onAdvanced, modifier = Modifier.heightIn(min = 48.dp)) {
                 Icon(Icons.Default.Tune, null)
                 Spacer(Modifier.width(4.dp))
                 Text("Advanced")
             }
         }
+    }
+}
+
+@Composable
+private fun ReviewExportChoices(
+    hasAnnotations: Boolean,
+    onOriginal: () -> Unit,
+    onAnnotated: () -> Unit
+) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("Save to phone", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            "Both Face-On and DTL videos will be added to Movies/GolfCam.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FilledTonalButton(onClick = onOriginal, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.VideoFile, null)
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Save originals")
+                Text("Exact MP4 files; no re-encoding", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Button(onClick = onAnnotated, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.Draw, null)
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Save annotated copies")
+                Text(
+                    if (hasAnnotations) "Upright copies with drawings burned in"
+                    else "Upright rendered copies (no drawings yet)",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+        Text(
+            "The app's stored originals are never changed.",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -721,30 +964,34 @@ private fun PlayerView.addReviewOverlay(title: String) {
 }
 
 private data class ReviewSurfaceTransformState(
-    var zoom: Float,
+    var viewport: VideoViewport,
     val listener: View.OnLayoutChangeListener
 )
 
 @OptIn(UnstableApi::class)
-private fun PlayerView.applyUprightVideoTransform(zoom: Float) {
+private fun PlayerView.applyUprightVideoTransform(viewport: VideoViewport) {
     val existing = getTag(R.id.review_surface_transform) as? ReviewSurfaceTransformState
     val state = existing ?: run {
         lateinit var created: ReviewSurfaceTransformState
         val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            post { updateUprightVideoTransform(created.zoom) }
+            post { updateUprightVideoTransform(created.viewport) }
         }
-        created = ReviewSurfaceTransformState(zoom, listener)
+        created = ReviewSurfaceTransformState(viewport, listener)
         setTag(R.id.review_surface_transform, created)
         addOnLayoutChangeListener(listener)
         videoSurfaceView?.addOnLayoutChangeListener(listener)
         created
     }
-    state.zoom = zoom
-    post { updateUprightVideoTransform(state.zoom) }
+    state.viewport = viewport
+    if (width > 0 && height > 0 && videoSurfaceView?.width != 0) {
+        updateUprightVideoTransform(state.viewport)
+    } else {
+        post { updateUprightVideoTransform(state.viewport) }
+    }
 }
 
 @OptIn(UnstableApi::class)
-private fun PlayerView.updateUprightVideoTransform(zoom: Float) {
+private fun PlayerView.updateUprightVideoTransform(viewport: VideoViewport) {
     val surface = videoSurfaceView ?: return
     if (width <= 0 || height <= 0 || surface.width <= 0 || surface.height <= 0) return
     val videoSize = player?.videoSize
@@ -755,13 +1002,16 @@ private fun PlayerView.updateUprightVideoTransform(zoom: Float) {
         surfaceHeight = surface.height,
         videoWidth = videoSize?.width?.takeIf { it > 0 } ?: 16,
         videoHeight = videoSize?.height?.takeIf { it > 0 } ?: 9,
-        zoom = zoom
+        zoom = viewport.zoom
     )
+    val pan = viewportPixels(viewport, width.toFloat(), height.toFloat())
     surface.pivotX = surface.width / 2f
     surface.pivotY = surface.height / 2f
     surface.rotation = 90f
     surface.scaleX = scales.scaleX
     surface.scaleY = scales.scaleY
+    surface.translationX = pan.panX
+    surface.translationY = pan.panY
 }
 
 private fun videoSizeLogger(label: String, enabled: Boolean): Player.Listener =

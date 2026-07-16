@@ -168,4 +168,62 @@ class ReviewLayoutStateTest {
         assertEquals(1.3444444f, fullscreen.scaleX, 0.0001f)
         assertEquals(0.5625f, fullscreen.scaleY, 0.0001f)
     }
+
+    @Test
+    fun uprightVideoBoundsPreservePortraitVideoAspect() {
+        val bounds = uprightVideoContentBounds(500f, 300f)
+
+        assertEquals(168.75f, bounds.width, 0.0001f)
+        assertEquals(300f, bounds.height, 0.0001f)
+        assertEquals(165.625f, bounds.left, 0.0001f)
+        assertEquals(0f, bounds.top, 0.0001f)
+    }
+
+    @Test
+    fun zoomedViewportPanIsBoundedToVisibleVideo() {
+        val pixels = viewportPixels(
+            VideoViewport(zoom = 2f, panXFraction = 1f, panYFraction = -1f),
+            containerWidth = 300f,
+            containerHeight = 500f
+        )
+
+        assertEquals(131.25f, pixels.panX, 0.0001f)
+        assertEquals(-250f, pixels.panY, 0.0001f)
+    }
+
+    @Test
+    fun pinchZoomKeepsGestureFocusAndCanReset() {
+        val zoomed = transformedViewport(
+            current = VideoViewport(),
+            gestureZoom = 2f,
+            gesturePanX = 0f,
+            gesturePanY = 0f,
+            centroidX = 150f,
+            centroidY = 100f,
+            containerWidth = 300f,
+            containerHeight = 500f
+        )
+
+        assertEquals(2f, zoomed.zoom, 0.0001f)
+        assertEquals(0f, zoomed.panXFraction, 0.0001f)
+        assertEquals(0.6f, zoomed.panYFraction, 0.0001f)
+        assertEquals(VideoViewport(), zoomed.withZoom(1f))
+    }
+
+    @Test
+    fun excessivePanIsClamped() {
+        val moved = transformedViewport(
+            current = VideoViewport(zoom = 3f),
+            gestureZoom = 1f,
+            gesturePanX = 10_000f,
+            gesturePanY = -10_000f,
+            centroidX = 150f,
+            centroidY = 250f,
+            containerWidth = 300f,
+            containerHeight = 500f
+        )
+
+        assertEquals(1f, moved.panXFraction, 0.0001f)
+        assertEquals(-1f, moved.panYFraction, 0.0001f)
+    }
 }
