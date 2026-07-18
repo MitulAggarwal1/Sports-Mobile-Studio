@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -24,6 +25,8 @@ fun CameraScreen(
     onRecord: () -> Unit,
     onVideoBank: () -> Unit,
     onSettings: () -> Unit,
+    onAlignCameras: () -> Unit,
+    alignmentEnabled: Boolean,
     discoveryStatus: String
 ) {
     val ready = CameraRole.entries.all { role ->
@@ -95,14 +98,25 @@ fun CameraScreen(
                     }
                 }
             }
-            Button(
-                onClick = onRecord,
-                enabled = ready,
-                modifier = Modifier.fillMaxWidth().height(64.dp)
-            ) {
-                Icon(Icons.Default.CameraAlt, null)
-                Spacer(Modifier.width(10.dp))
-                Text("RECORD SWING", style = MaterialTheme.typography.titleLarge)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FilledTonalButton(
+                    onClick = onAlignCameras,
+                    enabled = alignmentEnabled && !discovering,
+                    modifier = Modifier.height(64.dp).weight(.42f)
+                ) {
+                    Icon(Icons.Default.CenterFocusStrong, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("ALIGN CAMERAS", style = MaterialTheme.typography.titleMedium)
+                }
+                Button(
+                    onClick = onRecord,
+                    enabled = ready,
+                    modifier = Modifier.height(64.dp).weight(.58f)
+                ) {
+                    Icon(Icons.Default.CameraAlt, null)
+                    Spacer(Modifier.width(10.dp))
+                    Text("RECORD SWING", style = MaterialTheme.typography.titleLarge)
+                }
             }
         }
     }

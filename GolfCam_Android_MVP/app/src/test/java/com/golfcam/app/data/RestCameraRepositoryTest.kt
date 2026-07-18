@@ -69,6 +69,36 @@ class RestCameraRepositoryTest {
     }
 
     @Test
+    fun cameraBusyAfterPreviewIsRetriedWithSmallBound() = runTest {
+        var attempts = 0
+        val waits = mutableListOf<Long>()
+        val busyThenReady = FakeClient(
+            recordBlock = {
+                attempts++
+                if (attempts < 3) {
+                    ApiResult(409, null, "{\"error\":\"camera_busy\"}")
+                } else {
+                    ApiResult(202, RecordResponse(accepted = true))
+                }
+            }
+        )
+        val repository = RestCameraRepository(
+            capturesRoot = createTempDirectory("golfcam-preview-release").toFile(),
+            settings = GolfCamSettings(),
+            clientFactory = FixedFactory(busyThenReady, FakeClient(role = "dtl")),
+            pollIntervalMs = 10,
+            delayFunction = { waits += it },
+            captureIdProvider = { "preview-release" },
+            logger = NOOP_LOGGER
+        )
+
+        repository.startRecording(10)
+
+        assertEquals(3, attempts)
+        assertEquals(listOf(500L, 500L), waits)
+    }
+
+    @Test
     fun oneCameraEnteringErrorStopsBeforeDownload() = runTest {
         var downloads = 0
         val failed = FakeClient(

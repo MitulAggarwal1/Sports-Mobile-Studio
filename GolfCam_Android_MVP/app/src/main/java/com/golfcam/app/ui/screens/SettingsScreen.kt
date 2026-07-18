@@ -112,6 +112,18 @@ private fun EndpointEditor(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+            Text("Preview rotation", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                CameraEndpoint.PREVIEW_ROTATIONS.sorted().forEach { rotation ->
+                    FilterChip(
+                        selected = endpoint.previewRotationDegrees == rotation,
+                        onClick = {
+                            onChange(endpoint.copy(previewRotationDegrees = rotation))
+                        },
+                        label = { Text("$rotation°") }
+                    )
+                }
+            }
             Button(onClick = onTest) { Text("Test REST camera") }
             result?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }

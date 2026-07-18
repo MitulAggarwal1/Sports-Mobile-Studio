@@ -2,7 +2,20 @@ package com.golfcam.app.data.settings
 
 enum class OperatingMode { DEMO, REST }
 
-data class CameraEndpoint(val baseUrl: String)
+data class CameraEndpoint(
+    val baseUrl: String,
+    val previewRotationDegrees: Int = 90
+) {
+    init {
+        require(previewRotationDegrees in PREVIEW_ROTATIONS) {
+            "Preview rotation must be 0, 90, 180 or 270 degrees"
+        }
+    }
+
+    companion object {
+        val PREVIEW_ROTATIONS = setOf(0, 90, 180, 270)
+    }
+}
 
 data class GolfCamSettings(
     val operatingMode: OperatingMode = OperatingMode.DEMO,

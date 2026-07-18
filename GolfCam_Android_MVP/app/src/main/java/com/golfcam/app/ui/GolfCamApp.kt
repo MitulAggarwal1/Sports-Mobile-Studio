@@ -3,6 +3,7 @@ package com.golfcam.app.ui
 import androidx.compose.runtime.Composable
 import com.golfcam.app.AppState
 import com.golfcam.app.VideoBankState
+import com.golfcam.app.data.CameraAlignmentUiState
 import com.golfcam.app.data.LocalCapture
 import com.golfcam.app.data.settings.GolfCamSettings
 import com.golfcam.app.domain.CameraRole
@@ -13,6 +14,8 @@ fun GolfCamApp(
     state: AppState,
     showSettings: Boolean,
     showVideoBank: Boolean,
+    showCameraAlignment: Boolean,
+    cameraAlignmentState: CameraAlignmentUiState,
     videoBankState: VideoBankState,
     settings: GolfCamSettings,
     testResults: Map<CameraRole, String>,
@@ -27,8 +30,28 @@ fun GolfCamApp(
     onCloseSettings: () -> Unit,
     onSaveSettings: (GolfCamSettings) -> Unit,
     onTestCamera: (CameraRole) -> Unit,
-    onRestoreDefaults: () -> Unit
+    onRestoreDefaults: () -> Unit,
+    onOpenCameraAlignment: () -> Unit,
+    onCloseCameraAlignment: () -> Unit,
+    onRefreshAlignment: () -> Unit,
+    onToggleAlignmentPaused: () -> Unit,
+    onRetryAlignment: (CameraRole) -> Unit,
+    onSetAlignmentGuidesVisible: (Boolean) -> Unit,
+    onAlignmentLifecycleActive: (Boolean) -> Unit
 ) {
+    if (showCameraAlignment) {
+        CameraAlignmentScreen(
+            state = cameraAlignmentState,
+            onBack = onCloseCameraAlignment,
+            onReady = onCloseCameraAlignment,
+            onRefresh = onRefreshAlignment,
+            onTogglePaused = onToggleAlignmentPaused,
+            onRetry = onRetryAlignment,
+            onShowGuides = onSetAlignmentGuidesVisible,
+            onLifecycleActive = onAlignmentLifecycleActive
+        )
+        return
+    }
     if (showSettings) {
         SettingsScreen(
             settings,
@@ -53,10 +76,16 @@ fun GolfCamApp(
     when (state) {
         is AppState.Discovering -> CameraScreen(
             emptyList(), true, onDiscover, onRecord, onOpenVideoBank, onOpenSettings,
+            onOpenCameraAlignment, settings.operatingMode == com.golfcam.app.data.settings.OperatingMode.DEMO,
             state.status
         )
         is AppState.Ready -> CameraScreen(
             state.cameras, false, onDiscover, onRecord, onOpenVideoBank, onOpenSettings,
+            onOpenCameraAlignment,
+            settings.operatingMode == com.golfcam.app.data.settings.OperatingMode.DEMO ||
+                CameraRole.entries.all { role ->
+                    state.cameras.firstOrNull { it.role == role }?.host?.isNotBlank() == true
+                },
             state.discoveryStatus
         )
         is AppState.Recording -> RecordingScreen(state.cameras, state.secondsRemaining)

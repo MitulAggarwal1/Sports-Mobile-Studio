@@ -37,6 +37,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     private val capturesRoot = File(application.filesDir, "captures")
     private val localCaptureBank = LocalCaptureBank(capturesRoot)
+    private val previewReleaseGate = PreviewReleaseGate()
+    private val livePreviewSessionFactory = Media3LivePreviewSessionFactory(application)
 
     private val _state = MutableStateFlow<AppState>(AppState.Discovering("Starting camera check"))
     val state: StateFlow<AppState> = _state.asStateFlow()
@@ -49,6 +51,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val showSettings = _showSettings.asStateFlow()
     private val _showVideoBank = MutableStateFlow(false)
     val showVideoBank = _showVideoBank.asStateFlow()
+    private val _showCameraAlignment = MutableStateFlow(false)
+    val showCameraAlignment = _showCameraAlignment.asStateFlow()
+    private val _cameraAlignmentState = MutableStateFlow(CameraAlignmentUiState())
+    val cameraAlignmentState = _cameraAlignmentState.asStateFlow()
+    private var alignmentController: CameraAlignmentController? = null
+    private var alignmentStateJob: Job? = null
+    private var alignmentExitJob: Job? = null
     private val _videoBankState = MutableStateFlow(VideoBankState())
     val videoBankState = _videoBankState.asStateFlow()
     private var reviewReturnsToBank = false
@@ -188,6 +197,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             reviewReturnsToBank = false
             val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
                 try {
+                    alignmentController?.stopAndAwait()
+                    previewReleaseGate.awaitReleased()
                     val current = if (latestSettings.operatingMode == OperatingMode.REST) {
                         activeRestSettings
                     } else {
@@ -224,6 +235,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSettings() { _showSettings.value = true }
+
+    fun openCameraAlignment() {
+        if (_showCameraAlignment.value || alignmentExitJob?.isActive == true) return
+        val readyState = state.value as? AppState.Ready ?: return
+        val current = if (latestSettings.operatingMode == OperatingMode.REST) {
+            activeRestSettings
+        } else latestSettings
+        val usable = current.operatingMode == OperatingMode.DEMO || CameraRole.entries.all { role ->
+            readyState.cameras.firstOrNull { it.role == role }?.host
+                ?.let { it.startsWith("http://") || it.startsWith("https://") } == true
+        }
+        if (!usable) return
+
+        alignmentStateJob?.cancel()
+        alignmentController?.let {
+            viewModelScope.launch { it.stopAndAwait() }
+        }
+        val controller = CameraAlignmentController(
+            scope = viewModelScope,
+            sessionFactory = livePreviewSessionFactory,
+            endpoints = mapOf(CameraRole.FACE to current.face, CameraRole.DTL to current.dtl),
+            rotations = mapOf(
+                CameraRole.FACE to current.face.previewRotationDegrees,
+                CameraRole.DTL to current.dtl.previewRotationDegrees
+            ),
+            demoMode = current.operatingMode == OperatingMode.DEMO,
+            releaseGate = previewReleaseGate
+        )
+        alignmentController = controller
+        alignmentStateJob = viewModelScope.launch {
+            controller.state.collect { _cameraAlignmentState.value = it }
+        }
+        _showCameraAlignment.value = true
+        controller.resume()
+    }
+
+    fun setAlignmentLifecycleActive(active: Boolean) {
+        alignmentController?.setLifecycleActive(active)
+    }
+
+    fun toggleAlignmentPaused() { alignmentController?.togglePaused() }
+    fun refreshAlignment() { alignmentController?.refreshAll() }
+    fun retryAlignment(role: CameraRole) { alignmentController?.retry(role) }
+    fun setAlignmentGuidesVisible(visible: Boolean) {
+        alignmentController?.setGuidesVisible(visible)
+    }
+
+    fun closeCameraAlignment() {
+        if (alignmentExitJob?.isActive == true) return
+        val controller = alignmentController ?: run {
+            _showCameraAlignment.value = false
+            return
+        }
+        alignmentExitJob = viewModelScope.launch {
+            controller.stopAndAwait()
+            _showCameraAlignment.value = false
+            alignmentStateJob?.cancel()
+            alignmentStateJob = null
+            if (alignmentController === controller) alignmentController = null
+        }
+    }
 
     fun closeSettings() {
         _showSettings.value = false

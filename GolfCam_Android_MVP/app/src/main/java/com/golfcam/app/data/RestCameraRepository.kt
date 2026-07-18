@@ -108,8 +108,16 @@ class RestCameraRepository(
                 onProgress(CaptureProgress.PREPARING)
                 val request = RecordRequest(RECORD_DURATION_MS)
                 val recordResponses = listOf(
-                    async { CameraRole.FACE to faceClient.record(request) },
-                    async { CameraRole.DTL to dtlClient.record(request) }
+                    async {
+                        CameraRole.FACE to recordWithBusyRetry(
+                            CameraRole.FACE, faceClient, request
+                        )
+                    },
+                    async {
+                        CameraRole.DTL to recordWithBusyRetry(
+                            CameraRole.DTL, dtlClient, request
+                        )
+                    }
                 ).map { it.await() }
                 recordResponses.forEach { (role, response) ->
                     val body = response.body
@@ -136,6 +144,32 @@ class RestCameraRepository(
         } finally {
             captureActive.set(false)
         }
+    }
+
+    private suspend fun recordWithBusyRetry(
+        role: CameraRole,
+        client: RestCameraClient,
+        request: RecordRequest
+    ): ApiResult<RecordResponse> {
+        var last: ApiResult<RecordResponse>? = null
+        repeat(MAX_RECORD_ATTEMPTS) { attempt ->
+            val response = client.record(request)
+            last = response
+            if (response.code == 202 && response.body?.accepted == true) return response
+            val errorText = listOfNotNull(response.body?.error, response.errorBody)
+                .joinToString(" ")
+            val previewBusy = response.code == 409 &&
+                (errorText.contains("camera_busy", ignoreCase = true) ||
+                    errorText.contains("busy", ignoreCase = true))
+            if (!previewBusy || attempt == MAX_RECORD_ATTEMPTS - 1) return response
+            val waitMs = RECORD_BUSY_RETRY_MS
+            logger.debug(
+                "Preparing ${role.title}: camera busy after preview; retry " +
+                    "${attempt + 2}/$MAX_RECORD_ATTEMPTS in ${waitMs}ms"
+            )
+            delayFunction(waitMs)
+        }
+        return checkNotNull(last)
     }
 
     private suspend fun pollUntilReady(onProgress: (CaptureProgress) -> Unit) {
@@ -283,6 +317,8 @@ class RestCameraRepository(
     private companion object {
         const val MINIMUM_MP4_BYTES = 100_000L
         const val RECORD_DURATION_MS = 10_000L
+        const val MAX_RECORD_ATTEMPTS = 3
+        const val RECORD_BUSY_RETRY_MS = 500L
         const val MAX_DOWNLOAD_ATTEMPTS = 4
         val DOWNLOAD_BACKOFF_MS = longArrayOf(1_000, 2_000, 4_000)
     }

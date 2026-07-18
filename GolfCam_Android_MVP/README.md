@@ -26,6 +26,48 @@ The editable defaults are:
 - Face-On: `http://192.0.2.11:8080`
 - Down-the-Line: `http://192.0.2.12:8080`
 
+## Camera alignment preview
+
+The **Align Cameras** action opens a dedicated two-camera alignment screen before
+recording. Port `8080` remains the REST recording, status, download and discovery
+API. Live alignment uses the H.264 RTSP stream published by MediaMTX on each Pi:
+
+`rtsp://<camera-ip>:8554/preview`
+
+AndroidX Media3 ExoPlayer opens one independent player per camera and forces RTP
+over TCP. The players use low live-buffer settings, have no playback controls or
+audio, and never save preview data. This is an RTSP stream, not MJPEG, repeated
+JPEG snapshots, or `/preview/frame` polling.
+
+The preview URL is derived from the active configured or discovered control URL
+by safely replacing the scheme with `rtsp`, port with `8554`, and path with
+`/preview`. Query parameters and fragments are removed. The port-8080 settings
+remain the source of truth, and discovery continues to scan only port `8080`.
+Preview rotation is
+display-only and can be selected independently for Face-On and DTL in Settings
+(`0°`, `90°`, `180°` or `270°`). Both default to the same 90° clockwise visual
+orientation used by review.
+
+With the current example addresses, the requests are:
+
+```text
+Face control:  http://192.0.2.11:8080
+Face preview:  rtsp://192.0.2.11:8554/preview
+DTL control:   http://192.0.2.12:8080
+DTL preview:   rtsp://192.0.2.12:8554/preview
+```
+
+These are editable defaults, not permanent preview addresses. To test on the
+real cameras, connect the phone to the same Wi-Fi, use **Scan**, open **Align
+Cameras**, confirm both cards show **LIVE**, then choose **Ready to Record**. The
+app stops and releases both ExoPlayers, closes both RTSP sessions, and allows the
+Pi camera resources to settle before the existing `POST /record` workflow starts.
+A short, bounded retry is
+used only if a camera still reports HTTP 409 `camera_busy` during that handoff.
+
+Demo mode loops the existing sample video independently in both alignment players
+and never connects to a real RTSP camera.
+
 The prototype cleartext policy permits HTTP only for those two known local
 camera addresses. HTTPS remains available for other edited URLs. If the cameras
 move to different HTTP addresses, update the two domains in

@@ -383,8 +383,8 @@ fun resolveRuntimeSettings(
     manual: GolfCamSettings,
     discovered: CameraUrls
 ): GolfCamSettings = manual.copy(
-    face = CameraEndpoint(discovered.face ?: manual.face.baseUrl),
-    dtl = CameraEndpoint(discovered.dtl ?: manual.dtl.baseUrl)
+    face = manual.face.copy(baseUrl = discovered.face ?: manual.face.baseUrl),
+    dtl = manual.dtl.copy(baseUrl = discovered.dtl ?: manual.dtl.baseUrl)
 )
 
 private fun announceFound(

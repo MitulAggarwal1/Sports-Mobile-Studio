@@ -20,6 +20,8 @@ class MainActivity : ComponentActivity() {
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 val showSettings by viewModel.showSettings.collectAsStateWithLifecycle()
                 val showVideoBank by viewModel.showVideoBank.collectAsStateWithLifecycle()
+                val showCameraAlignment by viewModel.showCameraAlignment.collectAsStateWithLifecycle()
+                val cameraAlignmentState by viewModel.cameraAlignmentState.collectAsStateWithLifecycle()
                 val videoBankState by viewModel.videoBankState.collectAsStateWithLifecycle()
                 val settings by viewModel.settings.collectAsStateWithLifecycle()
                 val testResults by viewModel.testResults.collectAsStateWithLifecycle()
@@ -27,6 +29,8 @@ class MainActivity : ComponentActivity() {
                     state = state,
                     showSettings = showSettings,
                     showVideoBank = showVideoBank,
+                    showCameraAlignment = showCameraAlignment,
+                    cameraAlignmentState = cameraAlignmentState,
                     videoBankState = videoBankState,
                     settings = settings,
                     testResults = testResults,
@@ -41,7 +45,14 @@ class MainActivity : ComponentActivity() {
                     onCloseSettings = viewModel::closeSettings,
                     onSaveSettings = viewModel::saveSettings,
                     onTestCamera = viewModel::testCamera,
-                    onRestoreDefaults = viewModel::restoreDefaults
+                    onRestoreDefaults = viewModel::restoreDefaults,
+                    onOpenCameraAlignment = viewModel::openCameraAlignment,
+                    onCloseCameraAlignment = viewModel::closeCameraAlignment,
+                    onRefreshAlignment = viewModel::refreshAlignment,
+                    onToggleAlignmentPaused = viewModel::toggleAlignmentPaused,
+                    onRetryAlignment = viewModel::retryAlignment,
+                    onSetAlignmentGuidesVisible = viewModel::setAlignmentGuidesVisible,
+                    onAlignmentLifecycleActive = viewModel::setAlignmentLifecycleActive
                 )
             }
         }
