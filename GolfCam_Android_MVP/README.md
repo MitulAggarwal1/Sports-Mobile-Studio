@@ -62,6 +62,10 @@ real cameras, connect the phone to the same Wi-Fi, use **Scan**, open **Align
 Cameras**, confirm both cards show **LIVE**, then choose **Ready to Record**. The
 app stops and releases both ExoPlayers, closes both RTSP sessions, and allows the
 Pi camera resources to settle before the existing `POST /record` workflow starts.
+A default MediaMTX `sourceOnDemand` RPI source remains alive for 10 seconds after
+the final RTSP reader disconnects. The alignment screen therefore shows
+**Releasing cameras...** and waits 11 seconds before returning to Capture. This
+ensures the first recording request cannot race the Pi's preview shutdown.
 A short, bounded retry is
 used only if a camera still reports HTTP 409 `camera_busy` during that handoff.
 If the Pi accepts recording but later reports a libcamera/V4L2

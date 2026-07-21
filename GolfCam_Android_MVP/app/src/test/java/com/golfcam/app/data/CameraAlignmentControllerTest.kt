@@ -174,6 +174,21 @@ class CameraAlignmentControllerTest {
         assertEquals(600L, waited)
     }
 
+    @Test
+    fun `default release gate covers MediaMTX ten second on-demand shutdown`() = runTest {
+        var clock = 5_000L
+        var waited = 0L
+        val gate = PreviewReleaseGate(
+            monotonicMillis = { clock },
+            delayFunction = { waited += it; clock += it }
+        )
+        gate.markPreviewStopped()
+
+        gate.awaitReleased()
+
+        assertEquals(11_000L, waited)
+    }
+
     private fun kotlinx.coroutines.test.TestScope.controller(
         factory: FakeLivePreviewFactory,
         demoMode: Boolean = false

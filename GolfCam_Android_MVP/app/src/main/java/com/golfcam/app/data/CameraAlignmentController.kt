@@ -33,7 +33,7 @@ data class CameraAlignmentUiState(
 }
 
 class PreviewReleaseGate(
-    private val releaseDelayMs: Long = 700,
+    private val releaseDelayMs: Long = 11_000,
     private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000L },
     private val delayFunction: suspend (Long) -> Unit = { delay(it) }
 ) {
@@ -125,8 +125,7 @@ class CameraAlignmentController(
         permanentlyStopped = true
         _state.value = _state.value.copy(runState = AlignmentRunState.LEAVING_SCREEN)
         releaseAll(LivePreviewStatus.IDLE, null)
-        releaseGate.markPreviewStopped()
-        delayFunction(100)
+        releaseGate.awaitReleased()
         _state.value = _state.value.copy(runState = AlignmentRunState.READY_TO_EXIT)
     }
 
