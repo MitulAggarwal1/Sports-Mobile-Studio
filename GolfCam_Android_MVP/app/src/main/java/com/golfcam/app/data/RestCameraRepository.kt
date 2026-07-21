@@ -107,32 +107,29 @@ class RestCameraRepository(
                 logger.debug("Workflow stage: preparing")
                 onProgress(CaptureProgress.PREPARING)
                 val request = RecordRequest(RECORD_DURATION_MS)
-                val recordResponses = listOf(
-                    async {
-                        CameraRole.FACE to recordWithBusyRetry(
-                            CameraRole.FACE, faceClient, request
+                var handoffRetry = 0
+                while (true) {
+                    submitRecordToBoth(request)
+                    logger.debug("Workflow stage: recording")
+                    onProgress(CaptureProgress.RECORDING)
+                    try {
+                        pollUntilReady(onProgress)
+                        break
+                    } catch (busy: CameraResourceBusyException) {
+                        if (handoffRetry >= MAX_ASYNC_BUSY_RETRIES) {
+                            throw workflowError("Polling", busy.role, busy.message.orEmpty(), busy)
+                        }
+                        handoffRetry++
+                        logger.debug(
+                            "RTSP-to-record handoff remained busy on ${busy.role.title}; " +
+                                "resetting both cameras before one bounded retry"
                         )
-                    },
-                    async {
-                        CameraRole.DTL to recordWithBusyRetry(
-                            CameraRole.DTL, dtlClient, request
-                        )
-                    }
-                ).map { it.await() }
-                recordResponses.forEach { (role, response) ->
-                    val body = response.body
-                    if (response.code != 202 || body?.accepted != true) {
-                        throw workflowError(
-                            "Preparing", role,
-                            "record rejected (HTTP ${response.code}): " +
-                                (body?.error ?: response.errorBody ?: "accepted=false")
-                        )
+                        resetBothAfterBusy()
+                        delayFunction(ASYNC_BUSY_RESET_DELAY_MS)
+                        logger.debug("Workflow stage: preparing retry=$handoffRetry")
+                        onProgress(CaptureProgress.PREPARING)
                     }
                 }
-
-                logger.debug("Workflow stage: recording")
-                onProgress(CaptureProgress.RECORDING)
-                pollUntilReady(onProgress)
                 downloadBoth(onProgress)
             }
         } catch (error: CancellationException) {
@@ -143,6 +140,42 @@ class RestCameraRepository(
             throw error
         } finally {
             captureActive.set(false)
+        }
+    }
+
+    private suspend fun submitRecordToBoth(request: RecordRequest) = coroutineScope {
+        val recordResponses = listOf(
+            async {
+                CameraRole.FACE to recordWithBusyRetry(CameraRole.FACE, faceClient, request)
+            },
+            async {
+                CameraRole.DTL to recordWithBusyRetry(CameraRole.DTL, dtlClient, request)
+            }
+        ).map { it.await() }
+        recordResponses.forEach { (role, response) ->
+            val body = response.body
+            if (response.code != 202 || body?.accepted != true) {
+                throw workflowError(
+                    "Preparing", role,
+                    "record rejected (HTTP ${response.code}): " +
+                        (body?.error ?: response.errorBody ?: "accepted=false")
+                )
+            }
+        }
+    }
+
+    private suspend fun resetBothAfterBusy() = coroutineScope {
+        val resets = listOf(
+            async { CameraRole.FACE to faceClient.reset() },
+            async { CameraRole.DTL to dtlClient.reset() }
+        ).map { it.await() }
+        resets.forEach { (role, response) ->
+            if (!response.successful) {
+                throw workflowError(
+                    "Recovering", role,
+                    "reset failed (HTTP ${response.code}): ${response.errorBody.orEmpty()}"
+                )
+            }
         }
     }
 
@@ -193,10 +226,11 @@ class RestCameraRepository(
                             )
                         }
                         if (body.state.equals("error", ignoreCase = true)) {
-                            throw workflowError(
-                                "Polling", role,
-                                body.error ?: body.message ?: "camera entered error state"
-                            )
+                            val detail = body.error ?: body.message ?: "camera entered error state"
+                            if (isCameraResourceBusy(detail)) {
+                                throw CameraResourceBusyException(role, detail)
+                            }
+                            throw workflowError("Polling", role, detail)
                         }
                     }
                     val bodies = statuses.map { it.second.body!! }
@@ -319,7 +353,14 @@ class RestCameraRepository(
         const val RECORD_DURATION_MS = 10_000L
         const val MAX_RECORD_ATTEMPTS = 3
         const val RECORD_BUSY_RETRY_MS = 500L
+        const val MAX_ASYNC_BUSY_RETRIES = 1
+        const val ASYNC_BUSY_RESET_DELAY_MS = 1_500L
         const val MAX_DOWNLOAD_ATTEMPTS = 4
         val DOWNLOAD_BACKOFF_MS = longArrayOf(1_000, 2_000, 4_000)
     }
 }
+
+private class CameraResourceBusyException(
+    val role: CameraRole,
+    detail: String
+) : IllegalStateException(detail)

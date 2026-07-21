@@ -40,6 +40,14 @@ data class StatusResponse(
     val busy: Boolean = false
 )
 
+internal fun isCameraResourceBusy(message: String?): Boolean {
+    val text = message.orEmpty()
+    return text.contains("device or resource busy", ignoreCase = true) ||
+        text.contains("camera_busy", ignoreCase = true) ||
+        (text.contains("resource busy", ignoreCase = true) &&
+            text.contains("camera", ignoreCase = true))
+}
+
 data class RecordRequest(val durationMs: Long)
 data class RecordResponse(
     val accepted: Boolean = false,

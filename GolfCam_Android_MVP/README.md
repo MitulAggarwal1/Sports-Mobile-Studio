@@ -64,6 +64,11 @@ app stops and releases both ExoPlayers, closes both RTSP sessions, and allows th
 Pi camera resources to settle before the existing `POST /record` workflow starts.
 A short, bounded retry is
 used only if a camera still reports HTTP 409 `camera_busy` during that handoff.
+If the Pi accepts recording but later reports a libcamera/V4L2
+`Device or resource busy` error, Android resets both camera workflows, waits for
+the preview publisher to relinquish the sensors, and retries the dual-camera
+start once. Scan also clears this exact stale error through the existing
+`POST /reset` endpoint; unrelated camera errors are never reset automatically.
 
 Demo mode loops the existing sample video independently in both alignment players
 and never connects to a real RTSP camera.

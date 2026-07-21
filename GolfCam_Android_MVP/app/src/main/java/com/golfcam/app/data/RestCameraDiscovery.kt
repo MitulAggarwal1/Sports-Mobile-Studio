@@ -11,6 +11,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetSocketAddress
@@ -146,7 +147,7 @@ class OkHttpRestDiscoveryProbe(
                 return ProbeOutcome(portOpen, diagnostic = "$normalized health reported ok=false")
             }
 
-            val status = runCatching {
+            var status = runCatching {
                 getJson("$normalized/status", statusAdapter::fromJson)
             }.getOrElse { error ->
                 return ProbeOutcome(
@@ -157,6 +158,16 @@ class OkHttpRestDiscoveryProbe(
                     ),
                     "$normalized status failed: ${error.message}"
                 )
+            }
+            val staleBusyError = status?.takeIf {
+                it.state.equals("error", ignoreCase = true)
+            }?.let { it.error ?: it.message }
+            if (isCameraResourceBusy(staleBusyError)) {
+                logger.debug("Discovery recovery: clearing stale camera-busy error at $normalized")
+                if (postReset("$normalized/reset")) {
+                    delay(800)
+                    status = getJson("$normalized/status", statusAdapter::fromJson)
+                }
             }
             val statusRoleMatches = status?.role.isNullOrBlank() ||
                 status?.role.equals(health.role, ignoreCase = true)
@@ -209,6 +220,30 @@ class OkHttpRestDiscoveryProbe(
                         throw IOException("HTTP ${response.code}")
                     }
                     parser(text)
+                }
+            }
+        } finally {
+            cancellationHandle?.dispose()
+        }
+    }
+
+    private suspend fun postReset(url: String): Boolean {
+        val request = Request.Builder()
+            .url(url)
+            .header("Connection", "close")
+            .post(ByteArray(0).toRequestBody(null))
+            .build()
+        val call = client.newCall(request)
+        call.timeout().timeout(httpTimeoutMs, TimeUnit.MILLISECONDS)
+        val cancellationHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) call.cancel()
+        }
+        try {
+            return runInterruptible(Dispatchers.IO) {
+                logger.debug("Discovery recovery request: POST $url")
+                call.execute().use { response ->
+                    logger.debug("Discovery recovery response: POST $url code=${response.code}; body closed")
+                    response.isSuccessful
                 }
             }
         } finally {

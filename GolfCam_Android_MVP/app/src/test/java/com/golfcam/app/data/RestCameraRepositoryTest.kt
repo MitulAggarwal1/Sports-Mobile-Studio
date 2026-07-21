@@ -122,6 +122,117 @@ class RestCameraRepositoryTest {
     }
 
     @Test
+    fun asynchronousCameraResourceBusyResetsBothAndRetriesDualStartOnce() = runTest {
+        var faceStatuses = 0
+        var faceRecords = 0
+        var dtlRecords = 0
+        var faceResets = 0
+        var dtlResets = 0
+        val waits = mutableListOf<Long>()
+        val face = FakeClient(
+            statusBlock = {
+                faceStatuses++
+                if (faceStatuses == 1) {
+                    ApiResult(
+                        200,
+                        StatusResponse(
+                            "face",
+                            "error",
+                            error = "libcamera: Device or resource busy"
+                        )
+                    )
+                } else {
+                    ApiResult(200, StatusResponse("face", "ready", latestAvailable = true))
+                }
+            },
+            recordBlock = {
+                faceRecords++
+                ApiResult(202, RecordResponse(accepted = true))
+            },
+            resetBlock = {
+                faceResets++
+                ApiResult(200, Unit)
+            }
+        )
+        val dtl = FakeClient(
+            role = "dtl",
+            recordBlock = {
+                dtlRecords++
+                ApiResult(202, RecordResponse(accepted = true))
+            },
+            resetBlock = {
+                dtlResets++
+                ApiResult(200, Unit)
+            }
+        )
+        val repository = RestCameraRepository(
+            capturesRoot = createTempDirectory("golfcam-async-busy").toFile(),
+            settings = GolfCamSettings(),
+            clientFactory = FixedFactory(face, dtl),
+            pollIntervalMs = 10,
+            delayFunction = { waits += it },
+            captureIdProvider = { "async-busy-recovered" },
+            logger = NOOP_LOGGER
+        )
+
+        repository.startRecording(10)
+
+        assertEquals(2, faceRecords)
+        assertEquals(2, dtlRecords)
+        assertEquals(1, faceResets)
+        assertEquals(1, dtlResets)
+        assertTrue(waits.contains(1_500L))
+    }
+
+    @Test
+    fun persistentAsynchronousCameraBusyStopsAfterOneDualRetry() = runTest {
+        var faceRecords = 0
+        var dtlRecords = 0
+        var resets = 0
+        val face = FakeClient(
+            statusBlock = {
+                ApiResult(
+                    200,
+                    StatusResponse(
+                        "face",
+                        "error",
+                        error = "V4L2: Device or resource busy"
+                    )
+                )
+            },
+            recordBlock = {
+                faceRecords++
+                ApiResult(202, RecordResponse(accepted = true))
+            },
+            resetBlock = {
+                resets++
+                ApiResult(200, Unit)
+            }
+        )
+        val dtl = FakeClient(
+            role = "dtl",
+            recordBlock = {
+                dtlRecords++
+                ApiResult(202, RecordResponse(accepted = true))
+            },
+            resetBlock = {
+                resets++
+                ApiResult(200, Unit)
+            }
+        )
+
+        val error = runCatching {
+            repository(face, dtl).startRecording(10)
+        }.exceptionOrNull()
+
+        assertNotNull(error)
+        assertTrue(error!!.message.orEmpty().contains("resource busy", ignoreCase = true))
+        assertEquals(2, faceRecords)
+        assertEquals(2, dtlRecords)
+        assertEquals(2, resets)
+    }
+
+    @Test
     fun downloadsBothVideosConcurrently() = runTest {
         val starts = mutableMapOf<String, Long>()
         fun client(role: String) = FakeClient(
@@ -297,6 +408,9 @@ class RestCameraRepositoryTest {
         private val recordBlock: suspend (RecordRequest) -> ApiResult<RecordResponse> = {
             ApiResult(202, RecordResponse(accepted = true))
         },
+        private val resetBlock: suspend () -> ApiResult<Unit> = {
+            ApiResult(200, Unit)
+        },
         private val downloadBlock: suspend (File, CameraRole, Int) -> DownloadResult =
             { target, _, _ -> videoResult(target) }
     ) : RestCameraClient {
@@ -306,7 +420,7 @@ class RestCameraRepositoryTest {
         override suspend fun latest() = ApiResult(200, LatestResponse(latestAvailable = true))
         override suspend fun downloadLatest(target: File, role: CameraRole, attempt: Int) =
             downloadBlock(target, role, attempt)
-        override suspend fun reset() = ApiResult<Unit>(200, Unit)
+        override suspend fun reset() = resetBlock()
     }
 
     companion object {
