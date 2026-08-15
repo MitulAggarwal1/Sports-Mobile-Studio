@@ -10,6 +10,9 @@ import com.golfcam.app.data.settings.SettingsRepository
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.CameraUnit
 import com.golfcam.app.domain.GolfSession
+import com.golfcam.app.ui.screens.CameraSetupController
+import com.golfcam.app.ui.screens.CameraSetupState
+import com.golfcam.app.ui.screens.ExposureMode
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.io.File
@@ -49,6 +52,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var activeRestSettings = GolfCamSettings()
     private val _showSettings = MutableStateFlow(false)
     val showSettings = _showSettings.asStateFlow()
+    private val _showCameraSetup = MutableStateFlow(false)
+    val showCameraSetup = _showCameraSetup.asStateFlow()
+    private val _cameraSetupState = MutableStateFlow(CameraSetupState())
+    val cameraSetupState = _cameraSetupState.asStateFlow()
+    private var cameraSetupController: CameraSetupController? = null
+    private var cameraSetupStateJob: Job? = null
     private val _showVideoBank = MutableStateFlow(false)
     val showVideoBank = _showVideoBank.asStateFlow()
     private val _showCameraAlignment = MutableStateFlow(false)
@@ -235,6 +244,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSettings() { _showSettings.value = true }
+
+    fun openCameraSetup(value: GolfCamSettings) {
+        val previousSettings = latestSettings
+        val setupSettings = value.copy(
+            face = value.face.copy(
+                baseUrl = if (value.face.baseUrl == previousSettings.face.baseUrl) {
+                    activeRestSettings.face.baseUrl
+                } else {
+                    value.face.baseUrl
+                }
+            ),
+            dtl = value.dtl.copy(
+                baseUrl = if (value.dtl.baseUrl == previousSettings.dtl.baseUrl) {
+                    activeRestSettings.dtl.baseUrl
+                } else {
+                    value.dtl.baseUrl
+                }
+            )
+        )
+        latestSettings = value
+        viewModelScope.launch {
+            runCatching { settingsRepository.save(value) }
+                .onFailure { _state.value = AppState.Error(userMessage(it)) }
+        }
+        cameraSetupStateJob?.cancel()
+        val controller = CameraSetupController(
+            scope = viewModelScope,
+            repository = RestCameraConfigRepository(setupSettings, restClientFactory)
+        )
+        _cameraSetupState.value = CameraSetupState()
+        cameraSetupController = controller
+        cameraSetupStateJob = viewModelScope.launch {
+            controller.state.collect { _cameraSetupState.value = it }
+        }
+        _showCameraSetup.value = true
+        controller.loadAll()
+    }
+
+    fun closeCameraSetup() {
+        _showCameraSetup.value = false
+        cameraSetupStateJob?.cancel()
+        cameraSetupStateJob = null
+        cameraSetupController = null
+    }
+
+    fun refreshCameraConfig(role: CameraRole) {
+        cameraSetupController?.refresh(role)
+    }
+
+    fun setCameraBitrate(role: CameraRole, value: String) {
+        cameraSetupController?.setBitrate(role, value)
+    }
+
+    fun setCameraExposure(role: CameraRole, value: ExposureMode) {
+        cameraSetupController?.setExposure(role, value)
+    }
+
+    fun setCameraManualShutter(role: CameraRole, value: String) {
+        cameraSetupController?.setManualShutter(role, value)
+    }
+
+    fun restoreRecommendedCameraConfig(role: CameraRole) {
+        cameraSetupController?.restoreRecommended(role)
+    }
+
+    fun saveCameraConfig(role: CameraRole) {
+        cameraSetupController?.save(role)
+    }
 
     fun openCameraAlignment() {
         if (_showCameraAlignment.value || alignmentExitJob?.isActive == true) return

@@ -14,6 +14,7 @@ import retrofit2.HttpException
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.POST
+import retrofit2.http.PUT
 import java.io.File
 import java.io.IOException
 import java.util.logging.Level
@@ -60,12 +61,42 @@ data class LatestResponse(
     val sessionId: String? = null
 )
 
+data class CameraRecordingConfig(
+    val width: Int,
+    val height: Int,
+    val fps: Int,
+    val bitrate: Long,
+    val sensorMode: String,
+    val shutterUs: Long?,
+    val denoise: String,
+    val autofocusMode: String,
+    val minimumValidFileSize: Long
+)
+
+data class CameraConfig(
+    val recording: CameraRecordingConfig
+)
+
+data class UpdateCameraConfigResponse(
+    val updated: Boolean,
+    val config: CameraConfig
+)
+
+data class CameraApiErrorResponse(
+    val message: String? = null,
+    val error: String? = null
+)
+
 interface CameraApi {
     @GET("health") suspend fun health(): HealthResponse
     @GET("status") suspend fun status(): Response<StatusResponse>
     @POST("record") suspend fun record(@Body request: RecordRequest): Response<RecordResponse>
     @GET("latest") suspend fun latest(): Response<LatestResponse>
     @POST("reset") suspend fun reset(): Response<Unit>
+    @GET("config") suspend fun config(): Response<CameraConfig>
+    @PUT("config") suspend fun updateConfig(
+        @Body config: CameraConfig
+    ): Response<UpdateCameraConfigResponse>
 }
 
 data class ApiResult<T>(
@@ -103,6 +134,10 @@ interface RestCameraClient {
     suspend fun latest(): ApiResult<LatestResponse>
     suspend fun downloadLatest(target: File, role: CameraRole, attempt: Int): DownloadResult
     suspend fun reset(): ApiResult<Unit>
+    suspend fun config(): ApiResult<CameraConfig> =
+        throw UnsupportedOperationException("Camera configuration is unavailable")
+    suspend fun updateConfig(config: CameraConfig): ApiResult<UpdateCameraConfigResponse> =
+        throw UnsupportedOperationException("Camera configuration is unavailable")
 }
 
 class RetrofitCameraClient(
@@ -127,6 +162,14 @@ class RetrofitCameraClient(
 
     override suspend fun reset(): ApiResult<Unit> =
         jsonRequest("POST", "reset") { api.reset().consume() }
+
+    override suspend fun config(): ApiResult<CameraConfig> =
+        jsonRequest("GET", "config") { api.config().consume() }
+
+    override suspend fun updateConfig(
+        config: CameraConfig
+    ): ApiResult<UpdateCameraConfigResponse> =
+        jsonRequest("PUT", "config") { api.updateConfig(config).consume() }
 
     override suspend fun downloadLatest(
         target: File,

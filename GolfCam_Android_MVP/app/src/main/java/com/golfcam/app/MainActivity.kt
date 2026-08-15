@@ -19,6 +19,8 @@ class MainActivity : ComponentActivity() {
                 val viewModel: MainViewModel = viewModel()
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 val showSettings by viewModel.showSettings.collectAsStateWithLifecycle()
+                val showCameraSetup by viewModel.showCameraSetup.collectAsStateWithLifecycle()
+                val cameraSetupState by viewModel.cameraSetupState.collectAsStateWithLifecycle()
                 val showVideoBank by viewModel.showVideoBank.collectAsStateWithLifecycle()
                 val showCameraAlignment by viewModel.showCameraAlignment.collectAsStateWithLifecycle()
                 val cameraAlignmentState by viewModel.cameraAlignmentState.collectAsStateWithLifecycle()
@@ -28,6 +30,8 @@ class MainActivity : ComponentActivity() {
                 GolfCamApp(
                     state = state,
                     showSettings = showSettings,
+                    showCameraSetup = showCameraSetup,
+                    cameraSetupState = cameraSetupState,
                     showVideoBank = showVideoBank,
                     showCameraAlignment = showCameraAlignment,
                     cameraAlignmentState = cameraAlignmentState,
@@ -43,6 +47,15 @@ class MainActivity : ComponentActivity() {
                     onOpenBankCapture = viewModel::openBankCapture,
                     onOpenSettings = viewModel::openSettings,
                     onCloseSettings = viewModel::closeSettings,
+                    onOpenCameraSetup = viewModel::openCameraSetup,
+                    onCloseCameraSetup = viewModel::closeCameraSetup,
+                    onRefreshCameraConfig = viewModel::refreshCameraConfig,
+                    onCameraBitrateChange = viewModel::setCameraBitrate,
+                    onCameraExposureChange = viewModel::setCameraExposure,
+                    onCameraManualShutterChange = viewModel::setCameraManualShutter,
+                    onRestoreRecommendedCameraConfig =
+                        viewModel::restoreRecommendedCameraConfig,
+                    onSaveCameraConfig = viewModel::saveCameraConfig,
                     onSaveSettings = viewModel::saveSettings,
                     onTestCamera = viewModel::testCamera,
                     onRestoreDefaults = viewModel::restoreDefaults,

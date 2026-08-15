@@ -29,7 +29,9 @@ class RetrofitCameraClientFactory(
         val retrofit = Retrofit.Builder()
             .baseUrl(normalizeBaseUrl(baseUrl) + "/")
             .client(okHttpClient)
-            .addConverterFactory(MoshiConverterFactory.create(golfCamMoshi))
+            .addConverterFactory(
+                MoshiConverterFactory.create(golfCamMoshi).withNullSerialization()
+            )
             .build()
         return RetrofitCameraClient(
             retrofit.create(CameraApi::class.java),

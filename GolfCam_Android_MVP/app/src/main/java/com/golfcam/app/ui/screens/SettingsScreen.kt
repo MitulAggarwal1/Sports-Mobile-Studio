@@ -24,7 +24,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onSave: (GolfCamSettings) -> Unit,
     onTestCamera: (CameraRole) -> Unit,
-    onRestoreDefaults: () -> Unit
+    onRestoreDefaults: () -> Unit,
+    onOpenCameraSetup: (GolfCamSettings) -> Unit
 ) {
     var draft by remember(saved) { mutableStateOf(saved) }
     Scaffold(
@@ -81,6 +82,32 @@ fun SettingsScreen(
                 "The REST service must respond to /health and /status. No SSH key is required.",
                 style = MaterialTheme.typography.bodySmall
             )
+            ElevatedCard(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Camera Setup", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "View and update recording settings independently on each REST camera.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Button(
+                        onClick = {
+                            onOpenCameraSetup(draft)
+                        },
+                        enabled = draft.operatingMode == OperatingMode.REST
+                    ) {
+                        Text("Open Camera Setup")
+                    }
+                    if (draft.operatingMode == OperatingMode.DEMO) {
+                        Text(
+                            "Select Real cameras over REST to configure physical cameras.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { onSave(draft); onBack() }) { Text("Save settings") }
                 TextButton(onClick = {

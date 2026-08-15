@@ -13,6 +13,8 @@ import com.golfcam.app.ui.screens.*
 fun GolfCamApp(
     state: AppState,
     showSettings: Boolean,
+    showCameraSetup: Boolean,
+    cameraSetupState: CameraSetupState,
     showVideoBank: Boolean,
     showCameraAlignment: Boolean,
     cameraAlignmentState: CameraAlignmentUiState,
@@ -28,6 +30,14 @@ fun GolfCamApp(
     onOpenBankCapture: (LocalCapture) -> Unit,
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
+    onOpenCameraSetup: (GolfCamSettings) -> Unit,
+    onCloseCameraSetup: () -> Unit,
+    onRefreshCameraConfig: (CameraRole) -> Unit,
+    onCameraBitrateChange: (CameraRole, String) -> Unit,
+    onCameraExposureChange: (CameraRole, ExposureMode) -> Unit,
+    onCameraManualShutterChange: (CameraRole, String) -> Unit,
+    onRestoreRecommendedCameraConfig: (CameraRole) -> Unit,
+    onSaveCameraConfig: (CameraRole) -> Unit,
     onSaveSettings: (GolfCamSettings) -> Unit,
     onTestCamera: (CameraRole) -> Unit,
     onRestoreDefaults: () -> Unit,
@@ -39,6 +49,19 @@ fun GolfCamApp(
     onSetAlignmentGuidesVisible: (Boolean) -> Unit,
     onAlignmentLifecycleActive: (Boolean) -> Unit
 ) {
+    if (showCameraSetup) {
+        CameraSetupScreen(
+            state = cameraSetupState,
+            onBack = onCloseCameraSetup,
+            onRefresh = onRefreshCameraConfig,
+            onBitrateChange = onCameraBitrateChange,
+            onExposureChange = onCameraExposureChange,
+            onManualShutterChange = onCameraManualShutterChange,
+            onRestoreRecommended = onRestoreRecommendedCameraConfig,
+            onSave = onSaveCameraConfig
+        )
+        return
+    }
     if (showCameraAlignment) {
         CameraAlignmentScreen(
             state = cameraAlignmentState,
@@ -59,7 +82,8 @@ fun GolfCamApp(
             onCloseSettings,
             onSaveSettings,
             onTestCamera,
-            onRestoreDefaults
+            onRestoreDefaults,
+            onOpenCameraSetup
         )
         return
     }
