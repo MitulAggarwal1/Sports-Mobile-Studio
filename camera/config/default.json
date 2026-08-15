@@ -1,0 +1,13 @@
+{
+  "recording": {
+    "width": 1280,
+    "height": 720,
+    "fps": 30,
+    "bitrate": 12000000,
+    "sensorMode": "2304:1296:10",
+    "shutterUs": null,
+    "denoise": "cdn_off",
+    "autofocusMode": "auto",
+    "minimumValidFileSize": 100000
+  }
+}
