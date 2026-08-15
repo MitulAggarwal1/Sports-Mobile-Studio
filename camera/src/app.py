@@ -2,16 +2,152 @@
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import subprocess
 import threading
 import time
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 from flask import Flask, jsonify, request, send_file
 
+
+DEFAULT_CONFIG_PATH = Path("/etc/golfcam/default.json")
+
+
+class ConfigurationError(RuntimeError):
+    """Raised when the camera configuration cannot be loaded or validated."""
+
+
+@dataclass(frozen=True)
+class RecordingConfig:
+    width: int
+    height: int
+    fps: int
+    bitrate: int
+    sensorMode: str
+    shutterUs: int | None
+    denoise: str
+    autofocusMode: str
+    minimumValidFileSize: int
+
+
+@dataclass(frozen=True)
+class CameraConfig:
+    recording: RecordingConfig
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _positive_integer(value: Any, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ConfigurationError(
+            f"Configuration field '{field_name}' must be a positive integer."
+        )
+    return value
+
+
+def _non_empty_string(value: Any, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigurationError(
+            f"Configuration field '{field_name}' must be a non-empty string."
+        )
+    return value
+
+
+def load_camera_config(config_path: str | Path | None = None) -> CameraConfig:
+    path = Path(
+        config_path
+        if config_path is not None
+        else os.environ.get("GOLFCAM_CONFIG", str(DEFAULT_CONFIG_PATH))
+    )
+
+    try:
+        with path.open("r", encoding="utf-8") as config_file:
+            raw_config = json.load(config_file)
+    except FileNotFoundError as error:
+        raise ConfigurationError(
+            f"Camera configuration file does not exist: {path}"
+        ) from error
+    except json.JSONDecodeError as error:
+        raise ConfigurationError(
+            f"Camera configuration file contains invalid JSON: {path} "
+            f"(line {error.lineno}, column {error.colno})"
+        ) from error
+    except OSError as error:
+        raise ConfigurationError(
+            f"Camera configuration file could not be read: {path}: {error}"
+        ) from error
+
+    if not isinstance(raw_config, dict):
+        raise ConfigurationError("Configuration root must be a JSON object.")
+
+    recording = raw_config.get("recording")
+    if not isinstance(recording, dict):
+        raise ConfigurationError(
+            "Configuration field 'recording' must be a JSON object."
+        )
+
+    required_fields = (
+        "width",
+        "height",
+        "fps",
+        "bitrate",
+        "sensorMode",
+        "shutterUs",
+        "denoise",
+        "autofocusMode",
+        "minimumValidFileSize",
+    )
+    missing_fields = [
+        f"recording.{field}"
+        for field in required_fields
+        if field not in recording
+    ]
+    if missing_fields:
+        raise ConfigurationError(
+            "Missing required configuration field(s): "
+            + ", ".join(missing_fields)
+        )
+
+    shutter_us = recording["shutterUs"]
+    if shutter_us is not None:
+        shutter_us = _positive_integer(shutter_us, "recording.shutterUs")
+
+    return CameraConfig(
+        recording=RecordingConfig(
+            width=_positive_integer(recording["width"], "recording.width"),
+            height=_positive_integer(recording["height"], "recording.height"),
+            fps=_positive_integer(recording["fps"], "recording.fps"),
+            bitrate=_positive_integer(
+                recording["bitrate"], "recording.bitrate"
+            ),
+            sensorMode=_non_empty_string(
+                recording["sensorMode"], "recording.sensorMode"
+            ),
+            shutterUs=shutter_us,
+            denoise=_non_empty_string(
+                recording["denoise"], "recording.denoise"
+            ),
+            autofocusMode=_non_empty_string(
+                recording["autofocusMode"], "recording.autofocusMode"
+            ),
+            minimumValidFileSize=_positive_integer(
+                recording["minimumValidFileSize"],
+                "recording.minimumValidFileSize",
+            ),
+        )
+    )
+
+
+CONFIG_PATH = Path(
+    os.environ.get("GOLFCAM_CONFIG", str(DEFAULT_CONFIG_PATH))
+)
+CAMERA_CONFIG = load_camera_config(CONFIG_PATH)
 
 app = Flask(__name__)
 
@@ -38,23 +174,12 @@ MP4_FILE = RECORDINGS_DIRECTORY / "latest.mp4"
 
 
 # =============================================================================
-# RECORDING SETTINGS
+# RECORDING DURATION LIMITS
 # =============================================================================
 
 DEFAULT_DURATION_MS = 10_000
 MIN_DURATION_MS = 1_000
 MAX_DURATION_MS = 60_000
-
-WIDTH = 1280
-HEIGHT = 720
-FPS = 30
-BITRATE = 12_000_000
-
-SENSOR_MODE = "2304:1296:10"
-SHUTTER_US = 1000
-
-MINIMUM_VALID_FILE_SIZE = 100_000
-
 
 # =============================================================================
 # CAMERA STATE
@@ -154,7 +279,7 @@ def validate_file(path: Path, description: str) -> None:
 
     file_size = path.stat().st_size
 
-    if file_size < MINIMUM_VALID_FILE_SIZE:
+    if file_size < CAMERA_CONFIG.recording.minimumValidFileSize:
         raise RuntimeError(
             f"{description} is unexpectedly small: "
             f"{file_size} bytes."
@@ -164,6 +289,50 @@ def validate_file(path: Path, description: str) -> None:
 # =============================================================================
 # RECORDING WORKER
 # =============================================================================
+
+
+def build_rpicam_vid_command(
+    duration_ms: int,
+    config: CameraConfig = CAMERA_CONFIG,
+) -> list[str]:
+    recording = config.recording
+    command = [
+        "rpicam-vid",
+        "-n",
+        "-t",
+        str(duration_ms),
+        "--mode",
+        recording.sensorMode,
+        "--width",
+        str(recording.width),
+        "--height",
+        str(recording.height),
+        "--framerate",
+        str(recording.fps),
+        "--bitrate",
+        str(recording.bitrate),
+        "--denoise",
+        recording.denoise,
+        "--autofocus-mode",
+        recording.autofocusMode,
+        "--level",
+        "4.2",
+        "--save-pts",
+        str(PTS_FILE),
+        "--inline",
+        "-o",
+        str(H264_FILE),
+    ]
+
+    if recording.shutterUs is not None:
+        output_index = command.index("-o")
+        command[output_index:output_index] = [
+            "--shutter",
+            str(recording.shutterUs),
+        ]
+
+    return command
+
 
 def recording_worker(duration_ms: int) -> None:
     try:
@@ -190,45 +359,7 @@ def recording_worker(duration_ms: int) -> None:
 
         time.sleep(0.3)
 
-        camera_command = [
-            "rpicam-vid",
-            "-n",
-            "-t",
-            str(duration_ms),
-
-            "--mode",
-            SENSOR_MODE,
-
-            "--width",
-            str(WIDTH),
-
-            "--height",
-            str(HEIGHT),
-
-            "--framerate",
-            str(FPS),
-
-            
-            "--bitrate",
-            str(BITRATE),
-
-            "--denoise",
-            "cdn_off",
-
-            "--autofocus-mode",
-            "auto",
-
-            "--level",
-            "4.2",
-
-            "--save-pts",
-            str(PTS_FILE),
-
-            "--inline",
-
-            "-o",
-            str(H264_FILE),
-        ]
+        camera_command = build_rpicam_vid_command(duration_ms)
 
         run_command(
             camera_command,
@@ -332,6 +463,12 @@ def recording_worker(duration_ms: int) -> None:
 # =============================================================================
 # REST API
 # =============================================================================
+
+
+@app.get("/config")
+def config():
+    return jsonify(CAMERA_CONFIG.to_dict())
+
 
 @app.get("/health")
 def health():
