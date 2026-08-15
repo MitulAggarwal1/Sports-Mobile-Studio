@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass
@@ -59,30 +60,7 @@ def _non_empty_string(value: Any, field_name: str) -> str:
     return value
 
 
-def load_camera_config(config_path: str | Path | None = None) -> CameraConfig:
-    path = Path(
-        config_path
-        if config_path is not None
-        else os.environ.get("GOLFCAM_CONFIG", str(DEFAULT_CONFIG_PATH))
-    )
-
-    try:
-        with path.open("r", encoding="utf-8") as config_file:
-            raw_config = json.load(config_file)
-    except FileNotFoundError as error:
-        raise ConfigurationError(
-            f"Camera configuration file does not exist: {path}"
-        ) from error
-    except json.JSONDecodeError as error:
-        raise ConfigurationError(
-            f"Camera configuration file contains invalid JSON: {path} "
-            f"(line {error.lineno}, column {error.colno})"
-        ) from error
-    except OSError as error:
-        raise ConfigurationError(
-            f"Camera configuration file could not be read: {path}: {error}"
-        ) from error
-
+def validate_camera_config(raw_config: Any) -> CameraConfig:
     if not isinstance(raw_config, dict):
         raise ConfigurationError("Configuration root must be a JSON object.")
 
@@ -144,10 +122,75 @@ def load_camera_config(config_path: str | Path | None = None) -> CameraConfig:
     )
 
 
+def load_camera_config(config_path: str | Path | None = None) -> CameraConfig:
+    path = Path(
+        config_path
+        if config_path is not None
+        else os.environ.get("GOLFCAM_CONFIG", str(DEFAULT_CONFIG_PATH))
+    )
+
+    try:
+        with path.open("r", encoding="utf-8") as config_file:
+            raw_config = json.load(config_file)
+    except FileNotFoundError as error:
+        raise ConfigurationError(
+            f"Camera configuration file does not exist: {path}"
+        ) from error
+    except json.JSONDecodeError as error:
+        raise ConfigurationError(
+            f"Camera configuration file contains invalid JSON: {path} "
+            f"(line {error.lineno}, column {error.colno})"
+        ) from error
+    except OSError as error:
+        raise ConfigurationError(
+            f"Camera configuration file could not be read: {path}: {error}"
+        ) from error
+
+    return validate_camera_config(raw_config)
+
+
+def persist_camera_config(config: CameraConfig, config_path: Path) -> None:
+    parent_directory = config_path.parent
+    if not parent_directory.is_dir():
+        raise ConfigurationError(
+            "Configuration directory does not exist: "
+            f"{parent_directory}"
+        )
+
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=parent_directory,
+            prefix=f".{config_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            json.dump(config.to_dict(), temporary_file, indent=2)
+            temporary_file.write("\n")
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+
+        os.replace(temporary_path, config_path)
+    except OSError as error:
+        raise ConfigurationError(
+            f"Camera configuration could not be persisted: {error}"
+        ) from error
+    finally:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 CONFIG_PATH = Path(
     os.environ.get("GOLFCAM_CONFIG", str(DEFAULT_CONFIG_PATH))
 )
 CAMERA_CONFIG = load_camera_config(CONFIG_PATH)
+config_lock = threading.Lock()
 
 app = Flask(__name__)
 
@@ -273,13 +316,23 @@ def delete_previous_recording_files() -> None:
     MP4_FILE.unlink(missing_ok=True)
 
 
-def validate_file(path: Path, description: str) -> None:
+def validate_file(
+    path: Path,
+    description: str,
+    minimum_valid_file_size: int | None = None,
+) -> None:
     if not path.exists():
         raise RuntimeError(f"{description} was not created.")
 
     file_size = path.stat().st_size
 
-    if file_size < CAMERA_CONFIG.recording.minimumValidFileSize:
+    if minimum_valid_file_size is None:
+        with config_lock:
+            minimum_valid_file_size = (
+                CAMERA_CONFIG.recording.minimumValidFileSize
+            )
+
+    if file_size < minimum_valid_file_size:
         raise RuntimeError(
             f"{description} is unexpectedly small: "
             f"{file_size} bytes."
@@ -293,8 +346,12 @@ def validate_file(path: Path, description: str) -> None:
 
 def build_rpicam_vid_command(
     duration_ms: int,
-    config: CameraConfig = CAMERA_CONFIG,
+    config: CameraConfig | None = None,
 ) -> list[str]:
+    if config is None:
+        with config_lock:
+            config = CAMERA_CONFIG
+
     recording = config.recording
     command = [
         "rpicam-vid",
@@ -336,7 +393,14 @@ def build_rpicam_vid_command(
 
 def recording_worker(duration_ms: int) -> None:
     try:
-        set_state("recording")
+        with state_lock:
+            camera_state["state"] = "recording"
+            camera_state["error"] = None
+            camera_state["recordingStartedAt"] = time.time()
+            camera_state["recordingFinishedAt"] = None
+
+            with config_lock:
+                recording_config = CAMERA_CONFIG
 
         RECORDINGS_DIRECTORY.mkdir(
             parents=True,
@@ -359,7 +423,10 @@ def recording_worker(duration_ms: int) -> None:
 
         time.sleep(0.3)
 
-        camera_command = build_rpicam_vid_command(duration_ms)
+        camera_command = build_rpicam_vid_command(
+            duration_ms,
+            recording_config,
+        )
 
         run_command(
             camera_command,
@@ -369,6 +436,7 @@ def recording_worker(duration_ms: int) -> None:
         validate_file(
             H264_FILE,
             "The raw H264 recording",
+            recording_config.recording.minimumValidFileSize,
         )
 
         if not PTS_FILE.exists() or PTS_FILE.stat().st_size == 0:
@@ -399,6 +467,7 @@ def recording_worker(duration_ms: int) -> None:
         validate_file(
             MKV_FILE,
             "The timestamped MKV recording",
+            recording_config.recording.minimumValidFileSize,
         )
 
         # Convert the timestamped MKV into MP4 without re-encoding.
@@ -427,6 +496,7 @@ def recording_worker(duration_ms: int) -> None:
         validate_file(
             MP4_FILE,
             "The final MP4 recording",
+            recording_config.recording.minimumValidFileSize,
         )
 
         set_state("ready")
@@ -467,7 +537,61 @@ def recording_worker(duration_ms: int) -> None:
 
 @app.get("/config")
 def config():
-    return jsonify(CAMERA_CONFIG.to_dict())
+    with config_lock:
+        config_snapshot = CAMERA_CONFIG
+
+    return jsonify(config_snapshot.to_dict())
+
+
+@app.put("/config")
+def update_config():
+    global CAMERA_CONFIG
+
+    with state_lock:
+        current_state = camera_state["state"]
+        if current_state in {"recording", "processing"}:
+            return jsonify(
+                {
+                    "updated": False,
+                    "message": (
+                        "Configuration cannot be changed while "
+                        "the camera is busy."
+                    ),
+                    "state": current_state,
+                }
+            ), 409
+
+        try:
+            requested_config = validate_camera_config(
+                request.get_json(silent=True)
+            )
+        except ConfigurationError as error:
+            return jsonify(
+                {
+                    "updated": False,
+                    "message": str(error),
+                }
+            ), 400
+
+        with config_lock:
+            try:
+                persist_camera_config(requested_config, CONFIG_PATH)
+            except ConfigurationError as error:
+                return jsonify(
+                    {
+                        "updated": False,
+                        "message": str(error),
+                    }
+                ), 500
+
+            CAMERA_CONFIG = requested_config
+
+    return jsonify(
+        {
+            "updated": True,
+            "config": requested_config.to_dict(),
+        }
+    )
 
 
 @app.get("/health")

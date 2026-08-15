@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 CAMERA_DIRECTORY = Path(__file__).resolve().parents[1]
@@ -11,9 +12,9 @@ DEFAULT_CONFIG = CAMERA_DIRECTORY / "config" / "default.json"
 sys.path.insert(0, str(CAMERA_DIRECTORY / "src"))
 os.environ["GOLFCAM_CONFIG"] = str(DEFAULT_CONFIG)
 
+import app as app_module  # noqa: E402
 from app import (  # noqa: E402
     ConfigurationError,
-    app,
     build_rpicam_vid_command,
     load_camera_config,
 )
@@ -35,6 +36,48 @@ VALID_CONFIG = {
 
 
 class CameraConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime_directory = tempfile.TemporaryDirectory()
+        self.runtime_config_path = (
+            Path(self.runtime_directory.name) / "config.json"
+        )
+        self.runtime_config_path.write_text(
+            json.dumps(VALID_CONFIG),
+            encoding="utf-8",
+        )
+
+        self.original_config_path = app_module.CONFIG_PATH
+        with app_module.config_lock:
+            self.original_camera_config = app_module.CAMERA_CONFIG
+            app_module.CONFIG_PATH = self.runtime_config_path
+            app_module.CAMERA_CONFIG = load_camera_config(
+                self.runtime_config_path
+            )
+
+        with app_module.state_lock:
+            self.original_camera_state = dict(app_module.camera_state)
+            app_module.camera_state.update(
+                {
+                    "state": "ready",
+                    "error": None,
+                    "recordingStartedAt": None,
+                    "recordingFinishedAt": None,
+                }
+            )
+
+        self.client = app_module.app.test_client()
+
+    def tearDown(self):
+        with app_module.state_lock:
+            app_module.camera_state.clear()
+            app_module.camera_state.update(self.original_camera_state)
+
+        with app_module.config_lock:
+            app_module.CONFIG_PATH = self.original_config_path
+            app_module.CAMERA_CONFIG = self.original_camera_config
+
+        self.runtime_directory.cleanup()
+
     def write_config(self, config):
         temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(temporary_directory.cleanup)
@@ -129,11 +172,193 @@ class CameraConfigTests(unittest.TestCase):
                 self.assertEqual(command[option_index + 1], expected_value)
 
     def test_config_endpoint_returns_effective_config(self):
-        with app.test_client() as client:
-            response = client.get("/config")
+        response = self.client.get("/config")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), VALID_CONFIG)
+
+    def test_successful_put_persists_config(self):
+        requested_config = self.updated_config(width=1920)
+
+        response = self.client.put("/config", json=requested_config)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            load_camera_config(self.runtime_config_path).to_dict(),
+            requested_config,
+        )
+
+    def test_successful_put_updates_get_config(self):
+        requested_config = self.updated_config(fps=60)
+
+        put_response = self.client.put("/config", json=requested_config)
+        get_response = self.client.get("/config")
+
+        self.assertEqual(put_response.status_code, 200)
+        self.assertEqual(
+            put_response.get_json(),
+            {"updated": True, "config": requested_config},
+        )
+        self.assertEqual(get_response.get_json(), requested_config)
+
+    def test_invalid_put_returns_400(self):
+        requested_config = self.updated_config(fps=0)
+
+        response = self.client.put("/config", json=requested_config)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(response.get_json()["updated"])
+        self.assertIn("recording.fps", response.get_json()["message"])
+
+    def test_invalid_put_does_not_modify_persisted_config(self):
+        original_contents = self.runtime_config_path.read_bytes()
+
+        response = self.client.put(
+            "/config",
+            json=self.updated_config(fps=-1),
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            self.runtime_config_path.read_bytes(),
+            original_contents,
+        )
+
+    def test_invalid_put_does_not_modify_in_memory_config(self):
+        response = self.client.put(
+            "/config",
+            json=self.updated_config(width=0),
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.client.get("/config").get_json(), VALID_CONFIG)
+
+    def test_put_while_recording_returns_409(self):
+        self.assert_busy_update_rejected("recording")
+
+    def test_put_while_processing_returns_409(self):
+        self.assert_busy_update_rejected("processing")
+
+    def test_put_supports_null_shutter(self):
+        requested_config = self.updated_config(shutterUs=None)
+
+        response = self.client.put("/config", json=requested_config)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(
+            response.get_json()["config"]["recording"]["shutterUs"]
+        )
+
+    def test_positive_shutter_persists(self):
+        requested_config = self.updated_config(shutterUs=2500)
+
+        response = self.client.put("/config", json=requested_config)
+
+        persisted_config = load_camera_config(self.runtime_config_path)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(persisted_config.recording.shutterUs, 2500)
+
+    def test_put_uses_atomic_replacement_in_config_directory(self):
+        original_replace = os.replace
+        replace_calls = []
+
+        def track_replace(source, destination):
+            replace_calls.append((Path(source), Path(destination)))
+            original_replace(source, destination)
+
+        with mock.patch.object(
+            app_module.os,
+            "replace",
+            side_effect=track_replace,
+        ):
+            response = self.client.put(
+                "/config",
+                json=self.updated_config(bitrate=8_000_000),
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(replace_calls), 1)
+        temporary_path, destination_path = replace_calls[0]
+        self.assertNotEqual(temporary_path, destination_path)
+        self.assertEqual(
+            temporary_path.parent,
+            self.runtime_config_path.parent,
+        )
+        self.assertEqual(destination_path, self.runtime_config_path)
+
+    def test_recording_command_uses_new_config_after_put(self):
+        response = self.client.put(
+            "/config",
+            json=self.updated_config(width=1920, shutterUs=3000),
+        )
+
+        command = build_rpicam_vid_command(10_000)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(command[command.index("--width") + 1], "1920")
+        self.assertEqual(command[command.index("--shutter") + 1], "3000")
+
+    def test_existing_config_snapshot_is_not_mutated_by_later_put(self):
+        with app_module.config_lock:
+            recording_snapshot = app_module.CAMERA_CONFIG
+        existing_command = build_rpicam_vid_command(
+            10_000,
+            recording_snapshot,
+        )
+
+        response = self.client.put(
+            "/config",
+            json=self.updated_config(width=1920),
+        )
+
+        next_command = build_rpicam_vid_command(10_000)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            existing_command[existing_command.index("--width") + 1],
+            "1280",
+        )
+        self.assertEqual(recording_snapshot.recording.width, 1280)
+        self.assertEqual(
+            next_command[next_command.index("--width") + 1],
+            "1920",
+        )
+
+    def test_failed_persistence_does_not_update_in_memory_config(self):
+        with mock.patch.object(
+            app_module.os,
+            "replace",
+            side_effect=OSError("replacement failed"),
+        ):
+            response = self.client.put(
+                "/config",
+                json=self.updated_config(width=1920),
+            )
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(self.client.get("/config").get_json(), VALID_CONFIG)
+
+    def updated_config(self, **recording_updates):
+        config = json.loads(json.dumps(VALID_CONFIG))
+        config["recording"].update(recording_updates)
+        return config
+
+    def assert_busy_update_rejected(self, state):
+        original_contents = self.runtime_config_path.read_bytes()
+        with app_module.state_lock:
+            app_module.camera_state["state"] = state
+
+        response = self.client.put(
+            "/config",
+            json=self.updated_config(width=1920),
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json()["state"], state)
+        self.assertEqual(self.client.get("/config").get_json(), VALID_CONFIG)
+        self.assertEqual(
+            self.runtime_config_path.read_bytes(),
+            original_contents,
+        )
 
 
 if __name__ == "__main__":
