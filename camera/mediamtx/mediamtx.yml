@@ -1,0 +1,22 @@
+logLevel: info
+
+rtsp: yes
+rtspAddress: :8554
+rtspTransports: [tcp]
+
+rtmp: no
+hls: no
+webrtc: no
+srt: no
+
+paths:
+  preview:
+    source: rpiCamera
+    sourceOnDemand: yes
+
+    rpiCameraWidth: 640
+    rpiCameraHeight: 360
+    rpiCameraFPS: 15
+    rpiCameraCodec: hardwareH264
+    rpiCameraBitrate: 700000
+    rpiCameraIDRPeriod: 15
