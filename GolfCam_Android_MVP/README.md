@@ -3,6 +3,35 @@
 Landscape-first Android controller and dual-video review app for two GolfCam
 Raspberry Pi cameras.
 
+## Add GolfCam provisioning
+
+The main camera screen now includes **Add GolfCam**. The MVP provisions one
+camera at a time and labels the flow `Camera 1 of 1`, leaving the UI structure
+ready for a future sequential `Camera 1 of 2` / `Camera 2 of 2` flow.
+
+The app requests the Android Wi-Fi scan/connect permission, finds
+`GolfCam-Setup-*` networks, and connects using `WifiNetworkSpecifier` on Android
+10+ (with the platform's legacy configured-network API on Android 8–9). The
+process is temporarily bound to that local-only network, calls the independent
+provisioning API at `http://192.168.4.1:8090`, shows visible SSIDs, and submits
+the selected SSID/password. It never opens system Wi-Fi settings and never logs
+or persists the customer password.
+
+After the Pi's HTTP 202 response, Android releases the setup network so the
+phone returns to its prior Wi-Fi, then calls the existing port-8080 REST camera
+discovery. A failed join causes the Pi's setup AP to return; **Try again** scans
+for it and displays the Pi's retained error after reconnecting.
+
+For development, set the setup WPA2 credential outside the repository:
+
+```properties
+# ~/.gradle/gradle.properties
+GOLFCAM_SETUP_PASSWORD=your-development-only-value
+```
+
+If omitted, the same non-persisted value can be entered on the first onboarding
+screen. Production per-device/QR pairing is deliberately deferred.
+
 ## Architecture
 
 `Compose UI → MainViewModel → CameraRepository → DemoCameraRepository | RestCameraRepository`

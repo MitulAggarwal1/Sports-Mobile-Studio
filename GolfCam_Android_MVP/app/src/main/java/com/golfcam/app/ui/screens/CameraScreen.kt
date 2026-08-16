@@ -7,6 +7,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -25,6 +26,7 @@ fun CameraScreen(
     onRecord: () -> Unit,
     onVideoBank: () -> Unit,
     onSettings: () -> Unit,
+    onAddGolfCam: () -> Unit,
     onAlignCameras: () -> Unit,
     alignmentEnabled: Boolean,
     discoveryStatus: String
@@ -99,10 +101,19 @@ fun CameraScreen(
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(
+                    onClick = onAddGolfCam,
+                    enabled = !discovering,
+                    modifier = Modifier.height(64.dp).weight(.28f)
+                ) {
+                    Icon(Icons.Default.Add, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("ADD GOLFCAM")
+                }
                 FilledTonalButton(
                     onClick = onAlignCameras,
                     enabled = alignmentEnabled && !discovering,
-                    modifier = Modifier.height(64.dp).weight(.42f)
+                    modifier = Modifier.height(64.dp).weight(.30f)
                 ) {
                     Icon(Icons.Default.CenterFocusStrong, null)
                     Spacer(Modifier.width(8.dp))
@@ -111,7 +122,7 @@ fun CameraScreen(
                 Button(
                     onClick = onRecord,
                     enabled = ready,
-                    modifier = Modifier.height(64.dp).weight(.58f)
+                    modifier = Modifier.height(64.dp).weight(.42f)
                 ) {
                     Icon(Icons.Default.CameraAlt, null)
                     Spacer(Modifier.width(10.dp))

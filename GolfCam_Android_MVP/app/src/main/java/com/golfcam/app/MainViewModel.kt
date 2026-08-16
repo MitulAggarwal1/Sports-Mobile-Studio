@@ -12,6 +12,8 @@ import com.golfcam.app.domain.CameraUnit
 import com.golfcam.app.domain.GolfSession
 import com.golfcam.app.ui.screens.CameraSetupController
 import com.golfcam.app.ui.screens.CameraSetupState
+import com.golfcam.app.ui.screens.AddGolfCamController
+import com.golfcam.app.ui.screens.AddGolfCamState
 import com.golfcam.app.ui.screens.ExposureMode
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -42,6 +44,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val localCaptureBank = LocalCaptureBank(capturesRoot)
     private val previewReleaseGate = PreviewReleaseGate()
     private val livePreviewSessionFactory = Media3LivePreviewSessionFactory(application)
+    private val setupWifiConnector = AndroidSetupWifiConnector(application)
 
     private val _state = MutableStateFlow<AppState>(AppState.Discovering("Starting camera check"))
     val state: StateFlow<AppState> = _state.asStateFlow()
@@ -58,6 +61,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val cameraSetupState = _cameraSetupState.asStateFlow()
     private var cameraSetupController: CameraSetupController? = null
     private var cameraSetupStateJob: Job? = null
+    private val _showAddGolfCam = MutableStateFlow(false)
+    val showAddGolfCam = _showAddGolfCam.asStateFlow()
+    private val _addGolfCamState = MutableStateFlow(AddGolfCamState())
+    val addGolfCamState = _addGolfCamState.asStateFlow()
+    private var addGolfCamController: AddGolfCamController? = null
+    private var addGolfCamStateJob: Job? = null
     private val _showVideoBank = MutableStateFlow(false)
     val showVideoBank = _showVideoBank.asStateFlow()
     private val _showCameraAlignment = MutableStateFlow(false)
@@ -244,6 +253,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSettings() { _showSettings.value = true }
+
+    fun openAddGolfCam() {
+        addGolfCamStateJob?.cancel()
+        val controller = AddGolfCamController(
+            scope = viewModelScope,
+            connector = setupWifiConnector,
+            client = HttpProvisioningClient(),
+            setupPassword = BuildConfig.GOLFCAM_SETUP_PASSWORD,
+            rediscover = {
+                performDiscovery()
+                (state.value as? AppState.Ready)?.cameras?.any { it.connected } == true
+            }
+        )
+        addGolfCamController = controller
+        addGolfCamStateJob = viewModelScope.launch {
+            controller.state.collect { _addGolfCamState.value = it }
+        }
+        _showAddGolfCam.value = true
+    }
+
+    fun closeAddGolfCam() {
+        addGolfCamController?.close()
+        addGolfCamStateJob?.cancel()
+        addGolfCamStateJob = null
+        addGolfCamController = null
+        _showAddGolfCam.value = false
+    }
+
+    fun findSetupCameras() { addGolfCamController?.findCameras() }
+    fun setSetupNetworkPassword(value: String) { addGolfCamController?.setSetupPassword(value) }
+    fun selectSetupCamera(ssid: String) { addGolfCamController?.selectCamera(ssid) }
+    fun selectProvisioningWifi(network: ProvisioningNetwork) { addGolfCamController?.selectWifi(network) }
+    fun setProvisioningWifiPassword(value: String) { addGolfCamController?.setWifiPassword(value) }
+    fun submitProvisioningWifi() { addGolfCamController?.submit() }
+    fun retryAddGolfCam() { addGolfCamController?.retry() }
 
     fun openCameraSetup(value: GolfCamSettings) {
         val previousSettings = latestSettings

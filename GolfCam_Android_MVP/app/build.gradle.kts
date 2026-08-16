@@ -16,7 +16,18 @@ android {
         versionName = "0.1.0"
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    val setupPassword = providers.gradleProperty("GOLFCAM_SETUP_PASSWORD").orElse("")
+    defaultConfig {
+        val escapedSetupPassword = setupPassword.get()
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "GOLFCAM_SETUP_PASSWORD", "\"$escapedSetupPassword\"")
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

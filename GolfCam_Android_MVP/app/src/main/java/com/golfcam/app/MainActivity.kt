@@ -1,6 +1,10 @@
 package com.golfcam.app
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -21,17 +25,35 @@ class MainActivity : ComponentActivity() {
                 val showSettings by viewModel.showSettings.collectAsStateWithLifecycle()
                 val showCameraSetup by viewModel.showCameraSetup.collectAsStateWithLifecycle()
                 val cameraSetupState by viewModel.cameraSetupState.collectAsStateWithLifecycle()
+                val showAddGolfCam by viewModel.showAddGolfCam.collectAsStateWithLifecycle()
+                val addGolfCamState by viewModel.addGolfCamState.collectAsStateWithLifecycle()
                 val showVideoBank by viewModel.showVideoBank.collectAsStateWithLifecycle()
                 val showCameraAlignment by viewModel.showCameraAlignment.collectAsStateWithLifecycle()
                 val cameraAlignmentState by viewModel.cameraAlignmentState.collectAsStateWithLifecycle()
                 val videoBankState by viewModel.videoBankState.collectAsStateWithLifecycle()
                 val settings by viewModel.settings.collectAsStateWithLifecycle()
                 val testResults by viewModel.testResults.collectAsStateWithLifecycle()
+                val wifiPermissionLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestMultiplePermissions()
+                ) { viewModel.openAddGolfCam() }
+                val openAddGolfCam = {
+                    val permissions = if (Build.VERSION.SDK_INT >= 33) {
+                        arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+                    } else {
+                        arrayOf(
+                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                            Manifest.permission.ACCESS_FINE_LOCATION
+                        )
+                    }
+                    wifiPermissionLauncher.launch(permissions)
+                }
                 GolfCamApp(
                     state = state,
                     showSettings = showSettings,
                     showCameraSetup = showCameraSetup,
                     cameraSetupState = cameraSetupState,
+                    showAddGolfCam = showAddGolfCam,
+                    addGolfCamState = addGolfCamState,
                     showVideoBank = showVideoBank,
                     showCameraAlignment = showCameraAlignment,
                     cameraAlignmentState = cameraAlignmentState,
@@ -46,6 +68,15 @@ class MainActivity : ComponentActivity() {
                     onRefreshVideoBank = viewModel::refreshVideoBank,
                     onOpenBankCapture = viewModel::openBankCapture,
                     onOpenSettings = viewModel::openSettings,
+                    onOpenAddGolfCam = openAddGolfCam,
+                    onCloseAddGolfCam = viewModel::closeAddGolfCam,
+                    onFindSetupCameras = viewModel::findSetupCameras,
+                    onSetupNetworkPasswordChange = viewModel::setSetupNetworkPassword,
+                    onSelectSetupCamera = viewModel::selectSetupCamera,
+                    onSelectProvisioningWifi = viewModel::selectProvisioningWifi,
+                    onProvisioningWifiPasswordChange = viewModel::setProvisioningWifiPassword,
+                    onSubmitProvisioningWifi = viewModel::submitProvisioningWifi,
+                    onRetryAddGolfCam = viewModel::retryAddGolfCam,
                     onCloseSettings = viewModel::closeSettings,
                     onOpenCameraSetup = viewModel::openCameraSetup,
                     onCloseCameraSetup = viewModel::closeCameraSetup,

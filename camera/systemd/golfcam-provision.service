@@ -1,0 +1,20 @@
+[Unit]
+Description=GolfCam Wi-Fi provisioning service
+Wants=NetworkManager-wait-online.service
+After=NetworkManager.service NetworkManager-wait-online.service golfcam.service
+
+[Service]
+Type=simple
+User=root
+EnvironmentFile=/etc/golfcam/provision.env
+ExecStart=/usr/bin/python3 /opt/golfcam/camera/src/provision.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/golfcam /etc/NetworkManager/system-connections
+
+[Install]
+WantedBy=multi-user.target

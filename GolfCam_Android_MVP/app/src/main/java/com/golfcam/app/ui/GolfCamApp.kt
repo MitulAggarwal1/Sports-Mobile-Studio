@@ -5,6 +5,7 @@ import com.golfcam.app.AppState
 import com.golfcam.app.VideoBankState
 import com.golfcam.app.data.CameraAlignmentUiState
 import com.golfcam.app.data.LocalCapture
+import com.golfcam.app.data.ProvisioningNetwork
 import com.golfcam.app.data.settings.GolfCamSettings
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.ui.screens.*
@@ -15,6 +16,8 @@ fun GolfCamApp(
     showSettings: Boolean,
     showCameraSetup: Boolean,
     cameraSetupState: CameraSetupState,
+    showAddGolfCam: Boolean,
+    addGolfCamState: AddGolfCamState,
     showVideoBank: Boolean,
     showCameraAlignment: Boolean,
     cameraAlignmentState: CameraAlignmentUiState,
@@ -29,6 +32,15 @@ fun GolfCamApp(
     onRefreshVideoBank: () -> Unit,
     onOpenBankCapture: (LocalCapture) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAddGolfCam: () -> Unit,
+    onCloseAddGolfCam: () -> Unit,
+    onFindSetupCameras: () -> Unit,
+    onSetupNetworkPasswordChange: (String) -> Unit,
+    onSelectSetupCamera: (String) -> Unit,
+    onSelectProvisioningWifi: (ProvisioningNetwork) -> Unit,
+    onProvisioningWifiPasswordChange: (String) -> Unit,
+    onSubmitProvisioningWifi: () -> Unit,
+    onRetryAddGolfCam: () -> Unit,
     onCloseSettings: () -> Unit,
     onOpenCameraSetup: (GolfCamSettings) -> Unit,
     onCloseCameraSetup: () -> Unit,
@@ -49,6 +61,21 @@ fun GolfCamApp(
     onSetAlignmentGuidesVisible: (Boolean) -> Unit,
     onAlignmentLifecycleActive: (Boolean) -> Unit
 ) {
+    if (showAddGolfCam) {
+        AddGolfCamScreen(
+            state = addGolfCamState,
+            onBack = onCloseAddGolfCam,
+            onFind = onFindSetupCameras,
+            onSetupPasswordChange = onSetupNetworkPasswordChange,
+            onSelectCamera = onSelectSetupCamera,
+            onSelectWifi = onSelectProvisioningWifi,
+            onWifiPasswordChange = onProvisioningWifiPasswordChange,
+            onSubmit = onSubmitProvisioningWifi,
+            onRetry = onRetryAddGolfCam,
+            onDone = onCloseAddGolfCam
+        )
+        return
+    }
     if (showCameraSetup) {
         CameraSetupScreen(
             state = cameraSetupState,
@@ -99,12 +126,12 @@ fun GolfCamApp(
     }
     when (state) {
         is AppState.Discovering -> CameraScreen(
-            emptyList(), true, onDiscover, onRecord, onOpenVideoBank, onOpenSettings,
+            emptyList(), true, onDiscover, onRecord, onOpenVideoBank, onOpenSettings, onOpenAddGolfCam,
             onOpenCameraAlignment, settings.operatingMode == com.golfcam.app.data.settings.OperatingMode.DEMO,
             state.status
         )
         is AppState.Ready -> CameraScreen(
-            state.cameras, false, onDiscover, onRecord, onOpenVideoBank, onOpenSettings,
+            state.cameras, false, onDiscover, onRecord, onOpenVideoBank, onOpenSettings, onOpenAddGolfCam,
             onOpenCameraAlignment,
             settings.operatingMode == com.golfcam.app.data.settings.OperatingMode.DEMO ||
                 CameraRole.entries.all { role ->

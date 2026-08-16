@@ -1,0 +1,237 @@
+package com.golfcam.app.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.golfcam.app.data.ProvisioningClient
+import com.golfcam.app.data.ProvisioningNetwork
+import com.golfcam.app.data.ProvisioningStatus
+import com.golfcam.app.data.SetupWifiConnector
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class AddGolfCamStep {
+    INTRO, FINDING_CAMERA, CHOOSE_CAMERA, CONNECTING_CAMERA,
+    CHOOSE_WIFI, ENTER_PASSWORD, SENDING, REDISCOVERING, SUCCESS, ERROR
+}
+
+data class AddGolfCamState(
+    val step: AddGolfCamStep = AddGolfCamStep.INTRO,
+    val cameraNumber: Int = 1,
+    val cameraTotal: Int = 1,
+    val setupSsids: List<String> = emptyList(),
+    val selectedSetupSsid: String? = null,
+    val setupPassword: String = "",
+    val device: ProvisioningStatus? = null,
+    val networks: List<ProvisioningNetwork> = emptyList(),
+    val selectedWifi: ProvisioningNetwork? = null,
+    val wifiPassword: String = "",
+    val message: String? = null
+)
+
+class AddGolfCamController(
+    private val scope: CoroutineScope,
+    private val connector: SetupWifiConnector,
+    private val client: ProvisioningClient,
+    setupPassword: String,
+    private val rediscover: suspend () -> Boolean
+) {
+    private val _state = MutableStateFlow(AddGolfCamState(setupPassword = setupPassword))
+    val state = _state.asStateFlow()
+
+    fun setSetupPassword(value: String) = _state.update { it.copy(setupPassword = value) }
+    fun setWifiPassword(value: String) = _state.update { it.copy(wifiPassword = value) }
+
+    fun findCameras() = launchAction(AddGolfCamStep.FINDING_CAMERA) {
+        val ssids = connector.setupSsids()
+        _state.update {
+            it.copy(
+                step = if (ssids.isEmpty()) AddGolfCamStep.ERROR else AddGolfCamStep.CHOOSE_CAMERA,
+                setupSsids = ssids,
+                message = if (ssids.isEmpty()) "No GolfCam setup network was found. Keep the camera powered on and try again." else null
+            )
+        }
+        if (ssids.size == 1) selectCamera(ssids.single())
+    }
+
+    fun selectCamera(ssid: String) = launchAction(AddGolfCamStep.CONNECTING_CAMERA) {
+        val password = _state.value.setupPassword
+        connector.connect(ssid, password)
+        val status = client.status()
+        check(status.setupActive) { "The selected camera is not in setup mode." }
+        val networks = client.networks()
+        _state.update {
+            it.copy(
+                step = AddGolfCamStep.CHOOSE_WIFI,
+                selectedSetupSsid = ssid,
+                device = status,
+                networks = networks,
+                message = status.error
+            )
+        }
+    }
+
+    fun selectWifi(network: ProvisioningNetwork) {
+        _state.update { it.copy(step = AddGolfCamStep.ENTER_PASSWORD, selectedWifi = network, wifiPassword = "", message = null) }
+    }
+
+    fun submit() = launchAction(AddGolfCamStep.SENDING) {
+        val state = _state.value
+        val network = checkNotNull(state.selectedWifi)
+        if (network.security != "Open") require(state.wifiPassword.length in 8..63) {
+            "Enter the Wi-Fi password (8 to 63 characters)."
+        }
+        val result = client.submit(network.ssid, state.wifiPassword)
+        check(result.accepted) { result.error ?: "The camera rejected the Wi-Fi details." }
+        // The Pi responds before dropping its AP. Release the request after that response so
+        // Android can return to its previous network, then use the existing camera discovery.
+        delay(4_000)
+        connector.release()
+        _state.update { it.copy(step = AddGolfCamStep.REDISCOVERING, wifiPassword = "", message = "Finding ${it.device?.deviceId ?: "GolfCam"} on your Wi-Fi…") }
+        repeat(3) { attempt ->
+            if (rediscover()) {
+                _state.update { it.copy(step = AddGolfCamStep.SUCCESS, message = "GolfCam connected successfully.") }
+                return@launchAction
+            }
+            if (attempt < 2) delay(3_000)
+        }
+        _state.update { it.copy(step = AddGolfCamStep.ERROR, message = "The camera was not found on your Wi-Fi. A wrong password will make its setup network reappear; tap Try again to reconnect.") }
+    }
+
+    fun retry() {
+        connector.release()
+        _state.update { AddGolfCamState(setupPassword = it.setupPassword) }
+        findCameras()
+    }
+
+    fun close() = connector.release()
+
+    private fun launchAction(step: AddGolfCamStep, action: suspend () -> Unit) {
+        scope.launch {
+            _state.update { it.copy(step = step, message = null) }
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                _state.update { it.copy(step = AddGolfCamStep.ERROR, wifiPassword = "", message = error.message ?: "GolfCam setup failed.") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AddGolfCamScreen(
+    state: AddGolfCamState,
+    onBack: () -> Unit,
+    onFind: () -> Unit,
+    onSetupPasswordChange: (String) -> Unit,
+    onSelectCamera: (String) -> Unit,
+    onSelectWifi: (ProvisioningNetwork) -> Unit,
+    onWifiPasswordChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onRetry: () -> Unit,
+    onDone: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+    Scaffold(topBar = {
+        TopAppBar(
+            title = { Text("Add GolfCam") },
+            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }
+        )
+    }) { padding ->
+        Column(
+            Modifier.fillMaxSize().padding(padding).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text("Camera ${state.cameraNumber} of ${state.cameraTotal}", style = MaterialTheme.typography.labelLarge)
+            when (state.step) {
+                AddGolfCamStep.INTRO -> {
+                    Text("Power on your GolfCam", style = MaterialTheme.typography.headlineMedium)
+                    Text("If it cannot join a saved Wi-Fi network, it creates a temporary GolfCam-Setup network automatically.")
+                    OutlinedTextField(
+                        value = state.setupPassword,
+                        onValueChange = onSetupPasswordChange,
+                        label = { Text("Setup network password") },
+                        supportingText = { Text("Development credential only; production pairing will supply a per-device secret.") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true
+                    )
+                    Button(onClick = onFind, enabled = state.setupPassword.length in 8..63) {
+                        Icon(Icons.Default.Wifi, null); Spacer(Modifier.width(8.dp)); Text("Find GolfCam")
+                    }
+                }
+                AddGolfCamStep.CHOOSE_CAMERA -> {
+                    Text("Choose a GolfCam", style = MaterialTheme.typography.headlineMedium)
+                    state.setupSsids.forEach { ssid -> ElevatedCard(Modifier.fillMaxWidth().clickable { onSelectCamera(ssid) }) { Text(ssid, Modifier.padding(20.dp)) } }
+                }
+                AddGolfCamStep.CHOOSE_WIFI -> {
+                    Text("Choose Wi-Fi", style = MaterialTheme.typography.headlineMedium)
+                    Text("${state.device?.deviceId.orEmpty()} is ready. Select the network it should use.")
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(state.networks, key = { it.ssid }) { network ->
+                            ElevatedCard(Modifier.fillMaxWidth().clickable { onSelectWifi(network) }) {
+                                Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Column { Text(network.ssid); Text(network.security, style = MaterialTheme.typography.bodySmall) }
+                                    Text("${network.signal}%")
+                                }
+                            }
+                        }
+                    }
+                }
+                AddGolfCamStep.ENTER_PASSWORD -> {
+                    Text("Connect to ${state.selectedWifi?.ssid}", style = MaterialTheme.typography.headlineMedium)
+                    if (state.selectedWifi?.security != "Open") {
+                        OutlinedTextField(
+                            value = state.wifiPassword,
+                            onValueChange = onWifiPasswordChange,
+                            label = { Text("Wi-Fi password") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            singleLine = true
+                        )
+                    }
+                    Button(onClick = onSubmit) { Text("Connect GolfCam") }
+                }
+                AddGolfCamStep.SUCCESS -> {
+                    Text("GolfCam added", style = MaterialTheme.typography.headlineMedium)
+                    Text(state.message.orEmpty())
+                    Button(onClick = onDone) { Text("Done") }
+                }
+                AddGolfCamStep.ERROR -> {
+                    Text("Setup needs attention", style = MaterialTheme.typography.headlineMedium)
+                    Text(state.message.orEmpty(), color = MaterialTheme.colorScheme.error)
+                    Button(onClick = onRetry) { Text("Try again") }
+                }
+                else -> {
+                    CircularProgressIndicator()
+                    Text(state.message ?: when (state.step) {
+                        AddGolfCamStep.FINDING_CAMERA -> "Looking for GolfCam setup networks…"
+                        AddGolfCamStep.CONNECTING_CAMERA -> "Connecting to the GolfCam…"
+                        AddGolfCamStep.SENDING -> "Sending Wi-Fi details securely to the camera…"
+                        AddGolfCamStep.REDISCOVERING -> "Returning to your Wi-Fi and finding the camera…"
+                        else -> "Working…"
+                    })
+                }
+            }
+        }
+    }
+}
