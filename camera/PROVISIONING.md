@@ -89,7 +89,11 @@ credentials accepted (HTTP 202 returned before transition)
   -> stop hostapd
   -> stop dedicated dnsmasq
   -> remove 192.168.4.1/24
+  -> flush stale wlan0 addresses and IPv4/IPv6 routes
+  -> cycle wlan0 down/up
   -> nmcli device set wlan0 managed yes
+  -> reload NetworkManager connection files
+  -> poll until wlan0 is managed/client-ready
   -> create/update only the GolfCam-managed customer profile
   -> activate it with bounded timeout
      | success -> connected
@@ -191,6 +195,10 @@ GOLFCAM_WIFI_COUNTRY=CH
 GOLFCAM_SETUP_CHANNEL=6
 GOLFCAM_WIFI_GRACE_SECONDS=45
 GOLFCAM_CONNECT_TIMEOUT_SECONDS=35
+GOLFCAM_NM_REACQUIRE_TIMEOUT_SECONDS=15
+GOLFCAM_NM_RECONNECT_TIMEOUT_SECONDS=15
+GOLFCAM_NM_RECOVERY_ATTEMPTS=2
+GOLFCAM_NM_MAX_RECOVERY_PROFILES=5
 ```
 
 For Android development, put the same temporary setup credential in the user's
@@ -228,6 +236,41 @@ cleaned, NetworkManager management is restored, saved-network connection is
 requested, and the command exits non-zero. The same recovery runs on Ctrl+C or
 SIGTERM. `--setup-duration-seconds` is rejected unless `--force-setup` is also
 present and its value is positive.
+
+### Physical hand-back result and revised recovery
+
+Physical testing confirmed that hostapd/dnsmasq setup mode works on the Pi Zero
+W: the forced setup SSID was visible and Android associated successfully. The
+original 60-second teardown stopped the AP but did not reconnect FibreBox or a
+saved iPhone hotspot until a power cycle. Both profiles still had
+`autoconnect=yes`, proving the failure was runtime interface hand-back rather
+than saved-profile damage.
+
+The old hand-back only set `managed yes` and immediately issued one generic
+device-connect request. It did not clear hostapd's external network state, wait
+for NetworkManager/wpa_supplicant to recreate a usable client device, explicitly
+activate saved profiles, or verify association.
+
+Timed shutdown, signal cleanup, and AP-start failure recovery now perform this
+bounded sequence:
+
+1. Stop hostapd, then the dedicated dnsmasq process.
+2. Delete the setup address, then flush remaining wlan0 addresses and IPv4/IPv6
+   routes.
+3. Cycle wlan0 down/up and return it to NetworkManager management.
+4. Reload connection files without modifying them.
+5. Poll NetworkManager device state through unmanaged/unavailable/configuring
+   states until it is disconnected/client-ready or actually connected.
+6. If autoconnect has not already restored state 100, enumerate existing Wi-Fi
+   profiles with `autoconnect=yes`, sort by autoconnect priority, and explicitly
+   activate them by UUID (up to the configured bounded maximum).
+7. Verify state 100 and log the active profile. If still disconnected, repeat
+   the complete interface-level recovery once.
+8. If both attempts fail, raise an error so the bounded command exits non-zero.
+
+The second attempt temporarily returns the interface to `managed no` before
+repeating cleanup and reacquisition. Neither attempt changes autoconnect,
+priority, credentials, or any other saved-profile property.
 
 ## Physical deployment and test procedure
 

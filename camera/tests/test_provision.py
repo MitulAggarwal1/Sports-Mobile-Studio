@@ -13,19 +13,26 @@ import provision
 
 
 class FakeNetwork:
-    def __init__(self, connected=False, connect_result=True, networks=None):
+    def __init__(self, connected=False, connect_result=True, networks=None, recovery_failure=None):
         self.connected = connected
         self.connect_result = connect_result
         self.networks = networks or [{"ssid": "Clubhouse", "signal": 80, "security": "WPA2", "inUse": False}]
         self.events = []
         self.saved = []
+        self.recovery_failure = recovery_failure
 
     def wait_ready(self, timeout): self.events.append(("wait", timeout))
     def has_normal_wifi(self): self.events.append("has_normal"); return self.connected
     def visible_networks(self): self.events.append("scan"); return self.networks
     def relinquish(self): self.events.append("relinquish")
     def reclaim(self): self.events.append("reclaim")
-    def resume_saved_networks(self): self.events.append("resume")
+    def prepare_managed_client(self, reset_ownership=False):
+        self.events.append(("prepare", reset_ownership)); return None
+    def recover_normal_wifi(self):
+        self.events.append("recover")
+        if self.recovery_failure: raise self.recovery_failure
+        self.connected = True
+        return "FibreBox"
     def create_or_update_wifi(self, ssid, password):
         self.events.append("save")
         self.saved.append((ssid, password))
@@ -49,6 +56,30 @@ class RecordingRunner:
         if command[0] == "hostapd_cli":
             return subprocess.CompletedProcess(command, 0, "PONG\n", "")
         return subprocess.CompletedProcess(command, 1 if profile_query else 0, "", "")
+
+
+class RecoveryRunner:
+    def __init__(self, states, profile_output=None):
+        self.states = list(states)
+        self.last_state = self.states[-1] if self.states else (30, None)
+        self.profile_output = profile_output or (
+            "FibreBox:uuid-high:802-11-wireless:yes:100\n"
+            "iPhone:uuid-low:802-11-wireless:yes:20\n"
+            "Disabled:uuid-off:802-11-wireless:no:500\n"
+        )
+        self.commands = []
+
+    def run(self, command, timeout=None, check=True):
+        self.commands.append(command)
+        if command[:4] == ["nmcli", "-t", "-f", "GENERAL.STATE,GENERAL.CONNECTION"]:
+            state, connection = self.states.pop(0) if self.states else self.last_state
+            self.last_state = (state, connection)
+            output = f"GENERAL.STATE:{state} ({'connected' if state == 100 else 'disconnected'})\n"
+            output += f"GENERAL.CONNECTION:{connection or '--'}\n"
+            return subprocess.CompletedProcess(command, 0, output, "")
+        if any("AUTOCONNECT-PRIORITY" in value for value in command):
+            return subprocess.CompletedProcess(command, 0, self.profile_output, "")
+        return subprocess.CompletedProcess(command, 0, "", "")
 
 
 class FakeProcess:
@@ -115,7 +146,7 @@ def test_api_only_starts_after_successful_ap_setup(identity):
         with pytest.raises(provision.ProvisioningError, match="hostapd failed"):
             provision.run_service(current, grace_period=0, nm_ready_timeout=1)
     server.assert_not_called()
-    assert network.events[-2:] == ["reclaim", "resume"]
+    assert network.events[-1] == "recover"
 
 
 def test_successful_setup_exposes_api_then_cleans_up_on_service_stop(identity):
@@ -130,7 +161,7 @@ def test_successful_setup_exposes_api_then_cleans_up_on_service_stop(identity):
         provision.run_service(current, grace_period=0, nm_ready_timeout=1)
     assert served == ["created", ("served", None)]
     assert ap.events[-1] == "stop"
-    assert network.events[-2:] == ["reclaim", "resume"]
+    assert network.events[-1] == "recover"
 
 
 def test_force_setup_bypasses_connected_wifi_and_preserves_profiles(identity):
@@ -146,7 +177,7 @@ def test_force_setup_bypasses_connected_wifi_and_preserves_profiles(identity):
             force_setup=True, setup_duration_seconds=60,
         )
     assert "has_normal" not in network.events
-    assert network.events == [("wait", 9), "scan", "relinquish", "reclaim", "resume"]
+    assert network.events == [("wait", 9), "scan", "relinquish", "recover"]
     assert network.saved == []
     assert served == [60]
     assert ap.events[-1] == "stop"
@@ -159,7 +190,7 @@ def test_force_setup_startup_failure_restores_networkmanager(identity):
     with pytest.raises(provision.ProvisioningError, match="Setup AP startup failed"):
         provision.run_service(current, 45, 10, force_setup=True)
     assert ap.events[-1] == "stop"
-    assert network.events == [("wait", 10), "scan", "relinquish", "reclaim", "resume"]
+    assert network.events == [("wait", 10), "scan", "relinquish", "recover"]
     assert network.saved == []
 
 
@@ -176,7 +207,39 @@ def test_force_setup_timeout_cleans_ap_address_and_resumes_saved_wifi(identity):
         provision.run_service(current, 45, 10, force_setup=True, setup_duration_seconds=12)
     assert durations == [12]
     assert ap.events[-1] == "stop"
-    assert network.events[-2:] == ["reclaim", "resume"]
+    assert network.events[-1] == "recover"
+
+
+def test_timed_force_setup_recovery_failure_returns_nonzero(identity):
+    failure = provision.ProvisioningError("normal Wi-Fi unavailable")
+    network = FakeNetwork(connected=True, recovery_failure=failure)
+    current = controller(identity, network, FakeAccessPoint())
+    class TimeoutServer:
+        def __init__(self, app): pass
+        def serve(self, duration_seconds=None, timeout_guard=lambda: True): pass
+        def shutdown(self): pass
+    with patch.object(provision, "ApiServer", TimeoutServer):
+        with pytest.raises(provision.ProvisioningError, match="normal Wi-Fi unavailable"):
+            provision.run_service(current, 45, 10, force_setup=True, setup_duration_seconds=60)
+
+
+def test_timeout_stops_ap_and_removes_address_before_networkmanager_recovery(identity):
+    events = []
+    class OrderedAccessPoint(FakeAccessPoint):
+        def stop(self): events.extend(["hostapd-stop", "dnsmasq-stop", "address-removed"])
+    class OrderedNetwork(FakeNetwork):
+        def recover_normal_wifi(self): events.append("networkmanager-reacquire"); return "FibreBox"
+    current = controller(identity, OrderedNetwork(connected=True), OrderedAccessPoint())
+    class TimeoutServer:
+        def __init__(self, app): pass
+        def serve(self, duration_seconds=None, timeout_guard=lambda: True): pass
+        def shutdown(self): pass
+    with patch.object(provision, "ApiServer", TimeoutServer):
+        provision.run_service(current, 45, 10, force_setup=True, setup_duration_seconds=60)
+    # First stop is the idempotent cleanup at AP start; inspect final timeout teardown.
+    assert events[-4:] == [
+        "hostapd-stop", "dnsmasq-stop", "address-removed", "networkmanager-reacquire"
+    ]
 
 
 def test_api_server_duration_schedules_shutdown():
@@ -293,7 +356,7 @@ def test_setup_to_networkmanager_handoff_and_success(identity):
     current.state = "setup"
     current._connect_after_response("Home", "correct-password")
     assert ap.events == ["stop"]
-    assert network.events == ["reclaim", "save", ("connect", "managed-profile", 35)]
+    assert network.events == [("prepare", False), "save", ("connect", "managed-profile", 35)]
     assert current.snapshot()["state"] == "connected"
 
 
@@ -303,7 +366,7 @@ def test_failed_customer_connection_restores_hostapd_setup(identity):
     current.state = "setup"
     current._connect_after_response("Home", "incorrect-password")
     assert ap.events == ["stop", ("start", "GolfCam-Setup-A7F2", "development-password")]
-    assert network.events == ["reclaim", "save", ("connect", "managed-profile", 35), "scan", "relinquish"]
+    assert network.events == [("prepare", False), "save", ("connect", "managed-profile", 35), "scan", "relinquish"]
     assert current.snapshot()["state"] == "connection_failed"
 
 
@@ -354,14 +417,80 @@ def test_force_setup_still_waits_for_recording_busy_protection(identity):
 def test_networkmanager_handoff_is_reversible_and_profiles_untouched():
     runner = RecordingRunner()
     manager = provision.NetworkManager(runner)
-    manager.relinquish(); manager.reclaim(); manager.resume_saved_networks()
+    manager.relinquish(); manager.reclaim()
     manager.create_or_update_wifi("Home", "correct-password")
     assert ["nmcli", "device", "disconnect", "wlan0"] in runner.commands
     assert ["nmcli", "device", "set", "wlan0", "managed", "no"] in runner.commands
     assert ["nmcli", "device", "set", "wlan0", "managed", "yes"] in runner.commands
-    assert ["nmcli", "device", "connect", "wlan0"] in runner.commands
     flat = [item for command in runner.commands for item in command]
     assert "delete" not in flat and "forget" not in flat
+
+
+def test_networkmanager_reacquisition_delay_then_highest_priority_profile_succeeds(caplog):
+    runner = RecoveryRunner([
+        (10, None), (20, None), (30, None), (100, "FibreBox")
+    ])
+    sleeps = []
+    manager = provision.NetworkManager(
+        runner, reacquire_timeout=5, reconnect_timeout=4,
+        recovery_attempts=2, sleep=sleeps.append,
+    )
+    caplog.set_level(logging.INFO)
+    assert manager.recover_normal_wifi() == "FibreBox"
+    assert sleeps[:3] == [1, 1, 1]
+    activation = next(command for command in runner.commands if "uuid" in command)
+    assert activation[activation.index("uuid") + 1] == "uuid-high"
+    assert "Normal Wi-Fi restored: FibreBox" in caplog.text
+
+
+def test_first_reconnect_attempt_fails_but_second_interface_recovery_succeeds():
+    runner = RecoveryRunner([
+        (30, None), (30, None), (30, None),
+        (30, None), (100, "FibreBox"),
+    ], profile_output="FibreBox:uuid-high:802-11-wireless:yes:100\n")
+    manager = provision.NetworkManager(
+        runner, reacquire_timeout=1, reconnect_timeout=1,
+        recovery_attempts=2, sleep=lambda _: None,
+    )
+    assert manager.recover_normal_wifi() == "FibreBox"
+    managed_no = [
+        command for command in runner.commands
+        if command == ["nmcli", "device", "set", "wlan0", "managed", "no"]
+    ]
+    assert len(managed_no) == 1
+    activations = [command for command in runner.commands if "uuid" in command]
+    assert len(activations) == 2
+
+
+def test_final_reconnect_failure_is_bounded_and_raises_useful_error():
+    runner = RecoveryRunner(
+        [(30, None)] * 6,
+        profile_output="FibreBox:uuid-high:802-11-wireless:yes:100\n",
+    )
+    manager = provision.NetworkManager(
+        runner, reacquire_timeout=1, reconnect_timeout=1,
+        recovery_attempts=2, sleep=lambda _: None,
+    )
+    with pytest.raises(provision.ProvisioningError, match="failed after 2 attempts"):
+        manager.recover_normal_wifi()
+    activations = [command for command in runner.commands if "uuid" in command]
+    assert len(activations) == 2
+
+
+def test_client_cleanup_precedes_networkmanager_and_never_edits_saved_profiles():
+    runner = RecoveryRunner([(30, None), (100, "FibreBox")])
+    manager = provision.NetworkManager(
+        runner, reacquire_timeout=1, reconnect_timeout=1,
+        recovery_attempts=1, sleep=lambda _: None,
+    )
+    assert manager.recover_normal_wifi() == "FibreBox"
+    address_flush = runner.commands.index(["ip", "address", "flush", "dev", "wlan0"])
+    link_down = runner.commands.index(["ip", "link", "set", "wlan0", "down"])
+    managed_yes = runner.commands.index(["nmcli", "device", "set", "wlan0", "managed", "yes"])
+    assert address_flush < link_down < managed_yes
+    flattened = [value for command in runner.commands for value in command]
+    assert "modify" not in flattened
+    assert "delete" not in flattened
 
 
 def test_cached_network_api_does_not_scan_while_ap_is_active(identity):

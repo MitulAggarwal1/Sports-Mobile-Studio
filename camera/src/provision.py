@@ -48,6 +48,13 @@ class DeviceIdentity:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class SavedWifiProfile:
+    name: str
+    uuid: str
+    priority: int
+
+
 def create_identity(device_id: str | None = None, hardware_revision: str = "prototype-pizero-w") -> DeviceIdentity:
     value = (device_id or f"GC-{secrets.token_hex(2).upper()}").strip().upper()
     if not DEVICE_ID_PATTERN.fullmatch(value):
@@ -152,19 +159,51 @@ def parse_visible_networks(output: str) -> list[dict[str, Any]]:
 
 
 class NetworkManager:
-    def __init__(self, runner: CommandRunner, interface: str = DEFAULT_INTERFACE):
+    def __init__(
+        self,
+        runner: CommandRunner,
+        interface: str = DEFAULT_INTERFACE,
+        reacquire_timeout: int = 15,
+        reconnect_timeout: int = 15,
+        recovery_attempts: int = 2,
+        max_recovery_profiles: int = 5,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
+        if reacquire_timeout < 0 or reconnect_timeout <= 0:
+            raise ProvisioningError("NetworkManager recovery timeouts must be positive.")
+        if recovery_attempts <= 0 or max_recovery_profiles <= 0:
+            raise ProvisioningError("NetworkManager recovery limits must be positive.")
         self.runner, self.interface = runner, interface
+        self.reacquire_timeout = reacquire_timeout
+        self.reconnect_timeout = reconnect_timeout
+        self.recovery_attempts = recovery_attempts
+        self.max_recovery_profiles = max_recovery_profiles
+        self.sleep = sleep
 
     def wait_ready(self, timeout: int) -> None:
         self.runner.run(["nm-online", "-q", "--timeout", str(timeout)], timeout=timeout + 5, check=False)
 
     def active_connection(self) -> str | None:
-        result = self.runner.run(["nmcli", "-t", "-f", "GENERAL.STATE,GENERAL.CONNECTION", "device", "show", self.interface], check=False)
-        values = {key: value for key, value in (line.split(":", 1) for line in result.stdout.splitlines() if ":" in line)}
-        if not values.get("GENERAL.STATE", "").startswith("100"):
+        state, connection = self.device_state()
+        if state != 100:
             return None
-        connection = values.get("GENERAL.CONNECTION", "").strip()
         return connection if connection and connection != "--" else None
+
+    def device_state(self) -> tuple[int | None, str | None]:
+        result = self.runner.run(
+            ["nmcli", "-t", "-f", "GENERAL.STATE,GENERAL.CONNECTION", "device", "show", self.interface],
+            check=False,
+        )
+        values = {
+            key: value
+            for key, value in (
+                line.split(":", 1) for line in result.stdout.splitlines() if ":" in line
+            )
+        }
+        state_text = values.get("GENERAL.STATE", "")
+        match = re.match(r"(\d+)", state_text)
+        connection = values.get("GENERAL.CONNECTION", "").strip() or None
+        return (int(match.group(1)) if match else None), connection
 
     def has_normal_wifi(self) -> bool:
         return self.active_connection() is not None
@@ -185,10 +224,104 @@ class NetworkManager:
     def reclaim(self) -> None:
         self.runner.run(["nmcli", "device", "set", self.interface, "managed", "yes"])
 
-    def resume_saved_networks(self) -> None:
-        # Ask NetworkManager to auto-select from its existing profiles. This does
-        # not change profile contents, priorities, or autoconnect settings.
-        self.runner.run(["nmcli", "device", "connect", self.interface], timeout=30, check=False)
+    def prepare_managed_client(self, reset_ownership: bool = False) -> str | None:
+        if reset_ownership:
+            self.runner.run(
+                ["nmcli", "device", "set", self.interface, "managed", "no"],
+                check=False,
+            )
+            self.sleep(1)
+        # Remove every externally-created AP address/route before NetworkManager
+        # is allowed to construct a fresh client-mode applied connection.
+        self.runner.run(["ip", "address", "flush", "dev", self.interface], check=False)
+        self.runner.run(["ip", "route", "flush", "dev", self.interface], check=False)
+        self.runner.run(["ip", "-6", "route", "flush", "dev", self.interface], check=False)
+        self.runner.run(["ip", "link", "set", self.interface, "down"], check=False)
+        self.sleep(1)
+        self.runner.run(["ip", "link", "set", self.interface, "up"])
+        LOGGER.info("Returning %s to NetworkManager", self.interface)
+        self.reclaim()
+        self.runner.run(["nmcli", "connection", "reload"], check=False)
+        return self.wait_for_reacquisition()
+
+    def wait_for_reacquisition(self) -> str | None:
+        LOGGER.info("Waiting for NetworkManager to reacquire %s", self.interface)
+        for _ in range(self.reacquire_timeout + 1):
+            state, connection = self.device_state()
+            if state == 100 and connection and connection != "--":
+                return connection
+            # 30 is disconnected/managed and ready for explicit activation.
+            if state == 30 or (state is not None and state >= 110):
+                return None
+            self.sleep(1)
+        state, connection = self.device_state()
+        LOGGER.warning(
+            "NetworkManager reacquisition timed out: state=%s connection=%s",
+            state, connection or "none",
+        )
+        return None
+
+    def saved_autoconnect_profiles(self) -> list[SavedWifiProfile]:
+        result = self.runner.run([
+            "nmcli", "-t", "--escape", "yes", "-f",
+            "NAME,UUID,TYPE,AUTOCONNECT,AUTOCONNECT-PRIORITY",
+            "connection", "show",
+        ], check=False)
+        profiles: list[SavedWifiProfile] = []
+        for line in result.stdout.splitlines():
+            fields = split_escaped(line)
+            if len(fields) < 5:
+                continue
+            name, uuid, connection_type, autoconnect, priority_text = fields[:5]
+            if connection_type not in {"wifi", "802-11-wireless", "wireless"}:
+                continue
+            if autoconnect.lower() not in {"yes", "true"} or not uuid:
+                continue
+            try:
+                priority = int(priority_text or "0")
+            except ValueError:
+                priority = 0
+            profiles.append(SavedWifiProfile(name, uuid, priority))
+        return sorted(profiles, key=lambda profile: (-profile.priority, profile.name.lower()))
+
+    def recover_normal_wifi(self) -> str:
+        last_state: int | None = None
+        last_connection: str | None = None
+        for attempt in range(1, self.recovery_attempts + 1):
+            LOGGER.info(
+                "Normal Wi-Fi recovery attempt %d of %d",
+                attempt, self.recovery_attempts,
+            )
+            connected = self.prepare_managed_client(reset_ownership=attempt > 1)
+            if connected:
+                LOGGER.info("Normal Wi-Fi restored: %s", connected)
+                return connected
+            for profile in self.saved_autoconnect_profiles()[:self.max_recovery_profiles]:
+                LOGGER.info("Attempting saved Wi-Fi reconnection: %s", profile.name)
+                self.runner.run([
+                    "nmcli", "--wait", str(self.reconnect_timeout),
+                    "connection", "up", "uuid", profile.uuid,
+                    "ifname", self.interface,
+                ], timeout=self.reconnect_timeout + 5, check=False)
+                connected = self.active_connection()
+                if connected:
+                    LOGGER.info("Normal Wi-Fi restored: %s", connected)
+                    return connected
+            last_state, last_connection = self.device_state()
+            if last_state == 100 and last_connection and last_connection != "--":
+                LOGGER.info("Normal Wi-Fi restored: %s", last_connection)
+                return last_connection
+            LOGGER.warning(
+                "Normal Wi-Fi recovery attempt %d failed: state=%s connection=%s",
+                attempt, last_state, last_connection or "none",
+            )
+            if attempt < self.recovery_attempts:
+                self.sleep(2)
+        raise ProvisioningError(
+            "Normal Wi-Fi recovery failed after "
+            f"{self.recovery_attempts} attempts "
+            f"(state={last_state}, connection={last_connection or 'none'})."
+        )
 
     @staticmethod
     def managed_profile_name(ssid: str) -> str:
@@ -278,6 +411,8 @@ class SetupAccessPoint:
             raise
 
     def stop(self) -> None:
+        if self.hostapd_process is not None or self.dnsmasq_process is not None:
+            LOGGER.info("Stopping setup access point")
         self._stop_process(self.hostapd_process, "hostapd")
         self.hostapd_process = None
         self._stop_process(self.dnsmasq_process, "dnsmasq")
@@ -442,9 +577,9 @@ class ProvisioningController:
             self.state = "connecting"
         try:
             self.access_point.stop()
-            self.network.reclaim()
+            already_connected = self.network.prepare_managed_client()
             profile = self.network.create_or_update_wifi(ssid, password)
-            if self.network.connect(profile, self.connect_timeout):
+            if already_connected == profile or self.network.connect(profile, self.connect_timeout):
                 with self.lock:
                     self.state, self.error = "connected", None
                 return
@@ -473,20 +608,7 @@ class ProvisioningController:
             self._restore_network_manager()
 
     def _restore_network_manager(self) -> None:
-        reclaim_failure: Exception | None = None
-        try:
-            self.network.reclaim()
-        except Exception as failure:
-            reclaim_failure = failure
-        try:
-            self.network.resume_saved_networks()
-        except Exception as failure:
-            if reclaim_failure is None:
-                reclaim_failure = failure
-        if reclaim_failure is not None:
-            raise ProvisioningError(
-                f"Could not safely return wlan0 to NetworkManager: {reclaim_failure}"
-            ) from reclaim_failure
+        self.network.recover_normal_wifi()
 
 
 def create_app(controller: ProvisioningController) -> Flask:
@@ -618,7 +740,14 @@ def main() -> None:
         startup_delay=float(os.environ.get("GOLFCAM_AP_STARTUP_DELAY_SECONDS", "1")),
         health_attempts=int(os.environ.get("GOLFCAM_AP_HEALTH_ATTEMPTS", "10")),
     )
-    controller = ProvisioningController(load_identity(args.identity_path), NetworkManager(runner), access_point, password,
+    network = NetworkManager(
+        runner,
+        reacquire_timeout=int(os.environ.get("GOLFCAM_NM_REACQUIRE_TIMEOUT_SECONDS", "15")),
+        reconnect_timeout=int(os.environ.get("GOLFCAM_NM_RECONNECT_TIMEOUT_SECONDS", "15")),
+        recovery_attempts=int(os.environ.get("GOLFCAM_NM_RECOVERY_ATTEMPTS", "2")),
+        max_recovery_profiles=int(os.environ.get("GOLFCAM_NM_MAX_RECOVERY_PROFILES", "5")),
+    )
+    controller = ProvisioningController(load_identity(args.identity_path), network, access_point, password,
         connect_timeout=int(os.environ.get("GOLFCAM_CONNECT_TIMEOUT_SECONDS", "35")),
         transition_delay=float(os.environ.get("GOLFCAM_TRANSITION_DELAY_SECONDS", "2")))
     run_service(
