@@ -36,7 +36,7 @@ the disable command on a non-dedicated host without first auditing its services.
 Install these repository files:
 
 ```text
-camera/src/provision.py                 -> /opt/golfcam/camera/src/provision.py
+camera/src/provision.py                 -> /opt/golfcam/provision.py
 camera/systemd/golfcam-provision.service -> /etc/systemd/system/golfcam-provision.service
 camera/config/provision.env.example     -> /etc/golfcam/provision.env (edited, mode 0600)
 /var/lib/golfcam/device.json            -> generated once during installation
@@ -59,7 +59,7 @@ Initialize identity once; startup refuses to generate or replace it silently:
 
 ```bash
 sudo install -d -m 0700 /var/lib/golfcam
-sudo python3 /opt/golfcam/camera/src/provision.py --init-device-id GC-A7F2
+sudo python3 /opt/golfcam/provision.py --init-device-id GC-A7F2
 # Omitting GC-A7F2 generates one once and prints it for factory records.
 ```
 
@@ -197,6 +197,37 @@ For Android development, put the same temporary setup credential in the user's
 uncommitted `~/.gradle/gradle.properties`, or enter it in memory in onboarding.
 Production still requires per-device credential injection, QR/authenticated
 pairing, secret rotation, and a defined factory-reset identity policy.
+
+## Development-only forced setup test
+
+`--force-setup` bypasses only the connected-Wi-Fi dormant decision. It still
+waits for NetworkManager readiness, waits while the camera is recording or
+processing, and uses the normal identity, protected setup password, ownership
+handoff, hostapd/dnsmasq configuration, and port-8090 API. It does not delete a
+profile or change any profile's autoconnect setting.
+
+For a bounded AP visibility test, stop the installed provisioning unit first so
+two provisioning processes cannot compete, then load its protected environment
+and run the deployed script directly:
+
+```bash
+sudo systemctl stop golfcam-provision.service
+sudo sh -c 'set -a; . /etc/golfcam/provision.env; exec /usr/bin/python3 /opt/golfcam/provision.py --force-setup --setup-duration-seconds 60'
+sudo systemctl start golfcam-provision.service
+```
+
+Expect the SSH connection to drop. `GolfCam-Setup-<suffix>`, DHCP, DNS, and the
+API should remain available for 60 seconds if no credentials are submitted.
+When the timer expires, the process stops hostapd and dnsmasq, removes
+`192.168.4.1/24`, returns `wlan0` to NetworkManager, and asks NetworkManager to
+connect using its existing saved profiles. The timeout does not interrupt a
+credential submission that has already started.
+
+If AP startup fails at any point, partial child processes and addressing are
+cleaned, NetworkManager management is restored, saved-network connection is
+requested, and the command exits non-zero. The same recovery runs on Ctrl+C or
+SIGTERM. `--setup-duration-seconds` is rejected unless `--force-setup` is also
+present and its value is positive.
 
 ## Physical deployment and test procedure
 

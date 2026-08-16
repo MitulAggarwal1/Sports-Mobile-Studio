@@ -21,10 +21,11 @@ class FakeNetwork:
         self.saved = []
 
     def wait_ready(self, timeout): self.events.append(("wait", timeout))
-    def has_normal_wifi(self): return self.connected
+    def has_normal_wifi(self): self.events.append("has_normal"); return self.connected
     def visible_networks(self): self.events.append("scan"); return self.networks
     def relinquish(self): self.events.append("relinquish")
     def reclaim(self): self.events.append("reclaim")
+    def resume_saved_networks(self): self.events.append("resume")
     def create_or_update_wifi(self, ssid, password):
         self.events.append("save")
         self.saved.append((ssid, password))
@@ -93,6 +94,7 @@ def test_connected_boot_remains_dormant(identity):
     provision.run_service(current, grace_period=0, nm_ready_timeout=7)
     assert current.snapshot()["state"] == "dormant"
     assert "relinquish" not in network.events
+    assert network.events == [("wait", 7), "has_normal"]
 
 
 def test_networkmanager_to_hostapd_handoff_and_cached_scan(identity):
@@ -113,7 +115,7 @@ def test_api_only_starts_after_successful_ap_setup(identity):
         with pytest.raises(provision.ProvisioningError, match="hostapd failed"):
             provision.run_service(current, grace_period=0, nm_ready_timeout=1)
     server.assert_not_called()
-    assert network.events[-1] == "reclaim"
+    assert network.events[-2:] == ["reclaim", "resume"]
 
 
 def test_successful_setup_exposes_api_then_cleans_up_on_service_stop(identity):
@@ -122,13 +124,92 @@ def test_successful_setup_exposes_api_then_cleans_up_on_service_stop(identity):
     served = []
     class FakeServer:
         def __init__(self, app): served.append("created")
-        def serve(self): served.append("served")
+        def serve(self, duration_seconds=None, timeout_guard=lambda: True): served.append(("served", duration_seconds))
         def shutdown(self): served.append("shutdown")
     with patch.object(provision, "ApiServer", FakeServer):
         provision.run_service(current, grace_period=0, nm_ready_timeout=1)
-    assert served == ["created", "served"]
+    assert served == ["created", ("served", None)]
     assert ap.events[-1] == "stop"
-    assert network.events[-1] == "reclaim"
+    assert network.events[-2:] == ["reclaim", "resume"]
+
+
+def test_force_setup_bypasses_connected_wifi_and_preserves_profiles(identity):
+    network, ap, served = FakeNetwork(connected=True), FakeAccessPoint(), []
+    current = controller(identity, network, ap)
+    class FakeServer:
+        def __init__(self, app): pass
+        def serve(self, duration_seconds=None, timeout_guard=lambda: True): served.append(duration_seconds)
+        def shutdown(self): pass
+    with patch.object(provision, "ApiServer", FakeServer):
+        provision.run_service(
+            current, grace_period=45, nm_ready_timeout=9,
+            force_setup=True, setup_duration_seconds=60,
+        )
+    assert "has_normal" not in network.events
+    assert network.events == [("wait", 9), "scan", "relinquish", "reclaim", "resume"]
+    assert network.saved == []
+    assert served == [60]
+    assert ap.events[-1] == "stop"
+
+
+def test_force_setup_startup_failure_restores_networkmanager(identity):
+    network = FakeNetwork(connected=True)
+    ap = FakeAccessPoint(provision.ProvisioningError("hostapd failed"))
+    current = controller(identity, network, ap)
+    with pytest.raises(provision.ProvisioningError, match="Setup AP startup failed"):
+        provision.run_service(current, 45, 10, force_setup=True)
+    assert ap.events[-1] == "stop"
+    assert network.events == [("wait", 10), "scan", "relinquish", "reclaim", "resume"]
+    assert network.saved == []
+
+
+def test_force_setup_timeout_cleans_ap_address_and_resumes_saved_wifi(identity):
+    network, ap, durations = FakeNetwork(connected=True), FakeAccessPoint(), []
+    current = controller(identity, network, ap)
+    class TimeoutServer:
+        def __init__(self, app): pass
+        def serve(self, duration_seconds=None, timeout_guard=lambda: True):
+            assert timeout_guard() is True
+            durations.append(duration_seconds)
+        def shutdown(self): pass
+    with patch.object(provision, "ApiServer", TimeoutServer):
+        provision.run_service(current, 45, 10, force_setup=True, setup_duration_seconds=12)
+    assert durations == [12]
+    assert ap.events[-1] == "stop"
+    assert network.events[-2:] == ["reclaim", "resume"]
+
+
+def test_api_server_duration_schedules_shutdown():
+    events = []
+    class FakeWsgiServer:
+        def serve_forever(self): events.append("serve")
+        def shutdown(self): events.append("shutdown")
+    class ImmediateTimer:
+        def __init__(self, seconds, callback):
+            events.append(("timer", seconds)); self.callback = callback; self.daemon = False
+        def start(self): self.callback()
+        def cancel(self): events.append("cancel")
+    server = provision.ApiServer.__new__(provision.ApiServer)
+    server.server = FakeWsgiServer()
+    with patch.object(threading, "Timer", ImmediateTimer):
+        server.serve(60)
+    assert events == [("timer", 60), "shutdown", "serve", "cancel"]
+
+
+def test_api_server_duration_does_not_interrupt_submitted_credentials():
+    events = []
+    class FakeWsgiServer:
+        def serve_forever(self): events.append("serve")
+        def shutdown(self): events.append("shutdown")
+    class ImmediateTimer:
+        def __init__(self, seconds, callback): self.callback = callback; self.daemon = False
+        def start(self): self.callback()
+        def cancel(self): events.append("cancel")
+    server = provision.ApiServer.__new__(provision.ApiServer)
+    server.server = FakeWsgiServer()
+    with patch.object(threading, "Timer", ImmediateTimer):
+        server.serve(60, timeout_guard=lambda: False)
+    assert events == ["serve", "cancel"]
 
 
 def make_access_point(tmp_path, process_codes):
@@ -196,6 +277,16 @@ def test_repeated_setup_start_is_idempotent(tmp_path):
     assert len(launcher.commands) == 2 and len(runner.commands) == command_count
 
 
+def test_access_point_stop_terminates_children_removes_address_and_runtime_files(tmp_path):
+    access_point, runner, _, processes = make_access_point(tmp_path, [None, None])
+    access_point.start("GolfCam-Setup-A7F2", "development-password")
+    access_point.stop()
+    assert processes[0].terminated and processes[1].terminated
+    assert ["ip", "address", "del", "192.168.4.1/24", "dev", "wlan0"] in runner.commands
+    assert not (tmp_path / "hostapd.conf").exists()
+    assert not (tmp_path / "dnsmasq.conf").exists()
+
+
 def test_setup_to_networkmanager_handoff_and_success(identity):
     network, ap = FakeNetwork(connect_result=True), FakeAccessPoint()
     current = controller(identity, network, ap, transition_delay=0, sleep=lambda _: None)
@@ -243,13 +334,32 @@ def test_network_transition_waits_for_active_recording(identity):
     assert network.events[:2] == ["scan", "relinquish"]
 
 
+def test_force_setup_still_waits_for_recording_busy_protection(identity):
+    network, ap, sleeps = FakeNetwork(connected=True), FakeAccessPoint(), []
+    busy = iter([True, False, False])
+    current = provision.ProvisioningController(
+        identity, network, ap, "development-password",
+        busy_probe=lambda: next(busy), sleep=sleeps.append,
+    )
+    class FakeServer:
+        def __init__(self, app): pass
+        def serve(self, duration_seconds=None, timeout_guard=lambda: True): pass
+        def shutdown(self): pass
+    with patch.object(provision, "ApiServer", FakeServer):
+        provision.run_service(current, 45, 10, force_setup=True, setup_duration_seconds=1)
+    assert sleeps == [2]
+    assert network.events.index("relinquish") > network.events.index("scan")
+
+
 def test_networkmanager_handoff_is_reversible_and_profiles_untouched():
     runner = RecordingRunner()
     manager = provision.NetworkManager(runner)
-    manager.relinquish(); manager.reclaim(); manager.create_or_update_wifi("Home", "correct-password")
+    manager.relinquish(); manager.reclaim(); manager.resume_saved_networks()
+    manager.create_or_update_wifi("Home", "correct-password")
     assert ["nmcli", "device", "disconnect", "wlan0"] in runner.commands
     assert ["nmcli", "device", "set", "wlan0", "managed", "no"] in runner.commands
     assert ["nmcli", "device", "set", "wlan0", "managed", "yes"] in runner.commands
+    assert ["nmcli", "device", "connect", "wlan0"] in runner.commands
     flat = [item for command in runner.commands for item in command]
     assert "delete" not in flat and "forget" not in flat
 
@@ -304,3 +414,17 @@ def test_subprocess_log_redacts_psk(caplog):
             "802-11-wireless-security.psk", "top-secret",
         ])
     assert "top-secret" not in caplog.text
+
+
+def test_force_setup_logs_no_setup_or_customer_password(identity, caplog):
+    network, ap = FakeNetwork(connected=True), FakeAccessPoint()
+    current = controller(identity, network, ap)
+    class FakeServer:
+        def __init__(self, app): pass
+        def serve(self, duration_seconds=None, timeout_guard=lambda: True): pass
+        def shutdown(self): pass
+    caplog.set_level(logging.DEBUG)
+    with patch.object(provision, "ApiServer", FakeServer):
+        provision.run_service(current, 45, 10, force_setup=True, setup_duration_seconds=1)
+    assert "development-password" not in caplog.text
+    assert "customer-password" not in caplog.text

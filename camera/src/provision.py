@@ -185,6 +185,11 @@ class NetworkManager:
     def reclaim(self) -> None:
         self.runner.run(["nmcli", "device", "set", self.interface, "managed", "yes"])
 
+    def resume_saved_networks(self) -> None:
+        # Ask NetworkManager to auto-select from its existing profiles. This does
+        # not change profile contents, priorities, or autoconnect settings.
+        self.runner.run(["nmcli", "device", "connect", self.interface], timeout=30, check=False)
+
     @staticmethod
     def managed_profile_name(ssid: str) -> str:
         return f"golfcam-wifi-{hashlib.sha256(ssid.encode('utf-8')).hexdigest()[:12]}"
@@ -408,11 +413,15 @@ class ProvisioningController:
         except (ProvisioningError, subprocess.SubprocessError):
             LOGGER.warning("Pre-AP Wi-Fi scan failed; Android manual SSID entry remains available")
             cached_networks = []
-        self.network.relinquish()
         try:
+            self.network.relinquish()
             self.access_point.start(self.identity.setupSsid, self.setup_password)
-        except Exception:
-            self.network.reclaim()
+        except Exception as failure:
+            try:
+                self.access_point.stop()
+            finally:
+                self._restore_network_manager()
+            raise ProvisioningError(f"Setup AP startup failed: {failure}") from failure
             raise
         with self.lock:
             self.cached_networks = cached_networks
@@ -458,8 +467,26 @@ class ProvisioningController:
         while self.busy_probe():
             LOGGER.info("Camera is busy; deferring provisioning service shutdown handoff")
             self.sleep(2)
-        self.access_point.stop()
-        self.network.reclaim()
+        try:
+            self.access_point.stop()
+        finally:
+            self._restore_network_manager()
+
+    def _restore_network_manager(self) -> None:
+        reclaim_failure: Exception | None = None
+        try:
+            self.network.reclaim()
+        except Exception as failure:
+            reclaim_failure = failure
+        try:
+            self.network.resume_saved_networks()
+        except Exception as failure:
+            if reclaim_failure is None:
+                reclaim_failure = failure
+        if reclaim_failure is not None:
+            raise ProvisioningError(
+                f"Could not safely return wlan0 to NetworkManager: {reclaim_failure}"
+            ) from reclaim_failure
 
 
 def create_app(controller: ProvisioningController) -> Flask:
@@ -497,28 +524,58 @@ def create_app(controller: ProvisioningController) -> Flask:
 class ApiServer:
     def __init__(self, app: Flask, host: str = DEFAULT_SETUP_IP, port: int = 8090):
         self.server: BaseWSGIServer = make_server(host, port, app, threaded=True)
-    def serve(self) -> None:
-        self.server.serve_forever()
+    def serve(
+        self,
+        duration_seconds: int | None = None,
+        timeout_guard: Callable[[], bool] = lambda: True,
+    ) -> None:
+        timer: threading.Timer | None = None
+        if duration_seconds is not None:
+            def timeout_shutdown() -> None:
+                if timeout_guard():
+                    self.shutdown()
+            timer = threading.Timer(duration_seconds, timeout_shutdown)
+            timer.daemon = True
+            timer.start()
+        try:
+            self.server.serve_forever()
+        finally:
+            if timer is not None:
+                timer.cancel()
     def shutdown(self) -> None:
         self.server.shutdown()
 
 
-def run_service(controller: ProvisioningController, grace_period: int, nm_ready_timeout: int) -> None:
+def run_service(
+    controller: ProvisioningController,
+    grace_period: int,
+    nm_ready_timeout: int,
+    force_setup: bool = False,
+    setup_duration_seconds: int | None = None,
+) -> None:
     controller.network.wait_ready(nm_ready_timeout)
-    deadline = time.monotonic() + grace_period
-    while True:
-        if controller.network.has_normal_wifi():
-            LOGGER.info("Normal Wi-Fi is connected; provisioning remains dormant")
-            return
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(2)
+    if force_setup:
+        LOGGER.warning("Development force-setup mode requested; temporarily leaving normal Wi-Fi")
+    else:
+        deadline = time.monotonic() + grace_period
+        while True:
+            if controller.network.has_normal_wifi():
+                LOGGER.info("Normal Wi-Fi is connected; provisioning remains dormant")
+                return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(2)
     controller.enter_setup()
     LOGGER.info("Setup AP %s is active at %s", controller.identity.setupSsid, DEFAULT_SETUP_ADDRESS)
     server = ApiServer(create_app(controller))
     controller.fatal_callback = server.shutdown
     try:
-        server.serve()
+        server.serve(
+            setup_duration_seconds,
+            timeout_guard=lambda: controller.snapshot()["state"] in {
+                "setup", "connection_failed"
+            },
+        )
     finally:
         controller.shutdown()
     if controller.fatal_failure:
@@ -530,7 +587,15 @@ def main() -> None:
     parser.add_argument("--identity-path", type=Path, default=Path(os.environ.get("GOLFCAM_DEVICE_IDENTITY", DEFAULT_IDENTITY_PATH)))
     parser.add_argument("--init-device-id", nargs="?", const="", help="Create persistent identity, optionally using the supplied GC-XXXX ID")
     parser.add_argument("--hardware-revision", default="prototype-pizero-w")
+    parser.add_argument("--force-setup", action="store_true", help="Development only: enter setup even when normal Wi-Fi is connected")
+    parser.add_argument("--setup-duration-seconds", type=int, help="Development only: leave forced setup safely after this many seconds")
     args = parser.parse_args()
+    if args.init_device_id is not None and (args.force_setup or args.setup_duration_seconds is not None):
+        parser.error("identity initialization cannot be combined with forced setup")
+    if args.setup_duration_seconds is not None and not args.force_setup:
+        parser.error("--setup-duration-seconds requires --force-setup")
+    if args.setup_duration_seconds is not None and args.setup_duration_seconds <= 0:
+        parser.error("--setup-duration-seconds must be a positive integer")
     logging.basicConfig(level=os.environ.get("GOLFCAM_PROVISION_LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
     def terminate_service(signum: int, frame: Any) -> None:
         raise SystemExit(0)
@@ -556,7 +621,13 @@ def main() -> None:
     controller = ProvisioningController(load_identity(args.identity_path), NetworkManager(runner), access_point, password,
         connect_timeout=int(os.environ.get("GOLFCAM_CONNECT_TIMEOUT_SECONDS", "35")),
         transition_delay=float(os.environ.get("GOLFCAM_TRANSITION_DELAY_SECONDS", "2")))
-    run_service(controller, int(os.environ.get("GOLFCAM_WIFI_GRACE_SECONDS", "45")), int(os.environ.get("GOLFCAM_NM_READY_TIMEOUT_SECONDS", "30")))
+    run_service(
+        controller,
+        int(os.environ.get("GOLFCAM_WIFI_GRACE_SECONDS", "45")),
+        int(os.environ.get("GOLFCAM_NM_READY_TIMEOUT_SECONDS", "30")),
+        force_setup=args.force_setup,
+        setup_duration_seconds=args.setup_duration_seconds,
+    )
 
 
 if __name__ == "__main__":
