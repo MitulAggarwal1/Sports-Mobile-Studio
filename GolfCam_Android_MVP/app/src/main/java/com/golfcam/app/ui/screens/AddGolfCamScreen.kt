@@ -27,11 +27,21 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class AddGolfCamStep {
     INTRO, FINDING_CAMERA, CHOOSE_CAMERA, CONNECTING_CAMERA,
-    CHOOSE_WIFI, ENTER_SSID, ENTER_PASSWORD, SENDING, REDISCOVERING, SUCCESS, ERROR
+    CHOOSE_WIFI, ENTER_SSID, ENTER_PASSWORD, SENDING, TRANSITIONING, REDISCOVERING,
+    REDISCOVERY_TIMEOUT, SUCCESS, ERROR
 }
+
+internal const val PROVISIONING_TRANSITION_MESSAGE = "Connecting GolfCam to your Wi-Fi…"
+internal const val REDISCOVERY_TIMEOUT_MESSAGE =
+    "GolfCam was given your Wi-Fi details, but the app could not find it on the network yet."
+internal const val SETUP_AP_TEARDOWN_DELAY_MS = 4_000L
+internal const val NORMAL_NETWORK_WAIT_MS = 10_000L
+internal const val REDISCOVERY_WINDOW_MS = 52_000L
+internal val REDISCOVERY_BACKOFF_MS = longArrayOf(4_000L, 6_000L, 8_000L, 10_000L)
 
 data class AddGolfCamState(
     val step: AddGolfCamStep = AddGolfCamStep.INTRO,
@@ -107,28 +117,75 @@ class AddGolfCamController(
         }
         val result = client.submit(network.ssid, state.wifiPassword)
         check(result.accepted) { result.error ?: "The camera rejected the Wi-Fi details." }
-        // The Pi responds before dropping its AP. Release the request after that response so
-        // Android can return to its previous network, then use the existing camera discovery.
-        delay(4_000)
-        connector.release()
-        _state.update { it.copy(step = AddGolfCamStep.REDISCOVERING, wifiPassword = "", message = "Finding ${it.device?.deviceId ?: "GolfCam"} on your Wi-Fi…") }
-        repeat(3) { attempt ->
-            if (rediscover()) {
-                _state.update { it.copy(step = AddGolfCamStep.SUCCESS, message = "GolfCam connected successfully.") }
-                return@launchAction
-            }
-            if (attempt < 2) delay(3_000)
+        _state.update {
+            it.copy(
+                step = AddGolfCamStep.TRANSITIONING,
+                wifiPassword = "",
+                message = PROVISIONING_TRANSITION_MESSAGE
+            )
         }
-        _state.update { it.copy(step = AddGolfCamStep.ERROR, message = "The camera was not found on your Wi-Fi. A wrong password will make its setup network reappear; tap Try again to reconnect.") }
+        // The accepted response is sent before the Pi tears down its AP. Give that response a
+        // brief head start, then unbind before any discovery so REST traffic uses home Wi-Fi.
+        delay(SETUP_AP_TEARDOWN_DELAY_MS)
+        connector.release()
+        rediscoverUntilFound()
     }
 
-    fun retry() {
+    fun retryDiscovery() = launchAction(AddGolfCamStep.REDISCOVERING) {
+        // Idempotently guarantee that retries also run on Android's normal/default network.
+        connector.release()
+        rediscoverUntilFound()
+    }
+
+    fun retrySetup() {
         connector.release()
         _state.update { AddGolfCamState() }
         findCameras()
     }
 
     fun close() = connector.release()
+
+    private suspend fun rediscoverUntilFound() {
+        _state.update {
+            it.copy(
+                step = AddGolfCamStep.REDISCOVERING,
+                wifiPassword = "",
+                message = "Finding ${it.device?.deviceId ?: "GolfCam"} on your Wi-Fi…"
+            )
+        }
+        val found = withTimeoutOrNull(REDISCOVERY_WINDOW_MS) {
+            connector.awaitNormalNetwork(NORMAL_NETWORK_WAIT_MS)
+            var failedAttempts = 0
+            while (true) {
+                val discovered = try {
+                    rediscover()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    false
+                }
+                if (discovered) return@withTimeoutOrNull true
+                val delayMs = REDISCOVERY_BACKOFF_MS[
+                    failedAttempts.coerceAtMost(REDISCOVERY_BACKOFF_MS.lastIndex)
+                ]
+                failedAttempts += 1
+                delay(delayMs)
+            }
+            @Suppress("UNREACHABLE_CODE")
+            false
+        } ?: false
+
+        _state.update {
+            if (found) {
+                it.copy(step = AddGolfCamStep.SUCCESS, message = "GolfCam connected")
+            } else {
+                it.copy(
+                    step = AddGolfCamStep.REDISCOVERY_TIMEOUT,
+                    message = REDISCOVERY_TIMEOUT_MESSAGE
+                )
+            }
+        }
+    }
 
     private fun launchAction(step: AddGolfCamStep, action: suspend () -> Unit) {
         scope.launch {
@@ -158,7 +215,8 @@ fun AddGolfCamScreen(
     onContinueManualSsid: () -> Unit,
     onWifiPasswordChange: (String) -> Unit,
     onSubmit: () -> Unit,
-    onRetry: () -> Unit,
+    onRetryDiscovery: () -> Unit,
+    onRetrySetup: () -> Unit,
     onDone: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -247,7 +305,13 @@ fun AddGolfCamScreen(
                 AddGolfCamStep.ERROR -> {
                     Text("Setup needs attention", style = MaterialTheme.typography.headlineMedium)
                     Text(state.message.orEmpty(), color = MaterialTheme.colorScheme.error)
-                    Button(onClick = onRetry) { Text("Try again") }
+                    Button(onClick = onRetrySetup) { Text("Retry setup") }
+                }
+                AddGolfCamStep.REDISCOVERY_TIMEOUT -> {
+                    Text("GolfCam is still connecting", style = MaterialTheme.typography.headlineMedium)
+                    Text(state.message.orEmpty())
+                    Button(onClick = onRetryDiscovery) { Text("Retry discovery") }
+                    OutlinedButton(onClick = onRetrySetup) { Text("Retry setup") }
                 }
                 else -> {
                     CircularProgressIndicator()
@@ -255,6 +319,7 @@ fun AddGolfCamScreen(
                         AddGolfCamStep.FINDING_CAMERA -> "Looking for GolfCam setup networks…"
                         AddGolfCamStep.CONNECTING_CAMERA -> "Connecting to the GolfCam…"
                         AddGolfCamStep.SENDING -> "Sending Wi-Fi details securely to the camera…"
+                        AddGolfCamStep.TRANSITIONING -> PROVISIONING_TRANSITION_MESSAGE
                         AddGolfCamStep.REDISCOVERING -> "Returning to your Wi-Fi and finding the camera…"
                         else -> "Working…"
                     })

@@ -21,9 +21,12 @@ manually (secured or open). It never opens system Wi-Fi settings and never logs
 or persists the customer password.
 
 After the Pi's HTTP 202 response, Android releases the setup network so the
-phone returns to its prior Wi-Fi, then calls the existing port-8080 REST camera
-discovery. A failed join causes the Pi's setup AP to return; **Try again** scans
-for it and displays the Pi's retained error after reconnecting.
+phone returns to its prior Wi-Fi, waits for a normal Wi-Fi default network, then
+retries the existing port-8080 REST camera discovery with bounded backoff for up
+to 52 seconds after release (56 seconds including AP teardown). HTTP 202 means
+the credentials were accepted and the camera is transitioning; a rediscovery
+timeout does not imply that the Wi-Fi password was wrong. The timeout screen can
+retry discovery without resending credentials or restart setup explicitly.
 
 For the development MVP, the temporary setup WPA2 credential is defined once in
 `development-provisioning.properties`. Debug builds inject it automatically and

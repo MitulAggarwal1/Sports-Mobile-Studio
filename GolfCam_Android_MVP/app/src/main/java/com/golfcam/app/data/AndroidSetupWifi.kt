@@ -16,12 +16,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 interface SetupWifiConnector {
     suspend fun setupSsids(): List<String>
     suspend fun connect(ssid: String, credential: SetupNetworkCredential)
+    suspend fun awaitNormalNetwork(timeoutMillis: Long): Boolean
     fun release()
 }
 
@@ -104,4 +106,21 @@ class AndroidSetupWifiConnector(context: Context) : SetupWifiConnector {
         callback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
         callback = null
     }
+
+    override suspend fun awaitNormalNetwork(timeoutMillis: Long): Boolean =
+        withTimeoutOrNull(timeoutMillis) {
+            while (true) {
+                val capabilities = connectivity.activeNetwork
+                    ?.let(connectivity::getNetworkCapabilities)
+                if (capabilities != null &&
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                ) {
+                    return@withTimeoutOrNull true
+                }
+                delay(500)
+            }
+            @Suppress("UNREACHABLE_CODE")
+            false
+        } ?: false
 }

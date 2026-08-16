@@ -43,7 +43,8 @@ fun GolfCamApp(
     onContinueManualProvisioningSsid: () -> Unit,
     onProvisioningWifiPasswordChange: (String) -> Unit,
     onSubmitProvisioningWifi: () -> Unit,
-    onRetryAddGolfCam: () -> Unit,
+    onRetryAddGolfCamDiscovery: () -> Unit,
+    onRetryAddGolfCamSetup: () -> Unit,
     onCloseSettings: () -> Unit,
     onOpenCameraSetup: (GolfCamSettings) -> Unit,
     onCloseCameraSetup: () -> Unit,
@@ -77,7 +78,8 @@ fun GolfCamApp(
             onContinueManualSsid = onContinueManualProvisioningSsid,
             onWifiPasswordChange = onProvisioningWifiPasswordChange,
             onSubmit = onSubmitProvisioningWifi,
-            onRetry = onRetryAddGolfCam,
+            onRetryDiscovery = onRetryAddGolfCamDiscovery,
+            onRetrySetup = onRetryAddGolfCamSetup,
             onDone = onCloseAddGolfCam
         )
         return

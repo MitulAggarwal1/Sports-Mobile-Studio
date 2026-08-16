@@ -302,7 +302,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun continueManualProvisioningSsid() { addGolfCamController?.continueManualSsid() }
     fun setProvisioningWifiPassword(value: String) { addGolfCamController?.setWifiPassword(value) }
     fun submitProvisioningWifi() { addGolfCamController?.submit() }
-    fun retryAddGolfCam() { addGolfCamController?.retry() }
+    fun retryAddGolfCamDiscovery() { addGolfCamController?.retryDiscovery() }
+    fun retryAddGolfCamSetup() { addGolfCamController?.retrySetup() }
 
     fun openCameraSetup(value: GolfCamSettings) {
         val previousSettings = latestSettings

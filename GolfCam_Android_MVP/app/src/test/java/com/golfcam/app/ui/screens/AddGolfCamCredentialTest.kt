@@ -78,6 +78,8 @@ class AddGolfCamCredentialTest {
             if (failConnection) throw IllegalStateException(SETUP_NETWORK_CONNECTION_ERROR)
         }
 
+        override suspend fun awaitNormalNetwork(timeoutMillis: Long): Boolean = true
+
         override fun release() = Unit
     }
 
