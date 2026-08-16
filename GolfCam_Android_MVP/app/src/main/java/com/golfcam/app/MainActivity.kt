@@ -71,7 +71,6 @@ class MainActivity : ComponentActivity() {
                     onOpenAddGolfCam = openAddGolfCam,
                     onCloseAddGolfCam = viewModel::closeAddGolfCam,
                     onFindSetupCameras = viewModel::findSetupCameras,
-                    onSetupNetworkPasswordChange = viewModel::setSetupNetworkPassword,
                     onSelectSetupCamera = viewModel::selectSetupCamera,
                     onSelectProvisioningWifi = viewModel::selectProvisioningWifi,
                     onOpenManualProvisioningSsid = viewModel::openManualProvisioningSsid,

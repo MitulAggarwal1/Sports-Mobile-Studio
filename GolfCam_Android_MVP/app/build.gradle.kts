@@ -1,8 +1,15 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val developmentProvisioning = Properties().apply {
+    rootProject.file("development-provisioning.properties").inputStream().use { load(it) }
+}
+val developmentSetupPassword = developmentProvisioning.getProperty("GOLFCAM_SETUP_PASSWORD", "")
 
 android {
     namespace = "com.golfcam.app"
@@ -14,6 +21,8 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("boolean", "DEVELOPMENT_SETUP_CREDENTIAL_ENABLED", "false")
+        buildConfigField("String", "DEVELOPMENT_SETUP_PASSWORD", "\"\"")
     }
 
     buildFeatures {
@@ -21,12 +30,19 @@ android {
         buildConfig = true
     }
 
-    val setupPassword = providers.gradleProperty("GOLFCAM_SETUP_PASSWORD").orElse("")
-    defaultConfig {
-        val escapedSetupPassword = setupPassword.get()
+    buildTypes {
+        debug {
+            val escapedSetupPassword = developmentSetupPassword
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")
-        buildConfigField("String", "GOLFCAM_SETUP_PASSWORD", "\"$escapedSetupPassword\"")
+            buildConfigField("boolean", "DEVELOPMENT_SETUP_CREDENTIAL_ENABLED", "true")
+            buildConfigField("String", "DEVELOPMENT_SETUP_PASSWORD", "\"$escapedSetupPassword\"")
+        }
+        release {
+            // Production must use per-device QR/pairing credentials, never this shared MVP secret.
+            buildConfigField("boolean", "DEVELOPMENT_SETUP_CREDENTIAL_ENABLED", "false")
+            buildConfigField("String", "DEVELOPMENT_SETUP_PASSWORD", "\"\"")
+        }
     }
 
     compileOptions {

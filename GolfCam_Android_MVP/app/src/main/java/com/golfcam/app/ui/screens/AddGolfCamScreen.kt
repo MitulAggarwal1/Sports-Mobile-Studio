@@ -19,6 +19,7 @@ import com.golfcam.app.data.ProvisioningClient
 import com.golfcam.app.data.ProvisioningNetwork
 import com.golfcam.app.data.ProvisioningStatus
 import com.golfcam.app.data.SetupWifiConnector
+import com.golfcam.app.data.SetupNetworkCredential
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -38,7 +39,6 @@ data class AddGolfCamState(
     val cameraTotal: Int = 1,
     val setupSsids: List<String> = emptyList(),
     val selectedSetupSsid: String? = null,
-    val setupPassword: String = "",
     val device: ProvisioningStatus? = null,
     val networks: List<ProvisioningNetwork> = emptyList(),
     val selectedWifi: ProvisioningNetwork? = null,
@@ -52,13 +52,12 @@ class AddGolfCamController(
     private val scope: CoroutineScope,
     private val connector: SetupWifiConnector,
     private val client: ProvisioningClient,
-    setupPassword: String,
+    private val setupCredential: SetupNetworkCredential,
     private val rediscover: suspend () -> Boolean
 ) {
-    private val _state = MutableStateFlow(AddGolfCamState(setupPassword = setupPassword))
+    private val _state = MutableStateFlow(AddGolfCamState())
     val state = _state.asStateFlow()
 
-    fun setSetupPassword(value: String) = _state.update { it.copy(setupPassword = value) }
     fun setWifiPassword(value: String) = _state.update { it.copy(wifiPassword = value) }
     fun openManualSsid() = _state.update { it.copy(step = AddGolfCamStep.ENTER_SSID, manualSsid = "", message = null) }
     fun setManualSsid(value: String) = _state.update { it.copy(manualSsid = value) }
@@ -81,8 +80,7 @@ class AddGolfCamController(
     }
 
     fun selectCamera(ssid: String) = launchAction(AddGolfCamStep.CONNECTING_CAMERA) {
-        val password = _state.value.setupPassword
-        connector.connect(ssid, password)
+        connector.connect(ssid, setupCredential)
         val status = client.status()
         check(status.setupActive) { "The selected camera is not in setup mode." }
         val networks = client.networks()
@@ -126,7 +124,7 @@ class AddGolfCamController(
 
     fun retry() {
         connector.release()
-        _state.update { AddGolfCamState(setupPassword = it.setupPassword) }
+        _state.update { AddGolfCamState() }
         findCameras()
     }
 
@@ -152,7 +150,6 @@ fun AddGolfCamScreen(
     state: AddGolfCamState,
     onBack: () -> Unit,
     onFind: () -> Unit,
-    onSetupPasswordChange: (String) -> Unit,
     onSelectCamera: (String) -> Unit,
     onSelectWifi: (ProvisioningNetwork) -> Unit,
     onOpenManualSsid: () -> Unit,
@@ -180,15 +177,7 @@ fun AddGolfCamScreen(
                 AddGolfCamStep.INTRO -> {
                     Text("Power on your GolfCam", style = MaterialTheme.typography.headlineMedium)
                     Text("If it cannot join a saved Wi-Fi network, it creates a temporary GolfCam-Setup network automatically.")
-                    OutlinedTextField(
-                        value = state.setupPassword,
-                        onValueChange = onSetupPasswordChange,
-                        label = { Text("Setup network password") },
-                        supportingText = { Text("Development credential only; production pairing will supply a per-device secret.") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true
-                    )
-                    Button(onClick = onFind, enabled = state.setupPassword.length in 8..63) {
+                    Button(onClick = onFind) {
                         Icon(Icons.Default.Wifi, null); Spacer(Modifier.width(8.dp)); Text("Find GolfCam")
                     }
                 }

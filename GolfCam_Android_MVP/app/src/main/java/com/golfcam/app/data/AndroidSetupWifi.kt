@@ -21,9 +21,11 @@ import kotlin.coroutines.resumeWithException
 
 interface SetupWifiConnector {
     suspend fun setupSsids(): List<String>
-    suspend fun connect(ssid: String, password: String)
+    suspend fun connect(ssid: String, credential: SetupNetworkCredential)
     fun release()
 }
+
+const val SETUP_NETWORK_CONNECTION_ERROR = "Could not connect to the GolfCam setup network."
 
 class AndroidSetupWifiConnector(context: Context) : SetupWifiConnector {
     private val appContext = context.applicationContext
@@ -44,21 +46,20 @@ class AndroidSetupWifiConnector(context: Context) : SetupWifiConnector {
     }
 
     @SuppressLint("MissingPermission")
-    override suspend fun connect(ssid: String, password: String) {
+    override suspend fun connect(ssid: String, credential: SetupNetworkCredential) {
         require(ssid.startsWith("GolfCam-Setup-")) { "Select a GolfCam setup network." }
-        require(password.length in 8..63) { "The setup network password must contain 8 to 63 characters." }
         release()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) connectModern(ssid, password)
-        else connectLegacy(ssid, password)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) connectModern(ssid, credential)
+        else connectLegacy(ssid, credential)
     }
 
     @SuppressLint("MissingPermission")
     @RequiresApi(Build.VERSION_CODES.Q)
-    private suspend fun connectModern(ssid: String, password: String) = withTimeout(30_000) {
+    private suspend fun connectModern(ssid: String, credential: SetupNetworkCredential) = withTimeout(30_000) {
         suspendCancellableCoroutine { continuation ->
             val specifier = WifiNetworkSpecifier.Builder()
                 .setSsid(ssid)
-                .setWpa2Passphrase(password)
+                .setWpa2Passphrase(credential.passphrase())
                 .build()
             val request = NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -72,7 +73,7 @@ class AndroidSetupWifiConnector(context: Context) : SetupWifiConnector {
                 }
                 override fun onUnavailable() {
                     if (continuation.isActive) continuation.resumeWithException(
-                        IllegalStateException("Android could not connect to $ssid.")
+                        IllegalStateException(SETUP_NETWORK_CONNECTION_ERROR)
                     )
                 }
             }
@@ -84,14 +85,14 @@ class AndroidSetupWifiConnector(context: Context) : SetupWifiConnector {
 
     @Suppress("DEPRECATION")
     @SuppressLint("MissingPermission")
-    private suspend fun connectLegacy(ssid: String, password: String) = withContext(Dispatchers.IO) {
+    private suspend fun connectLegacy(ssid: String, credential: SetupNetworkCredential) = withContext(Dispatchers.IO) {
         val configuration = WifiConfiguration().apply {
             SSID = "\"$ssid\""
-            preSharedKey = "\"$password\""
+            preSharedKey = "\"${credential.passphrase()}\""
         }
         val networkId = wifi.addNetwork(configuration)
         check(networkId >= 0 && wifi.enableNetwork(networkId, true) && wifi.reconnect()) {
-            "Android could not connect to $ssid."
+            SETUP_NETWORK_CONNECTION_ERROR
         }
         withTimeout(30_000) {
             while (wifi.connectionInfo.ssid?.trim('"') != ssid) delay(500)

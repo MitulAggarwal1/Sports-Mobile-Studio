@@ -256,11 +256,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openAddGolfCam() {
         addGolfCamStateJob?.cancel()
+        val setupCredential = SetupNetworkCredential.forDevelopmentBuild(
+            enabled = BuildConfig.DEVELOPMENT_SETUP_CREDENTIAL_ENABLED,
+            configuredValue = BuildConfig.DEVELOPMENT_SETUP_PASSWORD
+        )
+        if (setupCredential == null) {
+            _addGolfCamState.value = AddGolfCamState(
+                step = com.golfcam.app.ui.screens.AddGolfCamStep.ERROR,
+                message = "GolfCam pairing is not configured for this build."
+            )
+            _showAddGolfCam.value = true
+            return
+        }
         val controller = AddGolfCamController(
             scope = viewModelScope,
             connector = setupWifiConnector,
             client = HttpProvisioningClient(),
-            setupPassword = BuildConfig.GOLFCAM_SETUP_PASSWORD,
+            setupCredential = setupCredential,
             rediscover = {
                 performDiscovery()
                 (state.value as? AppState.Ready)?.cameras?.any { it.connected } == true
@@ -282,7 +294,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun findSetupCameras() { addGolfCamController?.findCameras() }
-    fun setSetupNetworkPassword(value: String) { addGolfCamController?.setSetupPassword(value) }
     fun selectSetupCamera(ssid: String) { addGolfCamController?.selectCamera(ssid) }
     fun selectProvisioningWifi(network: ProvisioningNetwork) { addGolfCamController?.selectWifi(network) }
     fun openManualProvisioningSsid() { addGolfCamController?.openManualSsid() }

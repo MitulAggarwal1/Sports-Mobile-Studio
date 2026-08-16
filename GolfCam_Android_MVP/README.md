@@ -25,15 +25,18 @@ phone returns to its prior Wi-Fi, then calls the existing port-8080 REST camera
 discovery. A failed join causes the Pi's setup AP to return; **Try again** scans
 for it and displays the Pi's retained error after reconnecting.
 
-For development, set the setup WPA2 credential outside the repository:
+For the development MVP, the temporary setup WPA2 credential is defined once in
+`development-provisioning.properties`. Debug builds inject it automatically and
+the Add GolfCam UI does not ask the customer for it. Keep that value synchronized
+with `GOLFCAM_SETUP_PASSWORD` in `/etc/golfcam/provision.env` on development Pis.
 
 ```properties
-# ~/.gradle/gradle.properties
-GOLFCAM_SETUP_PASSWORD=your-development-only-value
+# development-provisioning.properties
+GOLFCAM_SETUP_PASSWORD=<development-only-value>
 ```
 
-If omitted, the same non-persisted value can be entered on the first onboarding
-screen. Production per-device/QR pairing is deliberately deferred.
+Release builds explicitly disable and omit this shared development credential.
+Before production, per-device QR/pairing secrets must replace it.
 
 ## Architecture
 
