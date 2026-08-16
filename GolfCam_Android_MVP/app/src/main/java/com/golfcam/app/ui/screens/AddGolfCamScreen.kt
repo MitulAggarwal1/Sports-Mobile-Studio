@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 
 enum class AddGolfCamStep {
     INTRO, FINDING_CAMERA, CHOOSE_CAMERA, CONNECTING_CAMERA,
-    CHOOSE_WIFI, ENTER_PASSWORD, SENDING, REDISCOVERING, SUCCESS, ERROR
+    CHOOSE_WIFI, ENTER_SSID, ENTER_PASSWORD, SENDING, REDISCOVERING, SUCCESS, ERROR
 }
 
 data class AddGolfCamState(
@@ -42,6 +42,8 @@ data class AddGolfCamState(
     val device: ProvisioningStatus? = null,
     val networks: List<ProvisioningNetwork> = emptyList(),
     val selectedWifi: ProvisioningNetwork? = null,
+    val manualSsid: String = "",
+    val manualNetworkOpen: Boolean = false,
     val wifiPassword: String = "",
     val message: String? = null
 )
@@ -58,6 +60,13 @@ class AddGolfCamController(
 
     fun setSetupPassword(value: String) = _state.update { it.copy(setupPassword = value) }
     fun setWifiPassword(value: String) = _state.update { it.copy(wifiPassword = value) }
+    fun openManualSsid() = _state.update { it.copy(step = AddGolfCamStep.ENTER_SSID, manualSsid = "", message = null) }
+    fun setManualSsid(value: String) = _state.update { it.copy(manualSsid = value) }
+    fun setManualNetworkOpen(value: Boolean) = _state.update { it.copy(manualNetworkOpen = value) }
+    fun continueManualSsid() {
+        val state = _state.value
+        selectWifi(manualProvisioningNetwork(state.manualSsid, state.manualNetworkOpen))
+    }
 
     fun findCameras() = launchAction(AddGolfCamStep.FINDING_CAMERA) {
         val ssids = connector.setupSsids()
@@ -146,6 +155,10 @@ fun AddGolfCamScreen(
     onSetupPasswordChange: (String) -> Unit,
     onSelectCamera: (String) -> Unit,
     onSelectWifi: (ProvisioningNetwork) -> Unit,
+    onOpenManualSsid: () -> Unit,
+    onManualSsidChange: (String) -> Unit,
+    onManualNetworkOpenChange: (Boolean) -> Unit,
+    onContinueManualSsid: () -> Unit,
     onWifiPasswordChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onRetry: () -> Unit,
@@ -186,7 +199,15 @@ fun AddGolfCamScreen(
                 AddGolfCamStep.CHOOSE_WIFI -> {
                     Text("Choose Wi-Fi", style = MaterialTheme.typography.headlineMedium)
                     Text("${state.device?.deviceId.orEmpty()} is ready. Select the network it should use.")
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "This list was captured before the GolfCam setup network started and may be incomplete.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedButton(onClick = onOpenManualSsid) { Text("Enter Wi-Fi name manually") }
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         items(state.networks, key = { it.ssid }) { network ->
                             ElevatedCard(Modifier.fillMaxWidth().clickable { onSelectWifi(network) }) {
                                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -196,6 +217,24 @@ fun AddGolfCamScreen(
                             }
                         }
                     }
+                }
+                AddGolfCamStep.ENTER_SSID -> {
+                    Text("Enter Wi-Fi network", style = MaterialTheme.typography.headlineMedium)
+                    Text("Enter the network name exactly, including capitalization.")
+                    OutlinedTextField(
+                        value = state.manualSsid,
+                        onValueChange = onManualSsidChange,
+                        label = { Text("Wi-Fi name (SSID)") },
+                        singleLine = true
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Switch(checked = state.manualNetworkOpen, onCheckedChange = onManualNetworkOpenChange)
+                        Text("Open network (no password)")
+                    }
+                    Button(
+                        onClick = onContinueManualSsid,
+                        enabled = state.manualSsid.isNotBlank() && state.manualSsid.toByteArray().size <= 32
+                    ) { Text("Continue") }
                 }
                 AddGolfCamStep.ENTER_PASSWORD -> {
                     Text("Connect to ${state.selectedWifi?.ssid}", style = MaterialTheme.typography.headlineMedium)
@@ -234,4 +273,16 @@ fun AddGolfCamScreen(
             }
         }
     }
+}
+
+internal fun manualProvisioningNetwork(ssid: String, open: Boolean): ProvisioningNetwork {
+    val normalized = ssid.trim()
+    require(normalized.isNotEmpty() && normalized.toByteArray().size <= 32 && '\u0000' !in normalized) {
+        "Wi-Fi name must contain 1 to 32 bytes."
+    }
+    return ProvisioningNetwork(
+        ssid = normalized,
+        signal = 0,
+        security = if (open) "Open" else "WPA2",
+    )
 }

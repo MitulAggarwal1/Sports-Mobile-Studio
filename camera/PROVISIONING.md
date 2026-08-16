@@ -1,118 +1,231 @@
 # GolfCam Wi-Fi provisioning
 
-Wi-Fi provisioning is a separate process from the recording API. `src/app.py`,
-the H264/PTS/mkvmerge/ffmpeg pipeline, and MediaMTX are not part of this service.
+Provisioning is a separate process from `src/app.py`. It does not change the
+recording API, H264/PTS/mkvmerge/ffmpeg pipeline, or MediaMTX.
 
-## State machine
+## Why setup mode uses hostapd
 
-```text
-boot -> wait for NetworkManager -> grace period
-  | normal wlan0 association                 -> dormant (no AP/API)
-  ` no usable association, camera not busy   -> setup AP + API
-       -> credentials_received (HTTP 202 is returned)
-       -> wait until camera is not recording/processing
-       -> connecting (AP down, managed client profile up)
-          | joined requested Wi-Fi -> connected (setup address/API unreachable)
-          ` timed out/failed       -> connection_failed -> setup AP + API
+Physical testing on a Raspberry Pi Zero W running Debian trixie and
+NetworkManager 1.52.1 showed that both a custom NetworkManager AP profile and
+`nmcli device wifi hotspot` failed after about 25 seconds with
+`supplicant-timeout` / “Hotspot network creation took too long”. The radio
+advertised AP support, country `CH` was configured, and explicitly selecting
+2.4 GHz channel 6 did not help.
+
+NetworkManager is therefore used only for normal/customer client Wi-Fi.
+Temporary setup mode is owned explicitly by `hostapd` and a dedicated
+`dnsmasq` process.
+
+## Packages and installed files
+
+Install dependencies during image provisioning; the running service never
+installs packages:
+
+```bash
+sudo apt update
+sudo apt install --yes network-manager hostapd dnsmasq python3-flask
+# On the dedicated GolfCam image, after confirming no other configuration uses
+# these distribution-wide units:
+sudo systemctl disable --now hostapd.service dnsmasq.service
 ```
 
-Internet access is never probed. A normal connection is usable when
-NetworkManager reports `wlan0` state 100 (connected) on any active connection
-other than the reserved `golfcam-setup` profile. The boot grace period defaults
-to 45 seconds. Before every AP/client transition, the service reads the existing
-recording API's local `/status` endpoint and waits while it reports `busy`,
-`recording`, or `processing`.
+GolfCam starts the binaries directly with private configuration; it does not
+start, stop, or modify unrelated system-wide dnsmasq configuration. Do not run
+the disable command on a non-dedicated host without first auditing its services.
+
+Install these repository files:
+
+```text
+camera/src/provision.py                 -> /opt/golfcam/camera/src/provision.py
+camera/systemd/golfcam-provision.service -> /etc/systemd/system/golfcam-provision.service
+camera/config/provision.env.example     -> /etc/golfcam/provision.env (edited, mode 0600)
+/var/lib/golfcam/device.json            -> generated once during installation
+```
+
+Runtime-only files are created mode 0600 below `/run/golfcam-provision/` and
+removed when setup mode stops:
+
+```text
+hostapd.conf
+dnsmasq.conf
+hostapd.pid
+dnsmasq.pid
+hostapd-control/
+```
 
 ## Device identity
 
-The persistent identity lives at `/var/lib/golfcam/device.json` (mode 0600) and
-contains `deviceId`, `hardwareRevision`, nullable `role`, and `setupSsid`. It is
-created once during installation, never silently during service startup:
+Initialize identity once; startup refuses to generate or replace it silently:
 
 ```bash
+sudo install -d -m 0700 /var/lib/golfcam
 sudo python3 /opt/golfcam/camera/src/provision.py --init-device-id GC-A7F2
-# Or omit GC-A7F2 to generate one once and print it for factory records.
+# Omitting GC-A7F2 generates one once and prints it for factory records.
 ```
 
-The command refuses to replace an existing identity. Device identity is not an
-IP address. A factory-reset implementation can later deliberately remove and
-recreate this file (according to the product's identity-retention policy),
-remove only GolfCam-managed Wi-Fi profiles, and restart this unit. No physical
-reset GPIO behavior is implemented yet.
+`/var/lib/golfcam/device.json` contains `deviceId`, `hardwareRevision`, nullable
+`role`, and `setupSsid`. Identity is never based on an IP address.
 
-## NetworkManager behavior
+## wlan0 ownership state machine
 
-The service uses `nm-online` and `nmcli`; NetworkManager remains the sole owner
-of `wlan0`.
+```text
+boot
+  -> wait for NetworkManager
+  -> normal Wi-Fi grace period
+     | associated as client -> dormant; hostapd/dnsmasq/API are absent
+     ` not associated
+        -> wait until recording is idle
+        -> best-effort customer scan while NetworkManager owns wlan0
+        -> nmcli device disconnect wlan0
+        -> nmcli device set wlan0 managed no
+        -> ip link set wlan0 up
+        -> ip address replace 192.168.4.1/24 dev wlan0
+        -> start/check dedicated dnsmasq
+        -> start/check dedicated hostapd
+        -> expose provisioning API on 192.168.4.1:8090
 
-- Setup uses the reserved connection name `golfcam-setup`, Wi-Fi AP mode,
-  `ipv4.method shared`, address `192.168.4.1/24`, and disabled IPv6.
-- The SSID is `GolfCam-Setup-<deviceId suffix>`.
-- The setup profile has autoconnect disabled and WPA2-PSK configured from the
-  protected service environment.
-- Customer profiles created by GolfCam are named
-  `golfcam-wifi-<first 12 hex characters of SHA-256(SSID)>`. They use
-  infrastructure mode, DHCP, autoconnect, and priority 100.
-- Entering setup never runs `nmcli connection delete` and never changes or
-  removes unrelated saved profiles.
-- Provisioning brings down only `golfcam-setup`, then brings up only the
-  GolfCam-managed target profile with a bounded timeout. Failure brings the
-  same setup profile back up.
-
-NetworkManager shared mode supplies DHCP/DNS/NAT services. The explicit
-`192.168.4.1/24` address makes the Pi API deterministic at
-`http://192.168.4.1:8090`; the normal camera API remains on port 8080.
-
-## Provisioning API
-
-The HTTP server is bound to the setup address and is started only after the AP
-is active:
-
-- `GET /provision/status` returns identity, state, target SSID, and any last
-  connection error.
-- `GET /provision/networks` returns deduplicated, non-blank scan results with
-  SSID, signal, security, and in-use metadata.
-- `POST /provision/wifi` accepts `{"ssid":"…","password":"…"}` and responds
-  with HTTP 202 before the delayed AP teardown.
-
-Passwords are passed directly to NetworkManager because it must retain the
-credential for autoconnect. They are not logged, returned by the API, or stored
-in `device.json`. Invalid SSIDs and passwords are rejected. After a failed join,
-the phone can reconnect to the restored AP and `/provision/status` reports the
-failure.
-
-## Installation and development credentials
-
-Install `systemd/golfcam-provision.service`, copy
-`config/provision.env.example` to `/etc/golfcam/provision.env`, set mode 0600,
-replace its placeholder password, initialize identity once, then enable the
-unit. Do not commit the resulting environment file. The example contains no
-working product credential.
-
-For Android development, pass the same temporary value without committing it:
-
-```properties
-# ~/.gradle/gradle.properties
-GOLFCAM_SETUP_PASSWORD=your-development-only-value
+credentials accepted (HTTP 202 returned before transition)
+  -> wait until recording is idle
+  -> stop hostapd
+  -> stop dedicated dnsmasq
+  -> remove 192.168.4.1/24
+  -> nmcli device set wlan0 managed yes
+  -> create/update only the GolfCam-managed customer profile
+  -> activate it with bounded timeout
+     | success -> connected
+     ` failure -> pre-AP scan -> managed no -> restore dnsmasq/hostapd/AP
 ```
 
-The app also exposes an in-memory setup-password field for development. Neither
-the setup nor customer password is persisted by the app.
+The handoff prevents NetworkManager and hostapd from owning `wlan0`
+simultaneously. Controlled SIGTERM/SIGINT shutdown also stops both child
+processes, removes the address, and returns `wlan0` to NetworkManager. systemd's
+control-group process handling cleans child processes if the parent fails;
+`/run` is cleared at reboot. Setup start/stop operations are idempotent and
+partial startup failures are cleaned before systemd retries.
 
-Production still requires per-device credentials injected during manufacturing,
-QR/authenticated pairing, secret rotation/revocation, API authentication,
-transport protection appropriate to the isolated setup link, and a defined
-factory-reset identity policy. Those security features are intentionally not
-implemented in this MVP.
+Entering setup never deletes or modifies unrelated NetworkManager profiles.
+GolfCam customer profiles are deterministically named
+`golfcam-wifi-<first 12 hex characters of SHA-256(SSID)>`, use DHCP,
+autoconnect, and priority 100.
 
-## Tests and physical validation
+## hostapd configuration
 
-Run `python -m pytest camera/tests` and `python -m py_compile
-camera/src/provision.py`. Unit tests use fake command/network boundaries and do
-not require NetworkManager or a Pi.
+The generated private configuration uses:
 
-Before deployment, validate on a spare Pi: NetworkManager shared-mode support
-and DHCP, the exact `wlan0` state output, WPA2 association across supported
-phones, Android permission/vendor dialogs, AP-to-client handoff, wrong-password
-recovery, boot timing, power-loss recovery during profile creation, coexistence
-with a real recording, and rediscovery on representative customer routers.
+```text
+interface=wlan0
+driver=nl80211
+country_code=CH                 # configurable
+ssid=GolfCam-Setup-<suffix>     # from persistent identity
+hw_mode=g                       # 2.4 GHz
+channel=6                       # configurable prototype default
+ignore_broadcast_ssid=0
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+```
+
+The WPA2 passphrase comes only from protected `GOLFCAM_SETUP_PASSWORD` service
+environment. No production secret is committed. `hostapd` runs in the
+foreground as a child of the provisioning unit; the system-wide hostapd service
+is not used.
+
+## dnsmasq configuration
+
+The generated dedicated configuration binds dynamically to `wlan0`, provides
+DHCP `192.168.4.10`–`192.168.4.50`, advertises `192.168.4.1` as router and DNS,
+and resolves all DNS names locally to `192.168.4.1`. It does not configure NAT
+or internet forwarding. `dnsmasq` runs in the foreground with its own config
+and PID file and does not edit `/etc/dnsmasq.conf`.
+
+## Wi-Fi scanning limitation
+
+The Pi Zero W has one Wi-Fi radio. Active scanning through nl80211 while that
+same interface is serving a hostapd AP can disrupt clients or require channel
+changes, and has not been demonstrated safe on this hardware. The service does
+not live-scan during setup mode.
+
+Instead, it makes a best-effort NetworkManager scan immediately before handing
+the interface to hostapd and returns that cached, deduplicated list from
+`GET /provision/networks` with:
+
+```json
+{"scanMode":"pre_ap_cache","manualSsidSupported":true,"networks":[]}
+```
+
+The cache may be stale or empty. Android labels this limitation and always
+offers manual SSID entry, including secured and open networks. Reliability of
+the setup AP takes precedence over a live list.
+
+## API and recovery
+
+- `GET /provision/status` returns identity, setup state, scan mode, target SSID,
+  and the last connection error.
+- `GET /provision/networks` returns the pre-AP cache.
+- `POST /provision/wifi` accepts `{"ssid":"…","password":"…"}`.
+
+The HTTP server is created only after the setup IP, dnsmasq, and hostapd have
+all started successfully. Passwords are never logged or returned. NetworkManager
+stores the customer credential because it must reconnect after reboot. A failed
+customer association restores the setup network and error state so Android can
+reconnect and retry without SSH or SD-card access.
+
+If that recovery AP cannot start, the worker marks a fatal recovery state,
+shuts down the API server loop, and exits the unit as failed so systemd performs
+a clean retry instead of leaving an unreachable process alive.
+
+“Started successfully” includes a bounded `hostapd_cli ping` readiness check
+against the private control socket; a merely running process is not sufficient.
+dnsmasq and hostapd early exits or readiness timeouts abort API startup, clean
+the setup address/processes, return the interface to NetworkManager, and leave
+diagnostics in the service journal.
+
+## Configuration
+
+Copy `config/provision.env.example` to `/etc/golfcam/provision.env`, replace the
+placeholder credential, and set mode 0600. Important settings include:
+
+```text
+GOLFCAM_SETUP_PASSWORD=<development/per-device value>
+GOLFCAM_WIFI_COUNTRY=CH
+GOLFCAM_SETUP_CHANNEL=6
+GOLFCAM_WIFI_GRACE_SECONDS=45
+GOLFCAM_CONNECT_TIMEOUT_SECONDS=35
+```
+
+For Android development, put the same temporary setup credential in the user's
+uncommitted `~/.gradle/gradle.properties`, or enter it in memory in onboarding.
+Production still requires per-device credential injection, QR/authenticated
+pairing, secret rotation, and a defined factory-reset identity policy.
+
+## Physical deployment and test procedure
+
+Do this first on one spare Pi, not both production cameras:
+
+1. Back up `/etc/NetworkManager/system-connections/` and the current service files.
+2. Install `hostapd`, `dnsmasq`, and `python3-flask`; verify `hostapd -v`,
+   `dnsmasq --version`, `nmcli --version`, and `iw list` AP support.
+3. Confirm regulatory country and channel 6 legality with `iw reg get`.
+4. Confirm no unrelated always-on hostapd/dnsmasq instance owns `wlan0`, UDP 67,
+   or port 53 on the setup address.
+5. Install the files listed above, initialize identity once, protect the
+   environment file, then run `systemctl daemon-reload` and enable/start only
+   `golfcam-provision.service`.
+6. With normal Wi-Fi saved, reboot and verify the service remains dormant and
+   neither hostapd nor the dedicated dnsmasq child remains active.
+7. Make saved networks unavailable, reboot, and verify SSID broadcast, WPA2
+   association, a lease in `192.168.4.10`–`.50`, Pi address `192.168.4.1`, and
+   all three port-8090 endpoints.
+8. Provision a valid 2.4 GHz network; verify HTTP 202 precedes AP loss,
+   NetworkManager regains ownership, and Android rediscovers port 8080.
+9. Repeat with a wrong password; wait for the setup AP to return, reconnect, and
+   verify `/provision/status` exposes the failure without exposing credentials.
+10. Test an SSID absent from the cached list through manual Android entry.
+11. Start a real recording and confirm setup/client transitions wait through
+    recording and processing.
+12. Test service restart and Pi power loss during setup and during customer
+    activation; verify no stale child process or permanently unmanaged wlan0.
+
+Factory-reset GPIO behavior remains future work. It can later remove only
+GolfCam-managed profiles and deliberately apply the chosen identity-retention
+policy before restarting provisioning.

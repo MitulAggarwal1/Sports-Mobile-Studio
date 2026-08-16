@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import secrets
+import signal
 import subprocess
 import threading
 import time
@@ -25,8 +26,9 @@ from werkzeug.serving import BaseWSGIServer, make_server
 
 DEFAULT_IDENTITY_PATH = Path("/var/lib/golfcam/device.json")
 DEFAULT_INTERFACE = "wlan0"
-DEFAULT_SETUP_PROFILE = "golfcam-setup"
 DEFAULT_SETUP_ADDRESS = "192.168.4.1/24"
+DEFAULT_SETUP_IP = "192.168.4.1"
+DEFAULT_RUNTIME_DIRECTORY = Path("/run/golfcam-provision")
 DEVICE_ID_PATTERN = re.compile(r"^GC-[A-Z0-9]{4,32}$")
 LOGGER = logging.getLogger("golfcam.provision")
 
@@ -94,6 +96,24 @@ class SubprocessRunner:
         return subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=check)
 
 
+class RunningProcess(Protocol):
+    def poll(self) -> int | None: ...
+    def terminate(self) -> None: ...
+    def wait(self, timeout: float | None = None) -> int: ...
+    def kill(self) -> None: ...
+
+
+class ProcessLauncher(Protocol):
+    def start(self, command: list[str]) -> RunningProcess: ...
+
+
+class SubprocessLauncher:
+    def start(self, command: list[str]) -> subprocess.Popen[str]:
+        LOGGER.info("Starting setup component: %s", command[0])
+        # Inherit stdout/stderr so hostapd and dnsmasq diagnostics reach journald.
+        return subprocess.Popen(command, text=True)
+
+
 def split_escaped(line: str, separator: str = ":") -> list[str]:
     values, current, escaped = [], [], False
     for character in line:
@@ -132,8 +152,8 @@ def parse_visible_networks(output: str) -> list[dict[str, Any]]:
 
 
 class NetworkManager:
-    def __init__(self, runner: CommandRunner, interface: str = DEFAULT_INTERFACE, setup_profile: str = DEFAULT_SETUP_PROFILE):
-        self.runner, self.interface, self.setup_profile = runner, interface, setup_profile
+    def __init__(self, runner: CommandRunner, interface: str = DEFAULT_INTERFACE):
+        self.runner, self.interface = runner, interface
 
     def wait_ready(self, timeout: int) -> None:
         self.runner.run(["nm-online", "-q", "--timeout", str(timeout)], timeout=timeout + 5, check=False)
@@ -147,29 +167,23 @@ class NetworkManager:
         return connection if connection and connection != "--" else None
 
     def has_normal_wifi(self) -> bool:
-        connection = self.active_connection()
-        return connection is not None and connection != self.setup_profile
+        return self.active_connection() is not None
 
     def _profile_exists(self, profile: str) -> bool:
         return self.runner.run(["nmcli", "-t", "-f", "NAME", "connection", "show", profile], check=False).returncode == 0
 
-    def start_setup_ap(self, ssid: str, password: str) -> None:
-        if len(password) < 8:
-            raise ProvisioningError("The development setup WPA2 password must be at least 8 characters.")
-        if not self._profile_exists(self.setup_profile):
-            self.runner.run(["nmcli", "connection", "add", "type", "wifi", "ifname", self.interface, "con-name", self.setup_profile, "ssid", ssid])
-        self.runner.run(["nmcli", "connection", "modify", self.setup_profile,
-            "connection.autoconnect", "no", "802-11-wireless.mode", "ap", "802-11-wireless.ssid", ssid,
-            "802-11-wireless-security.key-mgmt", "wpa-psk", "802-11-wireless-security.psk", password,
-            "ipv4.method", "shared", "ipv4.addresses", DEFAULT_SETUP_ADDRESS, "ipv6.method", "disabled"])
-        self.runner.run(["nmcli", "connection", "up", self.setup_profile, "ifname", self.interface], timeout=30)
-
-    def stop_setup_ap(self) -> None:
-        self.runner.run(["nmcli", "connection", "down", self.setup_profile], timeout=20, check=False)
-
     def visible_networks(self) -> list[dict[str, Any]]:
         result = self.runner.run(["nmcli", "-t", "--escape", "yes", "-f", "SSID,SIGNAL,SECURITY,IN-USE", "device", "wifi", "list", "ifname", self.interface, "--rescan", "yes"], timeout=30)
         return parse_visible_networks(result.stdout)
+
+    def relinquish(self) -> None:
+        # Disconnect first, then make ownership explicit so autoactivation cannot
+        # race hostapd for the single wlan0 radio.
+        self.runner.run(["nmcli", "device", "disconnect", self.interface], timeout=20, check=False)
+        self.runner.run(["nmcli", "device", "set", self.interface, "managed", "no"])
+
+    def reclaim(self) -> None:
+        self.runner.run(["nmcli", "device", "set", self.interface, "managed", "yes"])
 
     @staticmethod
     def managed_profile_name(ssid: str) -> str:
@@ -190,6 +204,149 @@ class NetworkManager:
     def connect(self, profile: str, timeout: int) -> bool:
         result = self.runner.run(["nmcli", "--wait", str(timeout), "connection", "up", profile, "ifname", self.interface], timeout=timeout + 5, check=False)
         return result.returncode == 0 and self.active_connection() == profile
+
+
+class SetupAccessPoint:
+    """Owns temporary hostapd/dnsmasq processes and setup interface addressing."""
+
+    def __init__(
+        self,
+        runner: CommandRunner,
+        launcher: ProcessLauncher,
+        interface: str = DEFAULT_INTERFACE,
+        runtime_directory: Path = DEFAULT_RUNTIME_DIRECTORY,
+        country_code: str = "CH",
+        channel: int = 6,
+        startup_delay: float = 1.0,
+        health_attempts: int = 10,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
+        if not re.fullmatch(r"[A-Z]{2}", country_code):
+            raise ProvisioningError("GOLFCAM_WIFI_COUNTRY must be a two-letter uppercase country code.")
+        if channel not in range(1, 14):
+            raise ProvisioningError("GOLFCAM_SETUP_CHANNEL must be a 2.4 GHz channel from 1 to 13.")
+        if startup_delay < 0 or health_attempts <= 0:
+            raise ProvisioningError("AP health-check timing must be positive.")
+        self.runner, self.launcher = runner, launcher
+        self.interface, self.runtime_directory = interface, runtime_directory
+        self.country_code, self.channel = country_code, channel
+        self.startup_delay, self.health_attempts, self.sleep = startup_delay, health_attempts, sleep
+        self.hostapd_process: RunningProcess | None = None
+        self.dnsmasq_process: RunningProcess | None = None
+
+    @property
+    def active(self) -> bool:
+        return (
+            self.hostapd_process is not None and self.hostapd_process.poll() is None
+            and self.dnsmasq_process is not None and self.dnsmasq_process.poll() is None
+        )
+
+    def start(self, ssid: str, password: str) -> None:
+        if not 8 <= len(password) <= 63 or any(ord(character) not in range(32, 127) for character in password):
+            raise ProvisioningError("The setup WPA2 password must contain 8 to 63 printable ASCII characters.")
+        if "\n" in ssid or "\r" in ssid:
+            raise ProvisioningError("Setup SSID must not contain newlines.")
+        if self.active:
+            return
+        self.stop()
+        self.runtime_directory.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.runtime_directory, 0o700)
+        hostapd_path = self.runtime_directory / "hostapd.conf"
+        dnsmasq_path = self.runtime_directory / "dnsmasq.conf"
+        try:
+            self._write_private(hostapd_path, self._hostapd_config(ssid, password))
+            self._write_private(dnsmasq_path, self._dnsmasq_config())
+            self.runner.run(["ip", "link", "set", self.interface, "up"])
+            self.runner.run(["ip", "address", "replace", DEFAULT_SETUP_ADDRESS, "dev", self.interface])
+            self.dnsmasq_process = self.launcher.start([
+                "dnsmasq", "--keep-in-foreground", f"--conf-file={dnsmasq_path}",
+                f"--pid-file={self.runtime_directory / 'dnsmasq.pid'}",
+            ])
+            self.sleep(self.startup_delay)
+            self._require_running(self.dnsmasq_process, "dnsmasq")
+            self.hostapd_process = self.launcher.start([
+                "hostapd", "-P", str(self.runtime_directory / "hostapd.pid"), str(hostapd_path),
+            ])
+            self._wait_for_hostapd()
+        except Exception:
+            self.stop()
+            raise
+
+    def stop(self) -> None:
+        self._stop_process(self.hostapd_process, "hostapd")
+        self.hostapd_process = None
+        self._stop_process(self.dnsmasq_process, "dnsmasq")
+        self.dnsmasq_process = None
+        self.runner.run(["ip", "address", "del", DEFAULT_SETUP_ADDRESS, "dev", self.interface], check=False)
+        for name in ("hostapd.pid", "dnsmasq.pid", "hostapd.conf", "dnsmasq.conf"):
+            (self.runtime_directory / name).unlink(missing_ok=True)
+
+    def _hostapd_config(self, ssid: str, password: str) -> str:
+        return f"""interface={self.interface}
+driver=nl80211
+country_code={self.country_code}
+ssid={ssid}
+hw_mode=g
+channel={self.channel}
+ieee80211n=1
+wmm_enabled=1
+auth_algs=1
+ignore_broadcast_ssid=0
+wpa=2
+wpa_passphrase={password}
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+ctrl_interface={self.runtime_directory / 'hostapd-control'}
+"""
+
+    def _dnsmasq_config(self) -> str:
+        return f"""interface={self.interface}
+bind-dynamic
+dhcp-authoritative
+dhcp-range=192.168.4.10,192.168.4.50,255.255.255.0,12h
+dhcp-option=3,{DEFAULT_SETUP_IP}
+dhcp-option=6,{DEFAULT_SETUP_IP}
+no-resolv
+address=/#/{DEFAULT_SETUP_IP}
+domain-needed
+bogus-priv
+log-dhcp
+"""
+
+    @staticmethod
+    def _write_private(path: Path, content: str) -> None:
+        path.write_text(content, encoding="utf-8")
+        os.chmod(path, 0o600)
+
+    @staticmethod
+    def _require_running(process: RunningProcess, name: str) -> None:
+        return_code = process.poll()
+        if return_code is not None:
+            raise ProvisioningError(f"{name} exited during setup startup with status {return_code}.")
+
+    def _wait_for_hostapd(self) -> None:
+        for _ in range(self.health_attempts):
+            self.sleep(self.startup_delay)
+            self._require_running(self.hostapd_process, "hostapd")  # type: ignore[arg-type]
+            result = self.runner.run([
+                "hostapd_cli", "-p", str(self.runtime_directory / "hostapd-control"),
+                "-i", self.interface, "ping",
+            ], check=False)
+            if result.returncode == 0 and "PONG" in result.stdout:
+                return
+        raise ProvisioningError("hostapd did not report AP readiness before the startup timeout.")
+
+    @staticmethod
+    def _stop_process(process: RunningProcess | None, name: str) -> None:
+        if process is None or process.poll() is not None:
+            return
+        LOGGER.info("Stopping setup component: %s", name)
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=2)
 
 
 def validate_wifi_request(raw: Any) -> tuple[str, str]:
@@ -213,27 +370,52 @@ def camera_is_busy(url: str = "http://127.0.0.1:8080/status") -> bool:
 
 
 class ProvisioningController:
-    def __init__(self, identity: DeviceIdentity, network: NetworkManager, setup_password: str,
+    def __init__(self, identity: DeviceIdentity, network: NetworkManager, access_point: SetupAccessPoint, setup_password: str,
                  connect_timeout: int = 35, transition_delay: float = 2.0,
                  busy_probe: Callable[[], bool] = camera_is_busy, sleep: Callable[[float], None] = time.sleep):
-        self.identity, self.network, self.setup_password = identity, network, setup_password
+        self.identity, self.network, self.access_point, self.setup_password = identity, network, access_point, setup_password
         self.connect_timeout, self.transition_delay = connect_timeout, transition_delay
         self.busy_probe, self.sleep = busy_probe, sleep
         self.lock = threading.Lock()
         self.state = "dormant"
         self.error: str | None = None
         self.target_ssid: str | None = None
+        self.cached_networks: list[dict[str, Any]] = []
+        self.fatal_failure = False
+        self.fatal_callback: Callable[[], None] = lambda: None
 
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
-            return {**self.identity.to_dict(), "state": self.state, "setupActive": self.state in {"setup", "credentials_received", "connection_failed"}, "error": self.error, "targetSsid": self.target_ssid}
+            return {
+                **self.identity.to_dict(), "state": self.state,
+                "setupActive": self.state in {"setup", "credentials_received", "connection_failed"},
+                "error": self.error, "targetSsid": self.target_ssid,
+                "networkScanMode": "pre_ap_cache", "manualSsidSupported": True,
+            }
+
+    def visible_networks(self) -> list[dict[str, Any]]:
+        with self.lock:
+            return [dict(network) for network in self.cached_networks]
 
     def enter_setup(self, error: str | None = None) -> None:
         while self.busy_probe():
             LOGGER.info("Camera is busy; deferring provisioning network transition")
             self.sleep(2)
-        self.network.start_setup_ap(self.identity.setupSsid, self.setup_password)
+        # A single Pi Zero W radio cannot be assumed to scan safely while hostapd
+        # is active. Cache a best-effort scan while NetworkManager still owns it.
+        try:
+            cached_networks = self.network.visible_networks()
+        except (ProvisioningError, subprocess.SubprocessError):
+            LOGGER.warning("Pre-AP Wi-Fi scan failed; Android manual SSID entry remains available")
+            cached_networks = []
+        self.network.relinquish()
+        try:
+            self.access_point.start(self.identity.setupSsid, self.setup_password)
+        except Exception:
+            self.network.reclaim()
+            raise
         with self.lock:
+            self.cached_networks = cached_networks
             self.state, self.error = ("connection_failed" if error else "setup"), error
 
     def submit(self, ssid: str, password: str) -> None:
@@ -241,23 +423,43 @@ class ProvisioningController:
             if self.state not in {"setup", "connection_failed"}:
                 raise ProvisioningError("Provisioning mode is not active.")
             self.state, self.error, self.target_ssid = "credentials_received", None, ssid
-        profile = self.network.create_or_update_wifi(ssid, password)
-        threading.Thread(target=self._connect_after_response, args=(profile,), daemon=True).start()
+        threading.Thread(target=self._connect_after_response, args=(ssid, password), daemon=True).start()
 
-    def _connect_after_response(self, profile: str) -> None:
+    def _connect_after_response(self, ssid: str, password: str) -> None:
         self.sleep(self.transition_delay)
         while self.busy_probe():
             self.sleep(2)
         with self.lock:
             self.state = "connecting"
-        self.network.stop_setup_ap()
-        if self.network.connect(profile, self.connect_timeout):
-            with self.lock:
-                self.state, self.error = "connected", None
-            return
-        error = "Could not join the requested Wi-Fi network. Check the password and try again."
+        try:
+            self.access_point.stop()
+            self.network.reclaim()
+            profile = self.network.create_or_update_wifi(ssid, password)
+            if self.network.connect(profile, self.connect_timeout):
+                with self.lock:
+                    self.state, self.error = "connected", None
+                return
+            error = "Could not join the requested Wi-Fi network. Check the password and try again."
+        except Exception as failure:
+            LOGGER.error("Customer Wi-Fi activation failed; restoring setup mode: %s", type(failure).__name__)
+            error = "Customer Wi-Fi activation failed. Reconnect to setup and try again."
         LOGGER.warning("Wi-Fi connection failed for SSID %r; restoring setup mode", self.target_ssid)
-        self.enter_setup(error)
+        try:
+            self.enter_setup(error)
+        except Exception as failure:
+            LOGGER.error("Setup AP recovery failed: %s", type(failure).__name__)
+            with self.lock:
+                self.state = "setup_failed"
+                self.error = "Setup network recovery failed; the provisioning service will restart."
+                self.fatal_failure = True
+            self.fatal_callback()
+
+    def shutdown(self) -> None:
+        while self.busy_probe():
+            LOGGER.info("Camera is busy; deferring provisioning service shutdown handoff")
+            self.sleep(2)
+        self.access_point.stop()
+        self.network.reclaim()
 
 
 def create_app(controller: ProvisioningController) -> Flask:
@@ -272,7 +474,11 @@ def create_app(controller: ProvisioningController) -> Flask:
         if not controller.snapshot()["setupActive"]:
             return jsonify({"error": "Provisioning mode is not active."}), 404
         try:
-            return jsonify({"networks": controller.network.visible_networks()})
+            return jsonify({
+                "networks": controller.visible_networks(),
+                "scanMode": "pre_ap_cache",
+                "manualSsidSupported": True,
+            })
         except (ProvisioningError, subprocess.SubprocessError) as error:
             return jsonify({"error": str(error)}), 503
 
@@ -289,10 +495,12 @@ def create_app(controller: ProvisioningController) -> Flask:
 
 
 class ApiServer:
-    def __init__(self, app: Flask, host: str = "192.168.4.1", port: int = 8090):
+    def __init__(self, app: Flask, host: str = DEFAULT_SETUP_IP, port: int = 8090):
         self.server: BaseWSGIServer = make_server(host, port, app, threaded=True)
     def serve(self) -> None:
         self.server.serve_forever()
+    def shutdown(self) -> None:
+        self.server.shutdown()
 
 
 def run_service(controller: ProvisioningController, grace_period: int, nm_ready_timeout: int) -> None:
@@ -307,7 +515,14 @@ def run_service(controller: ProvisioningController, grace_period: int, nm_ready_
         time.sleep(2)
     controller.enter_setup()
     LOGGER.info("Setup AP %s is active at %s", controller.identity.setupSsid, DEFAULT_SETUP_ADDRESS)
-    ApiServer(create_app(controller)).serve()
+    server = ApiServer(create_app(controller))
+    controller.fatal_callback = server.shutdown
+    try:
+        server.serve()
+    finally:
+        controller.shutdown()
+    if controller.fatal_failure:
+        raise ProvisioningError("Setup AP recovery failed; requesting service restart.")
 
 
 def main() -> None:
@@ -317,6 +532,10 @@ def main() -> None:
     parser.add_argument("--hardware-revision", default="prototype-pizero-w")
     args = parser.parse_args()
     logging.basicConfig(level=os.environ.get("GOLFCAM_PROVISION_LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
+    def terminate_service(signum: int, frame: Any) -> None:
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, terminate_service)
+    signal.signal(signal.SIGINT, terminate_service)
     if args.init_device_id is not None:
         identity = create_identity(args.init_device_id or None, args.hardware_revision)
         save_identity(identity, args.identity_path)
@@ -325,7 +544,16 @@ def main() -> None:
     password = os.environ.get("GOLFCAM_SETUP_PASSWORD")
     if not password:
         raise SystemExit("GOLFCAM_SETUP_PASSWORD must be supplied by a protected environment file")
-    controller = ProvisioningController(load_identity(args.identity_path), NetworkManager(SubprocessRunner()), password,
+    runner = SubprocessRunner()
+    access_point = SetupAccessPoint(
+        runner, SubprocessLauncher(),
+        runtime_directory=Path(os.environ.get("GOLFCAM_PROVISION_RUNTIME_DIRECTORY", DEFAULT_RUNTIME_DIRECTORY)),
+        country_code=os.environ.get("GOLFCAM_WIFI_COUNTRY", "CH").upper(),
+        channel=int(os.environ.get("GOLFCAM_SETUP_CHANNEL", "6")),
+        startup_delay=float(os.environ.get("GOLFCAM_AP_STARTUP_DELAY_SECONDS", "1")),
+        health_attempts=int(os.environ.get("GOLFCAM_AP_HEALTH_ATTEMPTS", "10")),
+    )
+    controller = ProvisioningController(load_identity(args.identity_path), NetworkManager(runner), access_point, password,
         connect_timeout=int(os.environ.get("GOLFCAM_CONNECT_TIMEOUT_SECONDS", "35")),
         transition_delay=float(os.environ.get("GOLFCAM_TRANSITION_DELAY_SECONDS", "2")))
     run_service(controller, int(os.environ.get("GOLFCAM_WIFI_GRACE_SECONDS", "45")), int(os.environ.get("GOLFCAM_NM_READY_TIMEOUT_SECONDS", "30")))

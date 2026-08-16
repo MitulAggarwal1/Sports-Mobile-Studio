@@ -13,35 +13,75 @@ import provision
 
 
 class FakeNetwork:
-    def __init__(self, connected=False, connect_result=True):
+    def __init__(self, connected=False, connect_result=True, networks=None):
         self.connected = connected
         self.connect_result = connect_result
-        self.started = []
-        self.stopped = 0
+        self.networks = networks or [{"ssid": "Clubhouse", "signal": 80, "security": "WPA2", "inUse": False}]
+        self.events = []
         self.saved = []
-        self.waited = []
 
-    def wait_ready(self, timeout): self.waited.append(timeout)
+    def wait_ready(self, timeout): self.events.append(("wait", timeout))
     def has_normal_wifi(self): return self.connected
-    def start_setup_ap(self, ssid, password): self.started.append((ssid, password))
-    def stop_setup_ap(self): self.stopped += 1
-    def visible_networks(self): return [{"ssid": "Clubhouse", "signal": 80, "security": "WPA2", "inUse": False}]
+    def visible_networks(self): self.events.append("scan"); return self.networks
+    def relinquish(self): self.events.append("relinquish")
+    def reclaim(self): self.events.append("reclaim")
     def create_or_update_wifi(self, ssid, password):
+        self.events.append("save")
         self.saved.append((ssid, password))
         return "managed-profile"
-    def connect(self, profile, timeout): return self.connect_result
+    def connect(self, profile, timeout): self.events.append(("connect", profile, timeout)); return self.connect_result
+
+
+class FakeAccessPoint:
+    def __init__(self, failure=None): self.failure, self.events = failure, []
+    def start(self, ssid, password):
+        self.events.append(("start", ssid, password))
+        if self.failure: raise self.failure
+    def stop(self): self.events.append("stop")
+
+
+class RecordingRunner:
+    def __init__(self): self.commands = []
+    def run(self, command, timeout=None, check=True):
+        self.commands.append(command)
+        profile_query = command[:6] == ["nmcli", "-t", "-f", "NAME", "connection", "show"]
+        if command[0] == "hostapd_cli":
+            return subprocess.CompletedProcess(command, 0, "PONG\n", "")
+        return subprocess.CompletedProcess(command, 1 if profile_query else 0, "", "")
+
+
+class FakeProcess:
+    def __init__(self, return_code=None):
+        self.return_code, self.terminated, self.killed = return_code, False, False
+    def poll(self): return self.return_code
+    def terminate(self): self.terminated = True; self.return_code = 0
+    def wait(self, timeout=None): return self.return_code or 0
+    def kill(self): self.killed = True; self.return_code = -9
+
+
+class FakeLauncher:
+    def __init__(self, processes): self.processes, self.commands = list(processes), []
+    def start(self, command):
+        self.commands.append(command)
+        return self.processes.pop(0)
 
 
 @pytest.fixture
-def identity():
-    return provision.create_identity("GC-A7F2")
+def identity(): return provision.create_identity("GC-A7F2")
+
+
+def controller(identity, network=None, access_point=None, **kwargs):
+    return provision.ProvisioningController(
+        identity, network or FakeNetwork(), access_point or FakeAccessPoint(),
+        "development-password", busy_probe=lambda: False, **kwargs,
+    )
 
 
 def test_identity_is_persistent_and_not_silently_replaced(tmp_path):
     path = tmp_path / "device.json"
-    identity = provision.create_identity("GC-A7F2", "test-hardware")
-    provision.save_identity(identity, path)
-    assert provision.load_identity(path) == identity
+    value = provision.create_identity("GC-A7F2", "test-hardware")
+    provision.save_identity(value, path)
+    assert provision.load_identity(path) == value
     with pytest.raises(provision.ProvisioningError, match="Refusing to replace"):
         provision.save_identity(provision.create_identity("GC-B8E3"), path)
     assert json.loads(path.read_text())["deviceId"] == "GC-A7F2"
@@ -49,37 +89,182 @@ def test_identity_is_persistent_and_not_silently_replaced(tmp_path):
 
 def test_connected_boot_remains_dormant(identity):
     network = FakeNetwork(connected=True)
-    controller = provision.ProvisioningController(identity, network, "development-password", busy_probe=lambda: False)
-    provision.run_service(controller, grace_period=0, nm_ready_timeout=7)
-    assert controller.snapshot()["state"] == "dormant"
-    assert network.started == []
+    current = controller(identity, network)
+    provision.run_service(current, grace_period=0, nm_ready_timeout=7)
+    assert current.snapshot()["state"] == "dormant"
+    assert "relinquish" not in network.events
 
 
-def test_disconnected_boot_enters_setup(identity):
-    network = FakeNetwork(connected=False)
-    controller = provision.ProvisioningController(identity, network, "development-password", busy_probe=lambda: False)
-    served = threading.Event()
+def test_networkmanager_to_hostapd_handoff_and_cached_scan(identity):
+    network, ap = FakeNetwork(), FakeAccessPoint()
+    current = controller(identity, network, ap)
+    current.enter_setup()
+    assert network.events == ["scan", "relinquish"]
+    assert ap.events == [("start", "GolfCam-Setup-A7F2", "development-password")]
+    assert current.visible_networks()[0]["ssid"] == "Clubhouse"
+    assert current.snapshot()["networkScanMode"] == "pre_ap_cache"
+    assert current.snapshot()["manualSsidSupported"] is True
+
+
+def test_api_only_starts_after_successful_ap_setup(identity):
+    network = FakeNetwork()
+    current = controller(identity, network, FakeAccessPoint(provision.ProvisioningError("hostapd failed")))
+    with patch.object(provision, "ApiServer") as server:
+        with pytest.raises(provision.ProvisioningError, match="hostapd failed"):
+            provision.run_service(current, grace_period=0, nm_ready_timeout=1)
+    server.assert_not_called()
+    assert network.events[-1] == "reclaim"
+
+
+def test_successful_setup_exposes_api_then_cleans_up_on_service_stop(identity):
+    network, ap = FakeNetwork(), FakeAccessPoint()
+    current = controller(identity, network, ap)
+    served = []
     class FakeServer:
-        def __init__(self, app): pass
-        def serve(self): served.set()
+        def __init__(self, app): served.append("created")
+        def serve(self): served.append("served")
+        def shutdown(self): served.append("shutdown")
     with patch.object(provision, "ApiServer", FakeServer):
-        provision.run_service(controller, grace_period=0, nm_ready_timeout=7)
-    assert served.is_set()
-    assert controller.snapshot()["setupActive"] is True
-    assert network.started == [("GolfCam-Setup-A7F2", "development-password")]
+        provision.run_service(current, grace_period=0, nm_ready_timeout=1)
+    assert served == ["created", "served"]
+    assert ap.events[-1] == "stop"
+    assert network.events[-1] == "reclaim"
+
+
+def make_access_point(tmp_path, process_codes):
+    runner = RecordingRunner()
+    processes = [FakeProcess(code) for code in process_codes]
+    launcher = FakeLauncher(processes)
+    access_point = provision.SetupAccessPoint(
+        runner, launcher, runtime_directory=tmp_path, startup_delay=0, sleep=lambda _: None,
+    )
+    return access_point, runner, launcher, processes
+
+
+def test_successful_hostapd_dnsmasq_setup_and_ip_assignment(tmp_path):
+    access_point, runner, launcher, _ = make_access_point(tmp_path, [None, None])
+    access_point.start("GolfCam-Setup-A7F2", "development-password")
+    assert access_point.active
+    assert [command[0] for command in launcher.commands] == ["dnsmasq", "hostapd"]
+    assert "development-password" not in repr(launcher.commands)
+    assert ["ip", "address", "replace", "192.168.4.1/24", "dev", "wlan0"] in runner.commands
+    hostapd = (tmp_path / "hostapd.conf").read_text()
+    assert "driver=nl80211" in hostapd and "country_code=CH" in hostapd
+    assert "hw_mode=g\nchannel=6" in hostapd and "ignore_broadcast_ssid=0" in hostapd
+    assert "wpa=2" in hostapd
+    dnsmasq = (tmp_path / "dnsmasq.conf").read_text()
+    assert "dhcp-range=192.168.4.10,192.168.4.50,255.255.255.0,12h" in dnsmasq
+    assert "address=/#/192.168.4.1" in dnsmasq
+
+
+def test_dnsmasq_startup_failure_cleans_address_and_skips_hostapd(tmp_path):
+    access_point, runner, launcher, _ = make_access_point(tmp_path, [3])
+    with pytest.raises(provision.ProvisioningError, match="dnsmasq.*status 3"):
+        access_point.start("GolfCam-Setup-A7F2", "development-password")
+    assert len(launcher.commands) == 1
+    assert ["ip", "address", "del", "192.168.4.1/24", "dev", "wlan0"] in runner.commands
+
+
+def test_hostapd_startup_failure_stops_dnsmasq_and_cleans_address(tmp_path):
+    access_point, runner, _, processes = make_access_point(tmp_path, [None, 4])
+    with pytest.raises(provision.ProvisioningError, match="hostapd.*status 4"):
+        access_point.start("GolfCam-Setup-A7F2", "development-password")
+    assert processes[0].terminated is True
+    assert ["ip", "address", "del", "192.168.4.1/24", "dev", "wlan0"] in runner.commands
+
+
+def test_hostapd_readiness_timeout_is_detected(tmp_path):
+    access_point, runner, _, processes = make_access_point(tmp_path, [None, None])
+    original_run = runner.run
+    def no_pong(command, timeout=None, check=True):
+        if command[0] == "hostapd_cli":
+            runner.commands.append(command)
+            return subprocess.CompletedProcess(command, 1, "FAIL\n", "")
+        return original_run(command, timeout, check)
+    runner.run = no_pong
+    access_point.health_attempts = 2
+    with pytest.raises(provision.ProvisioningError, match="did not report AP readiness"):
+        access_point.start("GolfCam-Setup-A7F2", "development-password")
+    assert processes[0].terminated and processes[1].terminated
+
+
+def test_repeated_setup_start_is_idempotent(tmp_path):
+    access_point, runner, launcher, _ = make_access_point(tmp_path, [None, None])
+    access_point.start("GolfCam-Setup-A7F2", "development-password")
+    command_count = len(runner.commands)
+    access_point.start("GolfCam-Setup-A7F2", "development-password")
+    assert len(launcher.commands) == 2 and len(runner.commands) == command_count
+
+
+def test_setup_to_networkmanager_handoff_and_success(identity):
+    network, ap = FakeNetwork(connect_result=True), FakeAccessPoint()
+    current = controller(identity, network, ap, transition_delay=0, sleep=lambda _: None)
+    current.state = "setup"
+    current._connect_after_response("Home", "correct-password")
+    assert ap.events == ["stop"]
+    assert network.events == ["reclaim", "save", ("connect", "managed-profile", 35)]
+    assert current.snapshot()["state"] == "connected"
+
+
+def test_failed_customer_connection_restores_hostapd_setup(identity):
+    network, ap = FakeNetwork(connect_result=False), FakeAccessPoint()
+    current = controller(identity, network, ap, transition_delay=0, sleep=lambda _: None)
+    current.state = "setup"
+    current._connect_after_response("Home", "incorrect-password")
+    assert ap.events == ["stop", ("start", "GolfCam-Setup-A7F2", "development-password")]
+    assert network.events == ["reclaim", "save", ("connect", "managed-profile", 35), "scan", "relinquish"]
+    assert current.snapshot()["state"] == "connection_failed"
+
+
+def test_failed_setup_restoration_requests_service_restart(identity):
+    network = FakeNetwork(connect_result=False)
+    ap = FakeAccessPoint(provision.ProvisioningError("radio failed"))
+    ap.failure = None
+    current = controller(identity, network, ap, transition_delay=0, sleep=lambda _: None)
+    current.state = "setup"
+    ap.failure = provision.ProvisioningError("radio failed")
+    fatal = []
+    current.fatal_callback = lambda: fatal.append(True)
+    current._connect_after_response("Home", "incorrect-password")
+    assert current.snapshot()["state"] == "setup_failed"
+    assert current.fatal_failure is True
+    assert fatal == [True]
 
 
 def test_network_transition_waits_for_active_recording(identity):
-    network = FakeNetwork()
-    busy = iter([True, True, False])
-    sleeps = []
-    controller = provision.ProvisioningController(
-        identity, network, "development-password",
+    network, ap = FakeNetwork(), FakeAccessPoint()
+    busy, sleeps = iter([True, True, False]), []
+    current = provision.ProvisioningController(
+        identity, network, ap, "development-password",
         busy_probe=lambda: next(busy), sleep=sleeps.append,
     )
-    controller.enter_setup()
+    current.enter_setup()
     assert sleeps == [2, 2]
-    assert network.started == [("GolfCam-Setup-A7F2", "development-password")]
+    assert network.events[:2] == ["scan", "relinquish"]
+
+
+def test_networkmanager_handoff_is_reversible_and_profiles_untouched():
+    runner = RecordingRunner()
+    manager = provision.NetworkManager(runner)
+    manager.relinquish(); manager.reclaim(); manager.create_or_update_wifi("Home", "correct-password")
+    assert ["nmcli", "device", "disconnect", "wlan0"] in runner.commands
+    assert ["nmcli", "device", "set", "wlan0", "managed", "no"] in runner.commands
+    assert ["nmcli", "device", "set", "wlan0", "managed", "yes"] in runner.commands
+    flat = [item for command in runner.commands for item in command]
+    assert "delete" not in flat and "forget" not in flat
+
+
+def test_cached_network_api_does_not_scan_while_ap_is_active(identity):
+    networks = [{"ssid": "Before AP", "signal": 60, "security": "WPA2", "inUse": False}]
+    network = FakeNetwork(networks=networks)
+    current = controller(identity, network)
+    current.enter_setup()
+    network.visible_networks = lambda: (_ for _ in ()).throw(AssertionError("live scan attempted"))
+    response = provision.create_app(current).test_client().get("/provision/networks")
+    assert response.status_code == 200
+    assert response.json["scanMode"] == "pre_ap_cache"
+    assert response.json["manualSsidSupported"] is True
+    assert response.json["networks"][0]["ssid"] == "Before AP"
 
 
 def test_visible_network_parsing_deduplicates_and_ignores_blank_ssids():
@@ -92,62 +277,30 @@ def test_visible_network_parsing_deduplicates_and_ignores_blank_ssids():
 
 @pytest.mark.parametrize("body", [None, {}, {"ssid": ""}, {"ssid": "x" * 33}, {"ssid": "Home", "password": "short"}, {"ssid": "Home", "password": 123}])
 def test_invalid_wifi_request(body):
-    with pytest.raises(provision.ProvisioningError):
-        provision.validate_wifi_request(body)
+    with pytest.raises(provision.ProvisioningError): provision.validate_wifi_request(body)
 
 
-def test_valid_request_is_accepted_without_password_in_response_or_log(identity, caplog):
+def test_valid_request_returns_before_handoff_without_password_in_response_or_log(identity, caplog):
     network = FakeNetwork()
-    controller = provision.ProvisioningController(identity, network, "development-password", transition_delay=60)
-    controller.state = "setup"
-    client = provision.create_app(controller).test_client()
+    current = controller(identity, network, transition_delay=60)
+    current.state = "setup"
     caplog.set_level(logging.DEBUG)
     with patch.object(threading.Thread, "start", lambda self: None):
-        response = client.post("/provision/wifi", json={"ssid": "Home", "password": "super-secret-password"})
+        response = provision.create_app(current).test_client().post(
+            "/provision/wifi", json={"ssid": "Home", "password": "super-secret-password"},
+        )
     assert response.status_code == 202
     assert response.json == {"accepted": True, "deviceId": "GC-A7F2", "ssid": "Home", "state": "credentials_received"}
     assert "super-secret-password" not in response.get_data(as_text=True)
     assert "super-secret-password" not in caplog.text
-
-
-def test_failed_connection_returns_to_setup(identity):
-    network = FakeNetwork(connect_result=False)
-    controller = provision.ProvisioningController(identity, network, "development-password", transition_delay=0, busy_probe=lambda: False, sleep=lambda _: None)
-    controller.state = "setup"
-    controller.submit("Home", "incorrect-password")
-    for thread in threading.enumerate():
-        if thread is not threading.current_thread() and thread.name != "MainThread":
-            thread.join(timeout=1)
-    state = controller.snapshot()
-    assert state["state"] == "connection_failed"
-    assert state["setupActive"] is True
-    assert network.stopped == 1
-    assert len(network.started) == 1
-    assert "password" in state["error"].lower()
-
-
-class RecordingRunner:
-    def __init__(self): self.commands = []
-    def run(self, command, timeout=None, check=True):
-        self.commands.append(command)
-        exists = command[:6] == ["nmcli", "-t", "-f", "NAME", "connection", "show"]
-        return subprocess.CompletedProcess(command, 1 if exists else 0, "", "")
-
-
-def test_managed_profiles_do_not_delete_unrelated_connections():
-    runner = RecordingRunner()
-    manager = provision.NetworkManager(runner)
-    manager.create_or_update_wifi("Home", "correct-password")
-    flat = [item for command in runner.commands for item in command]
-    assert "delete" not in flat
-    assert "forget" not in flat
-    assert "Home" in flat
-    assert provision.DEFAULT_SETUP_PROFILE not in flat
+    assert network.saved == []
 
 
 def test_subprocess_log_redacts_psk(caplog):
     caplog.set_level(logging.DEBUG, logger="golfcam.provision")
-    runner = provision.SubprocessRunner()
     with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "", "")):
-        runner.run(["nmcli", "connection", "modify", "profile", "802-11-wireless-security.psk", "top-secret"])
+        provision.SubprocessRunner().run([
+            "nmcli", "connection", "modify", "profile",
+            "802-11-wireless-security.psk", "top-secret",
+        ])
     assert "top-secret" not in caplog.text

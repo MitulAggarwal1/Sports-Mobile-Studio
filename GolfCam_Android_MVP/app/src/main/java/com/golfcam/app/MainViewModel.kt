@@ -285,6 +285,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSetupNetworkPassword(value: String) { addGolfCamController?.setSetupPassword(value) }
     fun selectSetupCamera(ssid: String) { addGolfCamController?.selectCamera(ssid) }
     fun selectProvisioningWifi(network: ProvisioningNetwork) { addGolfCamController?.selectWifi(network) }
+    fun openManualProvisioningSsid() { addGolfCamController?.openManualSsid() }
+    fun setManualProvisioningSsid(value: String) { addGolfCamController?.setManualSsid(value) }
+    fun setManualProvisioningNetworkOpen(value: Boolean) { addGolfCamController?.setManualNetworkOpen(value) }
+    fun continueManualProvisioningSsid() { addGolfCamController?.continueManualSsid() }
     fun setProvisioningWifiPassword(value: String) { addGolfCamController?.setWifiPassword(value) }
     fun submitProvisioningWifi() { addGolfCamController?.submit() }
     fun retryAddGolfCam() { addGolfCamController?.retry() }

@@ -13,8 +13,11 @@ The app requests the Android Wi-Fi scan/connect permission, finds
 `GolfCam-Setup-*` networks, and connects using `WifiNetworkSpecifier` on Android
 10+ (with the platform's legacy configured-network API on Android 8–9). The
 process is temporarily bound to that local-only network, calls the independent
-provisioning API at `http://192.168.4.1:8090`, shows visible SSIDs, and submits
-the selected SSID/password. It never opens system Wi-Fi settings and never logs
+provisioning API at `http://192.168.4.1:8090`, shows the Pi's pre-AP cached SSID
+scan, and submits the selected SSID/password. Because a Pi Zero W cannot be
+assumed to scan safely while its only radio is hosting the setup AP, the list is
+labeled as potentially incomplete and the user can always enter an SSID
+manually (secured or open). It never opens system Wi-Fi settings and never logs
 or persists the customer password.
 
 After the Pi's HTTP 202 response, Android releases the setup network so the

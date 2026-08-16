@@ -31,7 +31,11 @@ data class ProvisioningNetwork(
     val inUse: Boolean = false
 )
 
-data class ProvisioningNetworksResponse(val networks: List<ProvisioningNetwork>)
+data class ProvisioningNetworksResponse(
+    val networks: List<ProvisioningNetwork>,
+    val scanMode: String? = null,
+    val manualSsidSupported: Boolean = true
+)
 data class ProvisionWifiRequest(val ssid: String, val password: String)
 data class ProvisionWifiResponse(
     val accepted: Boolean,
