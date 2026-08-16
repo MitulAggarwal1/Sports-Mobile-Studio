@@ -27,6 +27,8 @@
     </dict>
     <key>NSLocalNetworkUsageDescription</key>
     <string>GolfCam discovers and connects to your Face-On and Down-the-Line cameras on the local Wi-Fi network.</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>GolfCam saves original and annotated swing videos to your photo library.</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

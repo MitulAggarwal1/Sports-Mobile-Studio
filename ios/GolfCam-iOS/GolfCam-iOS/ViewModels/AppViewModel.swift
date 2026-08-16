@@ -14,6 +14,7 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var state: AppState = .discovering("Starting camera check")
     @Published var showSettings = false
     @Published var showVideoBank = false
+    @Published var showAlignment = false
     @Published private(set) var captures: [LocalCapture] = []
     @Published private(set) var testResults: [CameraRole: String] = [:]
     @Published private(set) var settings: GolfCamSettings
@@ -169,6 +170,8 @@ final class AppViewModel: ObservableObject {
     func closeSettings() { showSettings = false; scan() }
 
     func openBank() { showVideoBank = true; refreshBank() }
+
+    func openAlignment() { showAlignment = true }
 
     func refreshBank() {
         Task { captures = await captureBank.captures() }

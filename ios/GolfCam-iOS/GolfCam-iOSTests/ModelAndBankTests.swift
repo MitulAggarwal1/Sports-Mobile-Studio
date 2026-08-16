@@ -36,4 +36,29 @@ final class ModelAndBankTests: XCTestCase {
         XCTAssertEqual(store.settings.faceURL, "http://10.0.0.10:8080")
         XCTAssertEqual(store.cachedURLs().face?.host, "10.0.0.20")
     }
+
+    func testCameraConfigDraftPreservesServerFieldsAndUpdatesExposure() throws {
+        let recording = CameraRecordingConfig(
+            width: 1920, height: 1080, fps: 60, bitrate: 10_000_000,
+            sensorMode: "2304:1296:10", shutterUs: nil, denoise: "cdn_off",
+            autofocusMode: "manual", minimumValidFileSize: 100_000
+        )
+        var draft = CameraConfigDraft(config: CameraConfig(recording: recording))
+        draft.bitrateMbps = "12.5"
+        draft.exposureMode = .manual
+        draft.manualShutterUs = "4000"
+        let value = try draft.config().recording
+        XCTAssertEqual(value.bitrate, 12_500_000)
+        XCTAssertEqual(value.shutterUs, 4_000)
+        XCTAssertEqual(value.width, 1920)
+        XCTAssertEqual(value.denoise, "cdn_off")
+    }
+
+    @MainActor
+    func testLegacySettingsDecodeWithDefaultPreviewRotations() throws {
+        let data = #"{"operatingMode":"REST","faceURL":"http://a","dtlURL":"http://b","recordingDurationSeconds":10}"#.data(using: .utf8)!
+        let settings = try JSONDecoder().decode(GolfCamSettings.self, from: data)
+        XCTAssertEqual(settings.facePreviewRotation, 90)
+        XCTAssertEqual(settings.dtlPreviewRotation, 90)
+    }
 }

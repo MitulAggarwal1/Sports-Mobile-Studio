@@ -3,6 +3,7 @@ import Foundation
 
 @MainActor
 final class ReviewViewModel: ObservableObject {
+    let session: GolfSession
     let facePlayer: AVPlayer
     let dtlPlayer: AVPlayer
     let fps: Double
@@ -11,6 +12,7 @@ final class ReviewViewModel: ObservableObject {
     @Published var durations: [CameraRole: Double] = [.face: 0, .dtl: 0]
     @Published var impactMarkers: [CameraRole: Double] = [:]
     @Published var zoom: [CameraRole: CGFloat] = [.face: 1, .dtl: 1]
+    @Published var pan: [CameraRole: CGSize] = [.face: .zero, .dtl: .zero]
     @Published var linked = true
     @Published var isPlaying = false
     @Published var playbackRate: Float = 1
@@ -19,6 +21,7 @@ final class ReviewViewModel: ObservableObject {
     private var observers: [(AVPlayer, Any)] = []
 
     init(session: GolfSession) {
+        self.session = session
         facePlayer = AVPlayer(url: session.faceVideoURL)
         dtlPlayer = AVPlayer(url: session.dtlVideoURL)
         fps = Double(max(1, session.fps))
@@ -91,6 +94,11 @@ final class ReviewViewModel: ObservableObject {
     }
 
     func adjustZoom(_ role: CameraRole, value: CGFloat) { zoom[role] = min(4, max(1, value)) }
+    func adjustPan(_ role: CameraRole, value: CGSize) { pan[role] = value }
+
+    func resetViewport() {
+        for role in CameraRole.allCases { zoom[role] = 1; pan[role] = .zero }
+    }
 
     private func linkedTime(from role: CameraRole, time: Double) -> Double {
         guard let face = impactMarkers[.face], let dtl = impactMarkers[.dtl] else { return time }

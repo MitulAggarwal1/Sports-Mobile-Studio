@@ -25,6 +25,9 @@ final class SettingsStore: ObservableObject {
         normalized.faceURL = value.faceURL.normalizedCameraURL
         normalized.dtlURL = value.dtlURL.normalizedCameraURL
         normalized.recordingDurationSeconds = min(30, max(3, value.recordingDurationSeconds))
+        let rotations = [0, 90, 180, 270]
+        normalized.facePreviewRotation = rotations.contains(value.facePreviewRotation) ? value.facePreviewRotation : 90
+        normalized.dtlPreviewRotation = rotations.contains(value.dtlPreviewRotation) ? value.dtlPreviewRotation : 90
         defaults.set(try encoder.encode(normalized), forKey: Key.settings)
         settings = normalized
     }

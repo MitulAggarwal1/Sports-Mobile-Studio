@@ -6,9 +6,9 @@ GolfCam iOS uses MVVM and keeps the same product boundaries as the Android refer
 
 - `App/` contains the SwiftUI application entry point.
 - `Models/` contains REST DTOs, camera/session models, settings, and typed workflow errors.
-- `Data/` owns settings/cache persistence, camera discovery, reusable HTTP transport, capture orchestration, download validation, and the local capture bank.
+- `Data/` owns settings/cache persistence, camera discovery, reusable HTTP transport, camera configuration, capture orchestration, download validation, the local capture bank, and Photos export.
 - `ViewModels/` owns the main state machine and independent dual-player review state.
-- `Views/` contains feature screens grouped into Capture, Review, Settings, Bank, and reusable Components.
+- `Views/` contains feature screens grouped into Capture (including RTSP alignment), Review (including annotations), Settings, Bank, and reusable Components.
 - `Resources/` contains the Info.plist and asset catalog.
 - `GolfCam-iOSTests/` contains deterministic model, subnet, settings, and storage tests.
 

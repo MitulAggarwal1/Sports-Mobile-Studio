@@ -9,7 +9,7 @@ Native SwiftUI companion to the existing GolfCam Android app. The apps are delib
 - A physical iPhone on the same Wi-Fi network as both cameras for REST/discovery testing
 - Face-On and DTL cameras exposing port 8080
 
-No third-party packages are used. Networking uses `URLSession`, discovery uses `Network.framework`, playback uses `AVPlayer`, persistence uses app-private Application Support storage, and UI uses SwiftUI.
+Networking uses `URLSession`, discovery uses `Network.framework`, recorded-video playback uses `AVPlayer`, persistence uses app-private Application Support storage, and UI uses SwiftUI. Live RTSP alignment uses `VLCKitSPM` (VLCKit 3.6) because AVFoundation does not support the cameras' RTSP stream.
 
 ## Build and test
 
@@ -19,6 +19,8 @@ No third-party packages are used. Networking uses `URLSession`, discovery uses `
 4. Set the development team under Signing & Capabilities if Xcode requests it.
 5. Build with **Product > Build** (`⌘B`).
 6. Run unit tests with **Product > Test** (`⌘U`).
+
+Xcode resolves and downloads VLCKit the first time the project is opened. The binary dependency is large, so the initial resolve can take several minutes.
 
 Command-line equivalents on macOS:
 
@@ -73,6 +75,14 @@ Incomplete downloads are removed. The Video Bank lists only folders containing b
 The review screen owns two independent `AVPlayer` instances and supports linked or independent seeking, exact frame stepping, 0.25×/0.5×/1× playback, impact markers, manual impact synchronization, pinch zoom, reset-to-start, Face/DTL maximise, split view, portrait, and landscape.
 
 Both camera modules are mounted 90° sideways. The stored MP4 remains unchanged; `UprightPlayerSurface` applies a 90° clockwise SwiftUI/Core Animation display transform to each AVPlayer surface. Controls and gesture coordinates are outside that rotated layer.
+
+Review also supports freehand, line, and circle annotations; independent pan/zoom; portrait stacking; and saving either both original MP4s or upright annotated copies to Photos.
+
+## Camera setup and alignment
+
+Settings exposes independent 0°/90°/180°/270° preview rotation for each camera. Camera Setup reads `GET /config`, preserves server-owned fields, updates bitrate and auto/manual shutter through `PUT /config`, handles busy responses, and can restore the Android app's recommended recording values.
+
+Alignment opens both `rtsp://<camera-host>:8554/preview` feeds, applies the configured rotations, and provides framing guides, pause/resume, and refresh. Leaving releases both VLC players and observes the same 11-second camera-release window as Android before returning to recording.
 
 ## Physical-device checks
 

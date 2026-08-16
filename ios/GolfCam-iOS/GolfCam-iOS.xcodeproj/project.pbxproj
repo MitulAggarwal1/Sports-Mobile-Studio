@@ -28,6 +28,12 @@
 		B00100000000000000000014 /* SubnetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100000000000000000015; };
 		B00100000000000000000015 /* ModelAndBankTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100000000000000000016; };
 		B00100000000000000000016 /* DiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100000000000000000017; };
+		B00100000000000000000020 /* CameraSetupViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100000000000000000030; };
+		B00100000000000000000021 /* CameraSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100000000000000000031; };
+		B00100000000000000000022 /* CameraAlignmentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100000000000000000032; };
+		B00100000000000000000023 /* ReviewAnnotations.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100000000000000000033; };
+		B00100000000000000000024 /* ReviewVideoExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100000000000000000034; };
+		B00100000000000000000030 /* VLCKitSPM in Frameworks */ = {isa = PBXBuildFile; productRef = P00100000000000000000002 /* VLCKitSPM */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -58,29 +64,34 @@
 		F00100000000000000000015 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubnetTests.swift; sourceTree = "<group>"; };
 		F00100000000000000000016 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelAndBankTests.swift; sourceTree = "<group>"; };
 		F00100000000000000000017 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiscoveryTests.swift; sourceTree = "<group>"; };
+		F00100000000000000000030 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewModels/CameraSetupViewModel.swift; sourceTree = "<group>"; };
+		F00100000000000000000031 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/Settings/CameraSetupView.swift; sourceTree = "<group>"; };
+		F00100000000000000000032 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/Capture/CameraAlignmentView.swift; sourceTree = "<group>"; };
+		F00100000000000000000033 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/Review/ReviewAnnotations.swift; sourceTree = "<group>"; };
+		F00100000000000000000034 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Data/ReviewVideoExporter.swift; sourceTree = "<group>"; };
 		F00100000000000000000020 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "GolfCam-iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		F00100000000000000000021 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "GolfCam-iOSTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		A00100000000000000000020 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A00100000000000000000020 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (B00100000000000000000030); runOnlyForDeploymentPostprocessing = 0; };
 		A00100000000000000000024 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		A00100000000000000000002 = {isa = PBXGroup; children = (A00100000000000000000003, A00100000000000000000004, A00100000000000000000005); sourceTree = "<group>"; };
-		A00100000000000000000003 = {isa = PBXGroup; children = (F00100000000000000000001, F00100000000000000000002, F00100000000000000000003, F00100000000000000000004, F00100000000000000000005, F00100000000000000000006, F00100000000000000000007, F00100000000000000000008, F00100000000000000000009, F0010000000000000000000A, F0010000000000000000000B, F0010000000000000000000C, F0010000000000000000000D, F0010000000000000000000E, F0010000000000000000000F, F00100000000000000000010, F00100000000000000000011, F00100000000000000000012, F00100000000000000000013, F00100000000000000000014); path = "GolfCam-iOS"; sourceTree = "<group>"; };
+		A00100000000000000000003 = {isa = PBXGroup; children = (F00100000000000000000001, F00100000000000000000002, F00100000000000000000003, F00100000000000000000004, F00100000000000000000005, F00100000000000000000006, F00100000000000000000007, F00100000000000000000008, F00100000000000000000009, F0010000000000000000000A, F0010000000000000000000B, F0010000000000000000000C, F0010000000000000000000D, F0010000000000000000000E, F0010000000000000000000F, F00100000000000000000010, F00100000000000000000011, F00100000000000000000012, F00100000000000000000013, F00100000000000000000014, F00100000000000000000030, F00100000000000000000031, F00100000000000000000032, F00100000000000000000033, F00100000000000000000034); path = "GolfCam-iOS"; sourceTree = "<group>"; };
 		A00100000000000000000004 = {isa = PBXGroup; children = (F00100000000000000000015, F00100000000000000000016, F00100000000000000000017); path = "GolfCam-iOSTests"; sourceTree = "<group>"; };
 		A00100000000000000000005 = {isa = PBXGroup; children = (F00100000000000000000020, F00100000000000000000021); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		A00100000000000000000010 = {isa = PBXNativeTarget; buildConfigurationList = A00100000000000000000042; buildPhases = (A00100000000000000000021, A00100000000000000000020, A00100000000000000000022); buildRules = (); dependencies = (); name = "GolfCam-iOS"; productName = "GolfCam-iOS"; productReference = F00100000000000000000020; productType = "com.apple.product-type.application"; };
+		A00100000000000000000010 = {isa = PBXNativeTarget; buildConfigurationList = A00100000000000000000042; buildPhases = (A00100000000000000000021, A00100000000000000000020, A00100000000000000000022); buildRules = (); dependencies = (); name = "GolfCam-iOS"; packageProductDependencies = (P00100000000000000000002); productName = "GolfCam-iOS"; productReference = F00100000000000000000020; productType = "com.apple.product-type.application"; };
 		A00100000000000000000011 = {isa = PBXNativeTarget; buildConfigurationList = A00100000000000000000043; buildPhases = (A00100000000000000000023, A00100000000000000000024); buildRules = (); dependencies = (A00100000000000000000031); name = "GolfCam-iOSTests"; productName = "GolfCam-iOSTests"; productReference = F00100000000000000000021; productType = "com.apple.product-type.bundle.unit-test"; };
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
-		A00100000000000000000001 = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastSwiftUpdateCheck = 1500; LastUpgradeCheck = 1500; TargetAttributes = {A00100000000000000000010 = {CreatedOnToolsVersion = 15.0; }; A00100000000000000000011 = {CreatedOnToolsVersion = 15.0; TestTargetID = A00100000000000000000010; }; }; }; buildConfigurationList = A00100000000000000000041; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = A00100000000000000000002; productRefGroup = A00100000000000000000005; projectDirPath = ""; projectRoot = ""; targets = (A00100000000000000000010, A00100000000000000000011); };
+		A00100000000000000000001 = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastSwiftUpdateCheck = 1500; LastUpgradeCheck = 1500; TargetAttributes = {A00100000000000000000010 = {CreatedOnToolsVersion = 15.0; }; A00100000000000000000011 = {CreatedOnToolsVersion = 15.0; TestTargetID = A00100000000000000000010; }; }; }; buildConfigurationList = A00100000000000000000041; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = A00100000000000000000002; packageReferences = (P00100000000000000000001); productRefGroup = A00100000000000000000005; projectDirPath = ""; projectRoot = ""; targets = (A00100000000000000000010, A00100000000000000000011); };
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
@@ -88,7 +99,7 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		A00100000000000000000021 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B00100000000000000000001, B00100000000000000000002, B00100000000000000000003, B00100000000000000000004, B00100000000000000000005, B00100000000000000000006, B00100000000000000000007, B00100000000000000000008, B00100000000000000000009, B0010000000000000000000A, B0010000000000000000000B, B0010000000000000000000C, B0010000000000000000000D, B0010000000000000000000E, B0010000000000000000000F, B00100000000000000000010, B00100000000000000000011, B00100000000000000000012); runOnlyForDeploymentPostprocessing = 0; };
+		A00100000000000000000021 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B00100000000000000000001, B00100000000000000000002, B00100000000000000000003, B00100000000000000000004, B00100000000000000000005, B00100000000000000000006, B00100000000000000000007, B00100000000000000000008, B00100000000000000000009, B0010000000000000000000A, B0010000000000000000000B, B0010000000000000000000C, B0010000000000000000000D, B0010000000000000000000E, B0010000000000000000000F, B00100000000000000000010, B00100000000000000000011, B00100000000000000000012, B00100000000000000000020, B00100000000000000000021, B00100000000000000000022, B00100000000000000000023, B00100000000000000000024); runOnlyForDeploymentPostprocessing = 0; };
 		A00100000000000000000023 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B00100000000000000000014, B00100000000000000000015, B00100000000000000000016); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
@@ -110,6 +121,14 @@
 		A00100000000000000000042 = {isa = XCConfigurationList; buildConfigurations = (C00100000000000000000003, C00100000000000000000004); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		A00100000000000000000043 = {isa = XCConfigurationList; buildConfigurations = (C00100000000000000000005, C00100000000000000000006); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		P00100000000000000000001 /* XCRemoteSwiftPackageReference "vlckit-spm" */ = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/tylerjonesio/vlckit-spm"; requirement = {kind = upToNextMajorVersion; minimumVersion = 3.6.0; }; };
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		P00100000000000000000002 /* VLCKitSPM */ = {isa = XCSwiftPackageProductDependency; package = P00100000000000000000001 /* XCRemoteSwiftPackageReference "vlckit-spm" */; productName = VLCKitSPM; };
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = A00100000000000000000001;
 }

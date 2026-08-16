@@ -11,7 +11,19 @@ protocol CameraHTTPClient: Sendable {
     func record(at baseURL: URL, request: RecordRequest) async throws -> HTTPResult<RecordResponse>
     func latest(at baseURL: URL) async throws -> HTTPResult<LatestResponse>
     func reset(at baseURL: URL) async throws
+    func config(at baseURL: URL) async throws -> HTTPResult<CameraConfig>
+    func updateConfig(at baseURL: URL, config: CameraConfig) async throws -> HTTPResult<UpdateCameraConfigResponse>
     func downloadLatest(from baseURL: URL, to partURL: URL, role: CameraRole) async throws -> Int64
+}
+
+extension CameraHTTPClient {
+    func config(at baseURL: URL) async throws -> HTTPResult<CameraConfig> {
+        throw GolfCamError.camera(stage: "Configuration", role: .face, message: "Camera configuration is unavailable")
+    }
+
+    func updateConfig(at baseURL: URL, config: CameraConfig) async throws -> HTTPResult<UpdateCameraConfigResponse> {
+        throw GolfCamError.camera(stage: "Configuration", role: .face, message: "Camera configuration is unavailable")
+    }
 }
 
 final class URLSessionCameraClient: CameraHTTPClient, @unchecked Sendable {
@@ -53,6 +65,14 @@ final class URLSessionCameraClient: CameraHTTPClient, @unchecked Sendable {
         guard (200...299).contains(http.statusCode) else {
             throw GolfCamError.http(stage: "Reset", role: nil, code: http.statusCode, message: String(data: data, encoding: .utf8) ?? "server rejected reset")
         }
+    }
+
+    func config(at baseURL: URL) async throws -> HTTPResult<CameraConfig> {
+        try await json(baseURL: baseURL, path: "config")
+    }
+
+    func updateConfig(at baseURL: URL, config: CameraConfig) async throws -> HTTPResult<UpdateCameraConfigResponse> {
+        try await json(baseURL: baseURL, path: "config", method: "PUT", body: encoder.encode(config))
     }
 
     func downloadLatest(from baseURL: URL, to partURL: URL, role: CameraRole) async throws -> Int64 {
@@ -166,23 +186,32 @@ actor RestCameraRepository: CameraRepository {
 
         await progress(.preparing)
         let request = RecordRequest(durationMs: 10_000)
-        async let faceRecord = client.record(at: faceURL, request: request)
-        async let dtlRecord = client.record(at: dtlURL, request: request)
-        let (faceRecordResult, dtlRecordResult) = try await (faceRecord, dtlRecord)
-        let responses = [(CameraRole.face, faceRecordResult), (.dtl, dtlRecordResult)]
-        for (role, response) in responses where response.statusCode != 202 || !response.value.accepted {
-            throw GolfCamError.camera(stage: "Preparing", role: role, message: response.value.error ?? "record rejected")
-        }
-
-        await progress(.recording)
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { try await self.pollUntilReady(faceURL: faceURL, dtlURL: dtlURL, progress: progress) }
-            group.addTask {
-                try await Task.sleep(for: self.timeout)
-                throw GolfCamError.timeout
+        var handoffRetry = 0
+        while true {
+            try await submitRecordToBoth(faceURL: faceURL, dtlURL: dtlURL, request: request)
+            await progress(.recording)
+            do {
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    group.addTask { try await self.pollUntilReady(faceURL: faceURL, dtlURL: dtlURL, progress: progress) }
+                    group.addTask {
+                        try await Task.sleep(for: self.timeout)
+                        throw GolfCamError.timeout
+                    }
+                    _ = try await group.next()
+                    group.cancelAll()
+                }
+                break
+            } catch let busy as CameraResourceBusyError {
+                guard handoffRetry == 0 else {
+                    throw GolfCamError.camera(stage: "Polling", role: busy.role, message: busy.detail)
+                }
+                handoffRetry += 1
+                async let faceReset: Void = client.reset(at: faceURL)
+                async let dtlReset: Void = client.reset(at: dtlURL)
+                _ = try await (faceReset, dtlReset)
+                try await Task.sleep(for: .milliseconds(1_500))
+                await progress(.preparing)
             }
-            _ = try await group.next()
-            group.cancelAll()
         }
 
         await progress(.downloading)
@@ -216,13 +245,46 @@ actor RestCameraRepository: CameraRepository {
             let (faceResult, dtlResult) = try await (face, dtl)
             let statuses = [(CameraRole.face, faceResult.value), (.dtl, dtlResult.value)]
             for (role, status) in statuses where status.state?.lowercased() == "error" {
-                throw GolfCamError.camera(stage: "Polling", role: role, message: status.error ?? status.message ?? "camera entered error state")
+                let detail = status.error ?? status.message ?? "camera entered error state"
+                if Self.isCameraBusy(detail) { throw CameraResourceBusyError(role: role, detail: detail) }
+                throw GolfCamError.camera(stage: "Polling", role: role, message: detail)
             }
             if statuses.allSatisfy({ $0.1.hasLatestVideo }) { return }
             await progress(statuses.contains(where: { $0.1.state?.lowercased() == "processing" }) ? .processing : .recording)
             try await Task.sleep(for: pollInterval)
         }
         throw CancellationError()
+    }
+
+    private func submitRecordToBoth(faceURL: URL, dtlURL: URL, request: RecordRequest) async throws {
+        async let face = recordWithBusyRetry(role: .face, url: faceURL, request: request)
+        async let dtl = recordWithBusyRetry(role: .dtl, url: dtlURL, request: request)
+        let (faceResult, dtlResult) = try await (face, dtl)
+        let responses = [(CameraRole.face, faceResult), (.dtl, dtlResult)]
+        for (role, response) in responses where response.statusCode != 202 || !response.value.accepted {
+            throw GolfCamError.camera(stage: "Preparing", role: role, message: response.value.error ?? "record rejected")
+        }
+    }
+
+    private func recordWithBusyRetry(role: CameraRole, url: URL, request: RecordRequest) async throws -> HTTPResult<RecordResponse> {
+        for attempt in 0..<3 {
+            do { return try await client.record(at: url, request: request) }
+            catch let error as GolfCamError {
+                if case .http(_, _, 409, let message) = error,
+                   message.localizedCaseInsensitiveContains("busy"), attempt < 2 {
+                    try await Task.sleep(for: .milliseconds(500))
+                    continue
+                }
+                throw error
+            }
+        }
+        throw GolfCamError.camera(stage: "Preparing", role: role, message: "camera remained busy")
+    }
+
+    private static func isCameraBusy(_ text: String) -> Bool {
+        let value = text.lowercased()
+        return value.contains("camera_busy") || value.contains("device or resource busy") ||
+            (value.contains("camera") && value.contains("resource busy"))
     }
 
     private func finalize(part: URL, role: CameraRole) throws -> URL {
@@ -244,4 +306,9 @@ actor RestCameraRepository: CameraRepository {
             return CameraUnit(role: role, baseURL: url, hostname: h.hostname, healthy: h.ok, ready: h.ok && s.isReadyForCapture && error == nil, state: s.state ?? "unknown", error: error)
         } catch { return nil }
     }
+}
+
+private struct CameraResourceBusyError: Error, Sendable {
+    let role: CameraRole
+    let detail: String
 }

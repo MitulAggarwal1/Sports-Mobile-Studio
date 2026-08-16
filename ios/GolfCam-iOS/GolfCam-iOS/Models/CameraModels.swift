@@ -61,6 +61,32 @@ struct LatestResponse: Codable, Equatable, Sendable {
     let sessionId: String?
 }
 
+struct CameraRecordingConfig: Codable, Equatable, Sendable {
+    var width: Int
+    var height: Int
+    var fps: Int
+    var bitrate: Int64
+    var sensorMode: String
+    var shutterUs: Int64?
+    var denoise: String
+    var autofocusMode: String
+    var minimumValidFileSize: Int64
+}
+
+struct CameraConfig: Codable, Equatable, Sendable {
+    var recording: CameraRecordingConfig
+}
+
+struct UpdateCameraConfigResponse: Codable, Equatable, Sendable {
+    let updated: Bool
+    let config: CameraConfig
+}
+
+struct CameraAPIErrorResponse: Codable, Sendable {
+    let message: String?
+    let error: String?
+}
+
 struct GolfSession: Identifiable, Equatable, Sendable {
     let id: String
     let faceVideoURL: URL
@@ -90,10 +116,50 @@ struct GolfCamSettings: Equatable, Codable, Sendable {
     var operatingMode: OperatingMode = .demo
     var faceURL: String = defaultFaceURL
     var dtlURL: String = defaultDTLURL
+    var facePreviewRotation: Int = 90
+    var dtlPreviewRotation: Int = 90
     var recordingDurationSeconds: Int = 10
 
     func url(for role: CameraRole) -> URL? {
         URL(string: role == .face ? faceURL.normalizedCameraURL : dtlURL.normalizedCameraURL)
+    }
+
+    func previewRotation(for role: CameraRole) -> Int {
+        role == .face ? facePreviewRotation : dtlPreviewRotation
+    }
+
+    mutating func setPreviewRotation(_ value: Int, for role: CameraRole) {
+        if role == .face { facePreviewRotation = value } else { dtlPreviewRotation = value }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case operatingMode, faceURL, dtlURL, facePreviewRotation, dtlPreviewRotation, recordingDurationSeconds
+    }
+
+    init(
+        operatingMode: OperatingMode = .demo,
+        faceURL: String = defaultFaceURL,
+        dtlURL: String = defaultDTLURL,
+        facePreviewRotation: Int = 90,
+        dtlPreviewRotation: Int = 90,
+        recordingDurationSeconds: Int = 10
+    ) {
+        self.operatingMode = operatingMode
+        self.faceURL = faceURL
+        self.dtlURL = dtlURL
+        self.facePreviewRotation = facePreviewRotation
+        self.dtlPreviewRotation = dtlPreviewRotation
+        self.recordingDurationSeconds = recordingDurationSeconds
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        operatingMode = try values.decodeIfPresent(OperatingMode.self, forKey: .operatingMode) ?? .demo
+        faceURL = try values.decodeIfPresent(String.self, forKey: .faceURL) ?? Self.defaultFaceURL
+        dtlURL = try values.decodeIfPresent(String.self, forKey: .dtlURL) ?? Self.defaultDTLURL
+        facePreviewRotation = try values.decodeIfPresent(Int.self, forKey: .facePreviewRotation) ?? 90
+        dtlPreviewRotation = try values.decodeIfPresent(Int.self, forKey: .dtlPreviewRotation) ?? 90
+        recordingDurationSeconds = try values.decodeIfPresent(Int.self, forKey: .recordingDurationSeconds) ?? 10
     }
 }
 

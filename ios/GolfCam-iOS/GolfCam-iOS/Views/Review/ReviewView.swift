@@ -2,6 +2,14 @@ import SwiftUI
 
 struct ReviewView: View {
     @StateObject private var model: ReviewViewModel
+    @State private var annotations: [VideoAnnotation] = []
+    @State private var annotationToolsVisible = false
+    @State private var drawingTool: AnnotationKind?
+    @State private var drawingColor = RGBAColor.yellow
+    @State private var exporting = false
+    @State private var exportStatus = ""
+    @State private var exportMessage: String?
+    private let exporter = ReviewVideoExporter()
     let onDone: () -> Void
 
     init(session: GolfSession, onDone: @escaping () -> Void) {
@@ -24,18 +32,51 @@ struct ReviewView: View {
                     )
                 )
                 if let role = model.maximised {
-                    PlayerPanel(role: role, model: model, compact: false)
+                    PlayerPanel(role: role, model: model, compact: false, annotations: annotations, drawingTool: drawingTool, drawingColor: drawingColor, onAnnotation: { annotations.append($0) })
                 } else {
-                    HStack(spacing: 1) {
-                        PlayerPanel(role: .face, model: model, compact: geometry.size.width < 650)
-                        PlayerPanel(role: .dtl, model: model, compact: geometry.size.width < 650)
+                    Group {
+                        if geometry.size.height > geometry.size.width {
+                            VStack(spacing: 1) { playerPanels(compact: true) }
+                        } else {
+                            HStack(spacing: 1) { playerPanels(compact: geometry.size.width < 650) }
+                        }
                     }
                 }
-                ReviewTransport(model: model, compact: geometry.size.height < 500)
+                if annotationToolsVisible {
+                    AnnotationToolbar(tool: $drawingTool, color: $drawingColor, hasAnnotations: !annotations.isEmpty, onUndo: { _ = annotations.popLast() }, onClear: { annotations.removeAll() }, onResetZoom: model.resetViewport)
+                }
+                ReviewTransport(model: model, compact: geometry.size.height < 500, annotationToolsVisible: annotationToolsVisible, onAnnotate: { annotationToolsVisible.toggle(); if !annotationToolsVisible { drawingTool = nil } }, onSave: export)
             }
         }
         .background(Color.black.ignoresSafeArea())
         .onDisappear { model.pause() }
+        .alert("GolfCam export", isPresented: Binding(get: { exportMessage != nil }, set: { if !$0 { exportMessage = nil } })) {
+            Button("OK") { exportMessage = nil }
+        } message: { Text(exportMessage ?? "") }
+        .overlay {
+            if exporting {
+                ZStack { Color.black.opacity(0.7).ignoresSafeArea(); ProgressView(exportStatus).padding(24).background(.ultraThinMaterial, in: .rect(cornerRadius: 16)) }
+            }
+        }
+    }
+
+    @ViewBuilder private func playerPanels(compact: Bool) -> some View {
+        PlayerPanel(role: .face, model: model, compact: compact, annotations: annotations, drawingTool: drawingTool, drawingColor: drawingColor, onAnnotation: { annotations.append($0) })
+        PlayerPanel(role: .dtl, model: model, compact: compact, annotations: annotations, drawingTool: drawingTool, drawingColor: drawingColor, onAnnotation: { annotations.append($0) })
+    }
+
+    private func export(_ mode: ReviewExportMode) {
+        guard !exporting else { return }
+        model.pause(); exporting = true
+        Task {
+            do {
+                try await exporter.export(session: model.session, annotations: annotations, mode: mode) { status in
+                    await MainActor.run { exportStatus = status }
+                }
+                exportMessage = "Saved both \(mode == .annotated ? "annotated" : "original") videos to Photos."
+            } catch { exportMessage = "Save failed: \(error.localizedDescription)" }
+            exporting = false
+        }
     }
 }
 
@@ -43,6 +84,10 @@ private struct PlayerPanel: View {
     let role: CameraRole
     @ObservedObject var model: ReviewViewModel
     let compact: Bool
+    let annotations: [VideoAnnotation]
+    let drawingTool: AnnotationKind?
+    let drawingColor: RGBAColor
+    let onAnnotation: (VideoAnnotation) -> Void
 
     var body: some View {
         VStack(spacing: compact ? 4 : 8) {
@@ -50,8 +95,12 @@ private struct PlayerPanel: View {
                 UprightPlayerSurface(
                     player: model.player(for: role),
                     zoom: model.zoom[role] ?? 1,
-                    onZoom: { model.adjustZoom(role, value: $0) }
+                    onZoom: { model.adjustZoom(role, value: $0) },
+                    pan: model.pan[role] ?? .zero,
+                    onPan: { model.adjustPan(role, value: $0) },
+                    navigationEnabled: drawingTool == nil
                 )
+                VideoAnnotationLayer(role: role, zoom: model.zoom[role] ?? 1, pan: model.pan[role] ?? .zero, annotations: annotations, tool: drawingTool, color: drawingColor, onAdded: onAnnotation)
                 HStack {
                     Text(role.title).font(.caption.bold()).padding(.horizontal, 9).padding(.vertical, 5).background(.black.opacity(0.65), in: .capsule)
                     Spacer()
@@ -91,6 +140,9 @@ private struct PlayerPanel: View {
 private struct ReviewTransport: View {
     @ObservedObject var model: ReviewViewModel
     let compact: Bool
+    let annotationToolsVisible: Bool
+    let onAnnotate: () -> Void
+    let onSave: (ReviewExportMode) -> Void
 
     var body: some View {
         VStack(spacing: 8) {
@@ -111,8 +163,11 @@ private struct ReviewTransport: View {
                 Toggle("Linked sliders", isOn: $model.linked).toggleStyle(.switch)
                 Button("Sync impacts") { model.synchronize() }
                     .disabled(model.impactMarkers[.face] == nil || model.impactMarkers[.dtl] == nil)
-                Button("Reset zoom") {
-                    model.adjustZoom(.face, value: 1); model.adjustZoom(.dtl, value: 1)
+                Button("Reset zoom", action: model.resetViewport)
+                Button(annotationToolsVisible ? "Done drawing" : "Annotate", action: onAnnotate)
+                Menu("Save") {
+                    Button("Save originals") { onSave(.original) }
+                    Button("Save annotated copies") { onSave(.annotated) }
                 }
             }.font(.subheadline)
         }

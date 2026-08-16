@@ -7,9 +7,9 @@ struct RootView: View {
         Group {
             switch viewModel.state {
             case .discovering(let message):
-                CaptureView(cameras: [], scanning: true, status: message, onScan: viewModel.scan, onRecord: viewModel.record, onBank: viewModel.openBank, onSettings: { viewModel.showSettings = true })
+                CaptureView(cameras: [], scanning: true, status: message, onScan: viewModel.scan, onRecord: viewModel.record, onBank: viewModel.openBank, onSettings: { viewModel.showSettings = true }, onAlign: viewModel.openAlignment)
             case .ready(let cameras, let summary):
-                CaptureView(cameras: cameras, scanning: false, status: summary, onScan: viewModel.scan, onRecord: viewModel.record, onBank: viewModel.openBank, onSettings: { viewModel.showSettings = true })
+                CaptureView(cameras: cameras, scanning: false, status: summary, onScan: viewModel.scan, onRecord: viewModel.record, onBank: viewModel.openBank, onSettings: { viewModel.showSettings = true }, onAlign: viewModel.openAlignment)
             case .recording(let cameras, let remaining):
                 RecordingView(cameras: cameras, stage: .recording, secondsRemaining: remaining, detail: "Both cameras are recording")
             case .working(let cameras, let stage, let detail):
@@ -33,6 +33,9 @@ struct RootView: View {
         }
         .sheet(isPresented: $viewModel.showVideoBank) {
             VideoBankView(captures: viewModel.captures, onRefresh: viewModel.refreshBank, onOpen: viewModel.open)
+        }
+        .fullScreenCover(isPresented: $viewModel.showAlignment) {
+            CameraAlignmentView(settings: viewModel.settings)
         }
     }
 }

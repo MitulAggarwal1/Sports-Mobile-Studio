@@ -8,6 +8,7 @@ struct CaptureView: View {
     let onRecord: () -> Void
     let onBank: () -> Void
     let onSettings: () -> Void
+    let onAlign: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -40,12 +41,16 @@ struct CaptureView: View {
                     }
                     .buttonStyle(.bordered)
                     .disabled(scanning)
-                    PrimaryActionButton(
-                        title: "Record both cameras",
-                        systemImage: "record.circle",
-                        enabled: !scanning && cameras.count == 2 && cameras.allSatisfy(\.ready),
-                        action: onRecord
-                    )
+                    HStack {
+                        Button(action: onAlign) { Label("Align cameras", systemImage: "viewfinder").frame(maxWidth: .infinity).padding(.vertical, 14) }
+                            .buttonStyle(.bordered).disabled(scanning)
+                        PrimaryActionButton(
+                            title: "Record swing",
+                            systemImage: "record.circle",
+                            enabled: !scanning && cameras.count == 2 && cameras.allSatisfy(\.ready),
+                            action: onRecord
+                        )
+                    }
                 }
                 .padding()
                 .frame(maxWidth: 720)
