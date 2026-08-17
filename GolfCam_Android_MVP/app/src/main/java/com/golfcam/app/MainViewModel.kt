@@ -47,6 +47,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val livePreviewSessionFactory = Media3LivePreviewSessionFactory(application)
     private val setupWifiConnector = AndroidSetupWifiConnector(application)
     private val pairingActionClient = PairingActionClient()
+    private val changeWifiCoordinator = ChangeWifiCoordinator(pairingActionClient, setupWifiConnector)
 
     private val _state = MutableStateFlow<AppState>(AppState.Discovering("Starting camera check"))
     val state: StateFlow<AppState> = _state.asStateFlow()
@@ -362,17 +363,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun changeWifiFromPairing(role: CameraRole, rawPairingCode: String) {
         viewModelScope.launch {
             try {
-                val pairing = GolfCamPairingQr.parse(rawPairingCode)
                 val member = latestSystemMembership.members.firstOrNull { it.role == role }
                     ?: error("The selected GolfCam is not in the saved system.")
-                check(member.deviceId == pairing.deviceId) {
-                    "The scanned QR does not belong to the selected system camera."
+                when (val preparation = changeWifiCoordinator.prepare(member, rawPairingCode)) {
+                    is ChangeWifiPreparation.Ready ->
+                        openAddGolfCamLoaded(member.deviceId, rawPairingCode)
+                    is ChangeWifiPreparation.Waiting ->
+                        _testResults.update { it + (role to preparation.message) }
                 }
-                val response = pairingActionClient.request(
-                    member.baseUrl, "enter-setup", member.deviceId, pairing.credential
-                )
-                check(response.accepted) { response.message ?: "The camera rejected Change Wi-Fi." }
-                openAddGolfCamLoaded(member.deviceId, rawPairingCode)
             } catch (error: Throwable) {
                 _testResults.update { it + (role to (error.message ?: "Could not start Change Wi-Fi.")) }
             }

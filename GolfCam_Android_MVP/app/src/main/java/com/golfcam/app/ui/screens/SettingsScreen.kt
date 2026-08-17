@@ -135,16 +135,21 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall
                     )
                     CameraRole.entries.forEach { role ->
+                        val changeWifiWaiting = testResults[role]
+                            ?.startsWith("GolfCam isn't reachable yet.") == true
                         Text(role.title, style = MaterialTheme.typography.labelLarge)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = { onChangeWifi(role) },
                                 enabled = draft.operatingMode == OperatingMode.REST
-                            ) { Text("Change Wi-Fi") }
+                            ) { Text(if (changeWifiWaiting) "Retry Change Wi-Fi" else "Change Wi-Fi") }
                             OutlinedButton(
                                 onClick = { pendingFactoryReset = role },
                                 enabled = draft.operatingMode == OperatingMode.REST
                             ) { Text("Factory reset") }
+                        }
+                        if (changeWifiWaiting) {
+                            Text(testResults.getValue(role), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

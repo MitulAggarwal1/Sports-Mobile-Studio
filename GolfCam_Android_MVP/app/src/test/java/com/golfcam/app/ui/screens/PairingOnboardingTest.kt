@@ -49,6 +49,29 @@ class PairingOnboardingTest {
         assertFalse(controller.state.value.message.orEmpty().contains(secret))
     }
 
+    @Test
+    fun qrSetupSsidMustExactlyMatchProvisioningStatus() = runTest {
+        val returned = status("GC-A001").copy(setupSsid = "GolfCam-Setup-A002")
+        val controller = controller(RecordingConnector(), returned)
+
+        controller.acceptPairingCode(qr("GC-A001"))
+        advanceUntilIdle()
+
+        assertEquals(AddGolfCamStep.ERROR, controller.state.value.step)
+        assertFalse(controller.state.value.message.orEmpty().contains(secret))
+    }
+
+    @Test
+    fun qrResumeRequiresProvisioningApiToReportSetupActive() = runTest {
+        val controller = controller(RecordingConnector(), status("GC-A001").copy(setupActive = false))
+
+        controller.acceptPairingCode(qr("GC-A001"))
+        advanceUntilIdle()
+
+        assertEquals(AddGolfCamStep.ERROR, controller.state.value.step)
+        assertFalse(controller.state.value.message.orEmpty().contains(secret))
+    }
+
     private fun kotlinx.coroutines.test.TestScope.controller(
         connector: RecordingConnector,
         returnedStatus: ProvisioningStatus

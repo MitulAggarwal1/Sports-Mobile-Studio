@@ -26,13 +26,27 @@ data class PairingActionResponse(
     val message: String? = null
 )
 
+class PairingEndpointUnavailableException(cause: IOException) :
+    IOException("The saved GolfCam address is not reachable.", cause)
+
+interface PairingActionGateway {
+    suspend fun challenge(baseUrl: String, purpose: String): PairingChallenge
+    suspend fun submit(
+        baseUrl: String,
+        purpose: String,
+        deviceId: String,
+        credential: SetupNetworkCredential,
+        challenge: PairingChallenge
+    ): PairingActionResponse
+}
+
 class PairingActionClient(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .build(),
     private val logger: CameraLogger = GolfCamLogger
-) {
+) : PairingActionGateway {
     private val challengeAdapter = golfCamMoshi.adapter(PairingChallenge::class.java)
     private val requestAdapter = golfCamMoshi.adapter(PairingActionRequest::class.java)
     private val responseAdapter = golfCamMoshi.adapter(PairingActionResponse::class.java)
@@ -42,20 +56,42 @@ class PairingActionClient(
         purpose: String,
         deviceId: String,
         credential: SetupNetworkCredential
-    ): PairingActionResponse = runInterruptible(Dispatchers.IO) {
+    ): PairingActionResponse {
         require(purpose == "enter-setup" || purpose == "factory-reset")
-        val root = baseUrl.trimEnd('/')
-        val challengeUrl = "$root/provision/challenge?purpose=$purpose"
-        logger.debug("Pairing action challenge: $purpose $root")
-        val challenge = client.newCall(Request.Builder().url(challengeUrl).get().build())
-            .execute().use { response ->
+        val challenge = challenge(baseUrl, purpose)
+        check(challenge.version == 1 && challenge.purpose == purpose && challenge.deviceId == deviceId) {
+            "The reachable camera does not match the scanned GolfCam."
+        }
+        return submit(baseUrl, purpose, deviceId, credential, challenge)
+    }
+
+    override suspend fun challenge(baseUrl: String, purpose: String): PairingChallenge =
+        runInterruptible(Dispatchers.IO) {
+            require(purpose == "enter-setup" || purpose == "factory-reset")
+            val root = baseUrl.trimEnd('/')
+            val challengeUrl = "$root/provision/challenge?purpose=$purpose"
+            logger.debug("Pairing action challenge: $purpose $root")
+            val response = try {
+                client.newCall(Request.Builder().url(challengeUrl).get().build()).execute()
+            } catch (error: IOException) {
+                throw PairingEndpointUnavailableException(error)
+            }
+            response.use {
                 val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) throw IOException("Pairing challenge HTTP ${response.code}")
                 challengeAdapter.fromJson(text) ?: throw IOException("Empty pairing challenge")
             }
-        check(challenge.version == 1 && challenge.purpose == purpose && challenge.deviceId == deviceId) {
-            "The reachable camera does not match the scanned GolfCam."
         }
+
+    override suspend fun submit(
+        baseUrl: String,
+        purpose: String,
+        deviceId: String,
+        credential: SetupNetworkCredential,
+        challenge: PairingChallenge
+    ): PairingActionResponse = runInterruptible(Dispatchers.IO) {
+        require(purpose == "enter-setup" || purpose == "factory-reset")
+        val root = baseUrl.trimEnd('/')
         val body = requestAdapter.toJson(PairingActionRequest(
             deviceId,
             challenge.nonce,
