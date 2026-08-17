@@ -25,9 +25,25 @@ fun SettingsScreen(
     onSave: (GolfCamSettings) -> Unit,
     onTestCamera: (CameraRole) -> Unit,
     onRestoreDefaults: () -> Unit,
-    onOpenCameraSetup: (GolfCamSettings) -> Unit
+    onOpenCameraSetup: (GolfCamSettings) -> Unit,
+    onChangeWifi: (CameraRole) -> Unit,
+    onFactoryReset: (CameraRole) -> Unit
 ) {
     var draft by remember(saved) { mutableStateOf(saved) }
+    var pendingFactoryReset by remember { mutableStateOf<CameraRole?>(null) }
+    pendingFactoryReset?.let { role ->
+        AlertDialog(
+            onDismissRequest = { pendingFactoryReset = null },
+            title = { Text("Factory reset ${role.title} GolfCam?") },
+            text = { Text("This clears GolfCam-owned Wi-Fi and its role. The device ID and printed pairing QR remain valid.") },
+            confirmButton = {
+                Button(onClick = { pendingFactoryReset = null; onFactoryReset(role) }) {
+                    Text("Scan QR and reset")
+                }
+            },
+            dismissButton = { TextButton(onClick = { pendingFactoryReset = null }) { Text("Cancel") } }
+        )
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -105,6 +121,31 @@ fun SettingsScreen(
                             "Select Real cameras over REST to configure physical cameras.",
                             style = MaterialTheme.typography.bodySmall
                         )
+                    }
+                }
+            }
+            ElevatedCard(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("GolfCam System", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Changing Wi-Fi or resetting requires scanning the physical camera QR. Pairing secrets are never saved by the app.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    CameraRole.entries.forEach { role ->
+                        Text(role.title, style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onChangeWifi(role) },
+                                enabled = draft.operatingMode == OperatingMode.REST
+                            ) { Text("Change Wi-Fi") }
+                            OutlinedButton(
+                                onClick = { pendingFactoryReset = role },
+                                enabled = draft.operatingMode == OperatingMode.REST
+                            ) { Text("Factory reset") }
+                        }
                     }
                 }
             }

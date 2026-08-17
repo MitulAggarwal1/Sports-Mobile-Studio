@@ -37,6 +37,9 @@ class FakeNetwork:
         self.events.append("save")
         self.saved.append((ssid, password))
         return "managed-profile"
+    def delete_golfcam_profiles(self):
+        self.events.append("delete-golfcam-profiles")
+        return ["golfcam-wifi-test"]
     def connect(self, profile, timeout): self.events.append(("connect", profile, timeout)); return self.connect_result
 
 
@@ -126,6 +129,26 @@ def test_connected_boot_remains_dormant(identity):
     assert current.snapshot()["state"] == "dormant"
     assert "relinquish" not in network.events
     assert network.events == [("wait", 7), "has_normal"]
+
+
+def test_factory_reset_waits_for_networkmanager_then_deletes_owned_profiles(identity, tmp_path):
+    network, ap = FakeNetwork(connected=True), FakeAccessPoint()
+    current = controller(identity, network, ap)
+    action_path = tmp_path / "action.json"
+    action_path.write_text("pending", encoding="utf-8")
+    class FakeServer:
+        def __init__(self, app): pass
+        def serve(self, duration_seconds=None, timeout_guard=lambda: True): pass
+        def shutdown(self): pass
+    with patch.object(provision, "ApiServer", FakeServer):
+        provision.run_service(
+            current, 45, 7,
+            force_setup=True,
+            action_path=action_path,
+            factory_reset=True,
+        )
+    assert network.events[:2] == [("wait", 7), "delete-golfcam-profiles"]
+    assert not action_path.exists()
 
 
 def test_networkmanager_to_hostapd_handoff_and_cached_scan(identity):

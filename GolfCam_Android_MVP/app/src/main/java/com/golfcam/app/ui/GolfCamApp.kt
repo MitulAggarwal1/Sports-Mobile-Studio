@@ -35,6 +35,7 @@ fun GolfCamApp(
     onOpenAddGolfCam: () -> Unit,
     onCloseAddGolfCam: () -> Unit,
     onFindSetupCameras: () -> Unit,
+    onScanSetupCamera: () -> Unit,
     onSelectSetupCamera: (String) -> Unit,
     onSelectProvisioningWifi: (ProvisioningNetwork) -> Unit,
     onOpenManualProvisioningSsid: () -> Unit,
@@ -53,6 +54,8 @@ fun GolfCamApp(
     onOpenAlignmentAfterOnboarding: () -> Unit,
     onCloseSettings: () -> Unit,
     onOpenCameraSetup: (GolfCamSettings) -> Unit,
+    onChangeGolfCamWifi: (CameraRole) -> Unit,
+    onFactoryResetGolfCam: (CameraRole) -> Unit,
     onCloseCameraSetup: () -> Unit,
     onRefreshCameraConfig: (CameraRole) -> Unit,
     onCameraBitrateChange: (CameraRole, String) -> Unit,
@@ -76,6 +79,7 @@ fun GolfCamApp(
             state = addGolfCamState,
             onBack = onCloseAddGolfCam,
             onFind = onFindSetupCameras,
+            onScan = onScanSetupCamera,
             onSelectCamera = onSelectSetupCamera,
             onSelectWifi = onSelectProvisioningWifi,
             onOpenManualSsid = onOpenManualProvisioningSsid,
@@ -130,7 +134,9 @@ fun GolfCamApp(
             onSaveSettings,
             onTestCamera,
             onRestoreDefaults,
-            onOpenCameraSetup
+            onOpenCameraSetup,
+            onChangeGolfCamWifi,
+            onFactoryResetGolfCam
         )
         return
     }

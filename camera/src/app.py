@@ -17,10 +17,18 @@ from flask import Flask, jsonify, request, send_file
 
 from device_identity import (
     DEFAULT_IDENTITY_PATH,
+    DEFAULT_PAIRING_PATH,
     DeviceIdentity,
     ProvisioningError,
     load_identity,
+    load_pairing_credential,
     update_identity_role,
+)
+from pairing_security import (
+    DEFAULT_ACTION_PATH,
+    ALLOWED_ACTIONS,
+    PairingChallengeStore,
+    write_pending_action,
 )
 
 
@@ -213,6 +221,13 @@ PORT = int(os.environ.get("GOLFCAM_PORT", "8080"))
 IDENTITY_PATH = Path(
     os.environ.get("GOLFCAM_DEVICE_IDENTITY", str(DEFAULT_IDENTITY_PATH))
 )
+PAIRING_PATH = Path(
+    os.environ.get("GOLFCAM_PAIRING_CREDENTIAL", str(DEFAULT_PAIRING_PATH))
+)
+PROVISION_ACTION_PATH = Path(
+    os.environ.get("GOLFCAM_PROVISION_ACTION", str(DEFAULT_ACTION_PATH))
+)
+pairing_challenges = PairingChallengeStore()
 identity_lock = threading.Lock()
 try:
     DEVICE_IDENTITY: DeviceIdentity | None = load_identity(IDENTITY_PATH)
@@ -578,6 +593,70 @@ def device_identity():
     if identity is None:
         return jsonify({"message": "Device identity is unavailable."}), 503
     return jsonify(identity.to_dict())
+
+
+@app.get("/provision/challenge")
+def provisioning_challenge():
+    identity = identity_snapshot()
+    purpose = request.args.get("purpose", "")
+    if identity is None:
+        return jsonify({"message": "Device identity is unavailable."}), 503
+    if purpose not in ALLOWED_ACTIONS:
+        return jsonify({"message": "Unsupported provisioning action."}), 400
+    try:
+        load_pairing_credential(PAIRING_PATH)
+    except ProvisioningError:
+        return jsonify({"message": "Pairing is not initialized."}), 503
+    return jsonify(pairing_challenges.issue(purpose, identity.deviceId))
+
+
+def accept_authenticated_provisioning_action(action: str):
+    identity = identity_snapshot()
+    body = request.get_json(silent=True)
+    if identity is None:
+        return jsonify({"accepted": False, "message": "Device identity is unavailable."}), 503
+    if not isinstance(body, dict) or set(body) != {"deviceId", "nonce", "proof"}:
+        return jsonify({"accepted": False, "message": "Invalid authenticated request."}), 400
+    try:
+        credential = load_pairing_credential(PAIRING_PATH)
+    except ProvisioningError:
+        return jsonify({"accepted": False, "message": "Pairing is not initialized."}), 503
+    if not pairing_challenges.verify(
+        action,
+        body.get("deviceId"),
+        body.get("nonce"),
+        body.get("proof"),
+        credential,
+    ):
+        return jsonify({"accepted": False, "message": "Pairing proof was rejected."}), 403
+    with state_lock:
+        current_state = camera_state["state"]
+    if current_state in {"recording", "processing"}:
+        return jsonify({
+            "accepted": False,
+            "message": "The camera is busy; try again when recording and processing finish.",
+            "state": current_state,
+        }), 409
+    try:
+        write_pending_action(action, identity.deviceId, PROVISION_ACTION_PATH)
+    except (OSError, ProvisioningError):
+        return jsonify({"accepted": False, "message": "Could not schedule provisioning mode."}), 500
+    return jsonify({
+        "accepted": True,
+        "deviceId": identity.deviceId,
+        "action": action,
+        "state": "transitioning_to_setup",
+    }), 202
+
+
+@app.post("/provision/enter-setup")
+def enter_provisioning_setup():
+    return accept_authenticated_provisioning_action("enter-setup")
+
+
+@app.post("/provision/factory-reset")
+def factory_reset():
+    return accept_authenticated_provisioning_action("factory-reset")
 
 
 @app.put("/device/role")

@@ -87,8 +87,34 @@ dependencies {
     implementation("com.squareup.retrofit2:converter-moshi:2.11.0")
     implementation("com.squareup.moshi:moshi-kotlin:1.15.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+}
+
+tasks.register("verifyReleaseHasNoUniversalSetupCredential") {
+    group = "verification"
+    description = "Fails if the development setup password is packaged in a release APK."
+    dependsOn("assembleRelease")
+    doLast {
+        if (developmentSetupPassword.isNotEmpty()) {
+            val apk = layout.buildDirectory.file("outputs/apk/release/app-release-unsigned.apk").get().asFile
+            val forbidden = developmentSetupPassword.toByteArray(Charsets.UTF_8)
+            val packaged = zipTree(apk).files.filter { it.isFile }.any { entry ->
+                val bytes = entry.readBytes()
+                var found = false
+                search@ for (start in 0..(bytes.size - forbidden.size).coerceAtLeast(-1)) {
+                    for (offset in forbidden.indices) {
+                        if (bytes[start + offset] != forbidden[offset]) continue@search
+                    }
+                    found = true
+                    break
+                }
+                found
+            }
+            check(!packaged) { "Release APK contains the universal development setup credential." }
+        }
+    }
 }

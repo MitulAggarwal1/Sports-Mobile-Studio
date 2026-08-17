@@ -54,6 +54,14 @@ data class GolfCamSystemMembership(
         camera2 = camera2?.refresh(discovered)
     )
 
+    fun remove(deviceId: String): GolfCamSystemMembership {
+        val remaining = members.filterNot { it.deviceId == deviceId }
+        return GolfCamSystemMembership(
+            camera1 = remaining.getOrNull(0),
+            camera2 = remaining.getOrNull(1)
+        )
+    }
+
     fun roleUrls(): CameraUrls = CameraUrls(
         face = members.firstOrNull { it.role == CameraRole.FACE }?.baseUrl,
         dtl = members.firstOrNull { it.role == CameraRole.DTL }?.baseUrl

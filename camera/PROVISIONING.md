@@ -307,6 +307,157 @@ Do this first on one spare Pi, not both production cameras:
 12. Test service restart and Pi power loss during setup and during customer
     activation; verify no stale child process or permanently unmanaged wlan0.
 
-Factory-reset GPIO behavior remains future work. It can later remove only
-GolfCam-managed profiles and deliberately apply the chosen identity-retention
-policy before restarting provisioning.
+## Production per-device pairing
+
+Production setup uses a separate `/var/lib/golfcam/pairing.json` file:
+
+```json
+{
+  "version": 1,
+  "pairingSecret": "32-url-safe-random-characters"
+}
+```
+
+The secret is generated from 24 bytes (192 bits) of `secrets` entropy. The file
+is mode 0600 and owned by the `golf` service account so the port-8080 process can
+verify pairing proofs while root-run provisioning can configure hostapd. It is
+never included in `/device`, `/health`, `/status`, provisioning status, normal
+logs, role state, or Android DataStore. Role changes and customer factory reset
+do not touch this file.
+
+The versioned, platform-neutral QR payload is a URI:
+
+```text
+golfcam://pair?v=1&product=GolfCam&id=GC-A001&ssid=GolfCam-Setup-A001&secret=<secret>
+```
+
+Android and future iOS clients must validate the scheme, host, version,
+product, device ID, setup SSID, and secret encoding. Android additionally
+requires both the setup API's `deviceId` and `setupSsid` to match the scan. The
+secret is held only in a redacting in-memory credential wrapper until
+`WifiNetworkSpecifier` accepts the setup-network request. Process death requires
+a new scan; no transient secret persistence is used.
+
+Android scanning uses Google Code Scanner 16.1.0, restricted to QR format with
+auto-zoom. Google Play services owns the camera UI, performs recognition on the
+device, and does not require GolfCam to request Android camera permission. A
+cancelled or failed scan can be retried. Debug builds may expose the explicitly
+configured development-camera path; release builds contain no universal setup
+credential and require a per-device scan.
+
+### Manufacturing initialization
+
+Identity and pairing are separate, one-time operations. For a new unit, identity
+can be initialized together with pairing:
+
+```bash
+sudo install -d -o golf -g golf -m 0700 /var/lib/golfcam
+sudo python3 /opt/golfcam/provision.py \
+  --init-device-id GC-A001 --init-pairing \
+  --identity-path /var/lib/golfcam/device.json \
+  --pairing-path /var/lib/golfcam/pairing.json \
+  > /root/GC-A001-pairing-uri.txt
+```
+
+For the already-manufactured prototypes, preserve their existing identities and
+initialize only the missing pairing credential:
+
+```bash
+# Run on GC-A001 after verifying device.json says GC-A001.
+sudo python3 /opt/golfcam/provision.py --init-pairing \
+  --identity-path /var/lib/golfcam/device.json \
+  --pairing-path /var/lib/golfcam/pairing.json \
+  > /root/GC-A001-pairing-uri.txt
+
+# Run independently on GC-A002 after verifying device.json says GC-A002.
+sudo python3 /opt/golfcam/provision.py --init-pairing \
+  --identity-path /var/lib/golfcam/device.json \
+  --pairing-path /var/lib/golfcam/pairing.json \
+  > /root/GC-A002-pairing-uri.txt
+```
+
+`--init-pairing` refuses to overwrite an existing credential. Only a controlled
+service/manufacturing operation may use `--rotate-pairing`; rotation invalidates
+the printed label and therefore must produce and apply a replacement label.
+Customer factory reset never uses rotation.
+
+Generate each QR on an offline manufacturing workstation, for example:
+
+```bash
+umask 077
+qrencode -l M -o GC-A001-pairing.png < GC-A001-pairing-uri.txt
+qrencode -l M -o GC-A002-pairing.png < GC-A002-pairing-uri.txt
+```
+
+Do not combine the files, email them, upload them, place them in source control,
+or include customer Wi-Fi details. Verify each printed code against the intended
+device ID/SSID, apply it only to that physical enclosure, restrict access to the
+temporary text/PNG files, and securely erase the manufacturing copies according
+to the station's storage policy after label verification.
+
+### Authenticated setup entry and threat model
+
+A reachable camera exposes a public, 60-second pairing challenge containing a
+random nonce, device ID, purpose, and expiry. The app sends
+`HMAC-SHA256(pairingSecret, "golfcam:v1:<purpose>:<deviceId>:<nonce>")` in a JSON
+POST body. The raw secret is never sent in a URL or request. Nonces are
+single-use (including after an incorrect proof), expired entries are pruned, and
+the in-memory challenge set is bounded. Knowledge of the QR secret authorizes
+local `enter-setup` and `factory-reset`; ordinary LAN users can obtain a
+challenge but cannot produce the proof. TLS is not assumed on the local MVP LAN,
+so physical QR confidentiality and 192-bit secret entropy are the security root.
+
+After authentication and the normal recording/processing busy check, port 8080
+atomically writes a non-secret pending-action marker. The systemd path unit starts
+the root provisioning service. The marker survives a service restart and is
+removed only after the setup AP starts, making the action idempotent across power
+loss. Install and enable both units:
+
+```bash
+sudo install -m 0644 /opt/golfcam/systemd/golfcam-provision.path /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now golfcam-provision.service golfcam-provision.path
+```
+
+### Change Wi-Fi, factory reset, and lost-network recovery
+
+Change Wi-Fi requires selecting the assigned camera and scanning its physical QR
+again. The app authenticates `enter-setup`, joins that exact AP, provisions as
+before, rediscovers the same device ID, refreshes its address, and preserves the
+Face-On/DTL role and pairing credential.
+
+Customer factory reset also requires QR proof and confirmation. It preserves
+`deviceId`, `hardwareRevision`, and `pairing.json`; clears the role; deletes only
+NetworkManager Wi-Fi profiles whose name starts `golfcam-wifi-` and whose type is
+Wi-Fi; then enters setup mode. Unrelated NetworkManager profiles are never
+deleted. The app removes that camera from saved system membership only after the
+Pi returns HTTP 202. Busy cameras return HTTP 409.
+
+If a router disappears before Change Wi-Fi, normal boot fallback still exposes
+the per-device `GolfCam-Setup-XXXX` AP after the existing grace period. Scanning
+the label supplies the exact SSID and credential, so recovery needs neither SSH
+nor an SD card. A future physical reset button or boot gesture is still required
+for failures where the camera cannot boot far enough to run provisioning or the
+printed label has been lost; a LAN-only software API cannot safely solve that
+case.
+
+### Physical deployment to GC-A001 and GC-A002
+
+No deployment is performed by this repository change. For each Pi independently:
+
+1. Back up `/var/lib/golfcam/device.json`, verify its existing device ID, and do
+   not run `--init-device-id`.
+2. Install the updated Python modules, systemd service/path files, and environment
+   examples using the established deployment ownership.
+3. Create `/var/lib/golfcam` as `golf:golf` mode 0700 if needed, then run the
+   matching prototype `--init-pairing` command above once.
+4. Verify `pairing.json` is owned by `golf:golf`, mode 0600, and is absent from
+   `/device`, `/health`, and `/status` responses.
+5. Set `GOLFCAM_ALLOW_DEVELOPMENT_SETUP_PASSWORD=false`, remove the universal
+   `GOLFCAM_SETUP_PASSWORD`, install/enable `golfcam-provision.path`, and reload
+   systemd. Do one camera first and retain physical access.
+6. Print and apply that camera's QR securely, scan it with the debug Android build,
+   and validate normal provisioning, Change Wi-Fi, busy rejection, factory reset,
+   automatic fallback, role preservation, and rediscovery.
+7. Repeat independently for the second camera. Never copy `pairing.json` or a QR
+   payload between GC-A001 and GC-A002.
