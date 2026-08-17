@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.golfcam.app.data.GolfCamLogger
 import com.golfcam.app.data.ProvisioningClient
 import com.golfcam.app.data.ProvisioningNetwork
 import com.golfcam.app.data.ProvisioningStatus
@@ -107,6 +108,10 @@ class AddGolfCamController(
     fun selectCamera(ssid: String) = launchAction(AddGolfCamStep.CONNECTING_CAMERA) {
         connector.connect(ssid, setupCredential)
         val status = client.status()
+        GolfCamLogger.debug(
+            "Provisioning status parsed: deviceId=${status.deviceId} state=${status.state} " +
+                "setupActive=${status.setupActive} setupSsid=${status.setupSsid} role=${status.role}"
+        )
         require(status.deviceId !in _state.value.membership.members.map { it.deviceId }) {
             "${status.deviceId} is already part of this GolfCam system."
         }

@@ -9,14 +9,15 @@ class ProvisioningDtoJsonTest {
     @Test
     fun parsesStatusAndVisibleNetworks() {
         val status = golfCamMoshi.adapter(ProvisioningStatus::class.java).fromJson(
-            """{"deviceId":"GC-A7F2","hardwareRevision":"prototype-pizero-w","role":null,"setupSsid":"GolfCam-Setup-A7F2","state":"setup","setupActive":true,"error":null}"""
+            """{"deviceId":"GC-A001","hardwareRevision":"prototype-pizero-w","role":null,"setupSsid":"GolfCam-Setup-A001","state":"setup","setupActive":true}"""
         )!!
         val networks = golfCamMoshi.adapter(ProvisioningNetworksResponse::class.java).fromJson(
             """{"scanMode":"pre_ap_cache","manualSsidSupported":true,"networks":[{"ssid":"Clubhouse","signal":82,"security":"WPA2","inUse":false}]}"""
         )!!
 
-        assertEquals("GC-A7F2", status.deviceId)
+        assertEquals("GC-A001", status.deviceId)
         assertTrue(status.setupActive)
+        assertEquals("setup", status.state)
         assertEquals("Clubhouse", networks.networks.single().ssid)
         assertEquals(82, networks.networks.single().signal)
         assertEquals("pre_ap_cache", networks.scanMode)
