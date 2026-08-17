@@ -25,7 +25,7 @@ fun GolfCamApp(
     videoBankState: VideoBankState,
     settings: GolfCamSettings,
     systemMembership: GolfCamSystemMembership,
-    managedCameraDeviceId: String?,
+    managedCameraNavigation: ManagedCameraNavigation?,
     debugToolsEnabled: Boolean,
     testResults: Map<CameraRole, String>,
     onDiscover: () -> Unit,
@@ -56,7 +56,9 @@ fun GolfCamApp(
     onRetryAddGolfCamRoles: () -> Unit,
     onRetryAddGolfCamVerification: () -> Unit,
     onOpenAlignmentAfterOnboarding: () -> Unit,
-    onManageSavedCamera: (String) -> Unit,
+    onManageSavedCameraFromAddGolfCam: (String) -> Unit,
+    onManageSavedCameraFromSettings: (String) -> Unit,
+    onCloseSavedCameraManagement: () -> Unit,
     onOpenGolfCamSystemManagement: () -> Unit,
     onResetGolfCamOnboarding: (Boolean) -> Unit,
     onCloseSettings: () -> Unit,
@@ -104,13 +106,30 @@ fun GolfCamApp(
             onRetryRoles = onRetryAddGolfCamRoles,
             onRetryVerification = onRetryAddGolfCamVerification,
             onOpenAlignment = onOpenAlignmentAfterOnboarding,
-            onManageCamera = onManageSavedCamera,
+            onManageCamera = onManageSavedCameraFromAddGolfCam,
             onReplaceCamera = onOpenGolfCamSystemManagement,
             onResetOnboarding = { onResetGolfCamOnboarding(true) },
             debugToolsEnabled = debugToolsEnabled,
             onDone = onCloseAddGolfCam
         )
         return
+    }
+    if (managedCameraNavigation != null) {
+        val member = managedSavedCamera(systemMembership, managedCameraNavigation.deviceId)
+        if (member != null) {
+            val status = savedCameraPresentations(systemMembership, testResults)
+                .firstOrNull { it.deviceId == member.deviceId }
+                ?.connectionStatus
+            ManagedGolfCamScreen(
+                member = member,
+                status = status,
+                onBack = onCloseSavedCameraManagement,
+                onChangeWifi = onChangeGolfCamWifi,
+                onRemoveFromApp = onRemoveSavedGolfCam,
+                onFactoryReset = onFactoryResetGolfCam
+            )
+            return
+        }
     }
     if (showCameraSetup) {
         CameraSetupScreen(
@@ -143,16 +162,13 @@ fun GolfCamApp(
             saved = settings,
             membership = systemMembership,
             testResults = testResults,
-            initiallyManagedDeviceId = managedCameraDeviceId,
             debugToolsEnabled = debugToolsEnabled,
             onBack = onCloseSettings,
             onSave = onSaveSettings,
             onTestCamera = onTestCamera,
             onRestoreDefaults = onRestoreDefaults,
             onOpenCameraSetup = onOpenCameraSetup,
-            onChangeWifi = onChangeGolfCamWifi,
-            onFactoryReset = onFactoryResetGolfCam,
-            onRemoveCamera = onRemoveSavedGolfCam,
+            onManageCamera = onManageSavedCameraFromSettings,
             onResetOnboarding = onResetGolfCamOnboarding,
             onRefreshSavedStatus = onDiscover
         )

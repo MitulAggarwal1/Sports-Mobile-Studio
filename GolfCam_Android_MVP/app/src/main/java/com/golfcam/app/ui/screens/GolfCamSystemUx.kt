@@ -11,6 +11,19 @@ internal data class SavedCameraPresentation(
     val connectionStatus: String?
 )
 
+enum class CameraManagementReturnDestination { ADD_GOLFCAM, SETTINGS }
+
+data class ManagedCameraNavigation(
+    val deviceId: String,
+    val returnDestination: CameraManagementReturnDestination
+)
+
+internal enum class ManagedCameraAction(val label: String) {
+    CHANGE_WIFI("Change Wi-Fi"),
+    REMOVE_FROM_APP("Remove from app"),
+    FACTORY_RESET("Factory reset")
+}
+
 internal fun savedCameraPresentations(
     membership: GolfCamSystemMembership,
     statuses: Map<CameraRole, String>
@@ -31,6 +44,20 @@ internal fun managedSavedCamera(
     membership: GolfCamSystemMembership,
     deviceId: String?
 ): GolfCamSystemMember? = membership.members.firstOrNull { it.deviceId == deviceId }
+
+internal fun openManagedCamera(
+    membership: GolfCamSystemMembership,
+    deviceId: String,
+    returnDestination: CameraManagementReturnDestination
+): ManagedCameraNavigation {
+    require(managedSavedCamera(membership, deviceId) != null) {
+        "The selected GolfCam is not in the saved system."
+    }
+    return ManagedCameraNavigation(deviceId, returnDestination)
+}
+
+internal fun managedCameraRole(member: GolfCamSystemMember): CameraRole =
+    requireNotNull(member.role) { "The selected GolfCam does not have an assigned role yet." }
 
 internal fun developerToolsVisible(debugBuild: Boolean): Boolean = debugBuild
 

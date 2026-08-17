@@ -35,7 +35,7 @@ class MainActivity : ComponentActivity() {
                 val videoBankState by viewModel.videoBankState.collectAsStateWithLifecycle()
                 val settings by viewModel.settings.collectAsStateWithLifecycle()
                 val systemMembership by viewModel.systemMembership.collectAsStateWithLifecycle()
-                val managedCameraDeviceId by viewModel.managedCameraDeviceId.collectAsStateWithLifecycle()
+                val managedCameraNavigation by viewModel.managedCameraNavigation.collectAsStateWithLifecycle()
                 val testResults by viewModel.testResults.collectAsStateWithLifecycle()
                 val wifiPermissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestMultiplePermissions()
@@ -65,7 +65,7 @@ class MainActivity : ComponentActivity() {
                     videoBankState = videoBankState,
                     settings = settings,
                     systemMembership = systemMembership,
-                    managedCameraDeviceId = managedCameraDeviceId,
+                    managedCameraNavigation = managedCameraNavigation,
                     debugToolsEnabled = BuildConfig.DEBUG,
                     testResults = testResults,
                     onDiscover = viewModel::discover,
@@ -101,7 +101,9 @@ class MainActivity : ComponentActivity() {
                     onRetryAddGolfCamRoles = viewModel::retryAddGolfCamRoles,
                     onRetryAddGolfCamVerification = viewModel::retryAddGolfCamVerification,
                     onOpenAlignmentAfterOnboarding = viewModel::openAlignmentAfterOnboarding,
-                    onManageSavedCamera = viewModel::manageSavedCamera,
+                    onManageSavedCameraFromAddGolfCam = viewModel::manageSavedCameraFromAddGolfCam,
+                    onManageSavedCameraFromSettings = viewModel::manageSavedCameraFromSettings,
+                    onCloseSavedCameraManagement = viewModel::closeSavedCameraManagement,
                     onOpenGolfCamSystemManagement = viewModel::openGolfCamSystemManagement,
                     onResetGolfCamOnboarding = viewModel::resetGolfCamOnboardingData,
                     onCloseSettings = viewModel::closeSettings,

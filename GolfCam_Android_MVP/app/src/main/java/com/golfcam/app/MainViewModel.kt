@@ -16,6 +16,9 @@ import com.golfcam.app.ui.screens.CameraSetupState
 import com.golfcam.app.ui.screens.AddGolfCamController
 import com.golfcam.app.ui.screens.AddGolfCamState
 import com.golfcam.app.ui.screens.ExposureMode
+import com.golfcam.app.ui.screens.CameraManagementReturnDestination
+import com.golfcam.app.ui.screens.ManagedCameraNavigation
+import com.golfcam.app.ui.screens.openManagedCamera
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.io.File
@@ -62,8 +65,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var latestSystemMembership = GolfCamSystemMembership()
     private val _showSettings = MutableStateFlow(false)
     val showSettings = _showSettings.asStateFlow()
-    private val _managedCameraDeviceId = MutableStateFlow<String?>(null)
-    val managedCameraDeviceId = _managedCameraDeviceId.asStateFlow()
+    private val _managedCameraNavigation = MutableStateFlow<ManagedCameraNavigation?>(null)
+    val managedCameraNavigation = _managedCameraNavigation.asStateFlow()
     private val _showCameraSetup = MutableStateFlow(false)
     val showCameraSetup = _showCameraSetup.asStateFlow()
     private val _cameraSetupState = MutableStateFlow(CameraSetupState())
@@ -273,22 +276,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSettings() {
-        _managedCameraDeviceId.value = null
+        _managedCameraNavigation.value = null
         _showSettings.value = true
     }
 
-    fun manageSavedCamera(deviceId: String) {
-        check(latestSystemMembership.members.any { it.deviceId == deviceId }) {
-            "The selected GolfCam is not in the saved system."
+    fun manageSavedCameraFromAddGolfCam(deviceId: String) {
+        _managedCameraNavigation.value = openManagedCamera(
+            latestSystemMembership,
+            deviceId,
+            CameraManagementReturnDestination.ADD_GOLFCAM
+        )
+        _showAddGolfCam.value = false
+        _showSettings.value = false
+    }
+
+    fun manageSavedCameraFromSettings(deviceId: String) {
+        _managedCameraNavigation.value = openManagedCamera(
+            latestSystemMembership,
+            deviceId,
+            CameraManagementReturnDestination.SETTINGS
+        )
+        _showSettings.value = false
+    }
+
+    fun closeSavedCameraManagement() {
+        val destination = _managedCameraNavigation.value?.returnDestination
+        _managedCameraNavigation.value = null
+        when (destination) {
+            CameraManagementReturnDestination.ADD_GOLFCAM -> _showAddGolfCam.value = true
+            CameraManagementReturnDestination.SETTINGS -> _showSettings.value = true
+            null -> Unit
         }
-        closeAddGolfCam()
-        _managedCameraDeviceId.value = deviceId
-        _showSettings.value = true
     }
 
     fun openGolfCamSystemManagement() {
         closeAddGolfCam()
-        _managedCameraDeviceId.value = null
+        _managedCameraNavigation.value = null
         _showSettings.value = true
     }
 
@@ -424,6 +447,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 check(response.accepted) { response.message ?: "The camera rejected factory reset." }
                 val updated = latestSystemMembership.remove(member.deviceId)
                 persistOnboardingMembership(updated)
+                settingsRepository.clearCachedCameraUrl(role)
+                if (_managedCameraNavigation.value?.deviceId == member.deviceId) {
+                    _managedCameraNavigation.value = null
+                    _showSettings.value = true
+                }
                 _testResults.update {
                     it + (role to "Factory reset accepted. The physical QR remains valid.")
                 }
@@ -442,7 +470,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             settingsRepository.saveSystemMembership(updated)
             settingsRepository.clearCachedCameraUrl(member.role)
             member.role?.let { role -> _testResults.update { it - role } }
-            if (_managedCameraDeviceId.value == deviceId) _managedCameraDeviceId.value = null
+            if (_managedCameraNavigation.value?.deviceId == deviceId) {
+                _managedCameraNavigation.value = null
+                _showSettings.value = true
+            }
         }
     }
 
@@ -456,7 +487,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _showAddGolfCam.value = false
             settingsRepository.clearGolfCamOnboardingData()
             latestSystemMembership = GolfCamSystemMembership()
-            _managedCameraDeviceId.value = null
+            _managedCameraNavigation.value = null
             _testResults.value = emptyMap()
             _addGolfCamState.value = AddGolfCamState()
             if (openAddAfterReset) {
@@ -635,7 +666,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeSettings() {
         _showSettings.value = false
-        _managedCameraDeviceId.value = null
+        _managedCameraNavigation.value = null
         discover()
     }
 

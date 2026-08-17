@@ -37,6 +37,72 @@ class GolfCamSystemUxTest {
     }
 
     @Test
+    fun addGolfCamManagementShortcutsOpenEachExactDeviceDirectly() {
+        val camera1 = openManagedCamera(
+            membership, "GC-A001", CameraManagementReturnDestination.ADD_GOLFCAM
+        )
+        val camera2 = openManagedCamera(
+            membership, "GC-A002", CameraManagementReturnDestination.ADD_GOLFCAM
+        )
+
+        assertEquals(ManagedCameraNavigation("GC-A001", CameraManagementReturnDestination.ADD_GOLFCAM), camera1)
+        assertEquals(ManagedCameraNavigation("GC-A002", CameraManagementReturnDestination.ADD_GOLFCAM), camera2)
+        assertFalse(camera1 == camera2)
+    }
+
+    @Test
+    fun settingsManagementShortcutsOpenFaceAndDtlDevicesDirectly() {
+        val face = openManagedCamera(
+            membership, "GC-A001", CameraManagementReturnDestination.SETTINGS
+        )
+        val dtl = openManagedCamera(
+            membership, "GC-A002", CameraManagementReturnDestination.SETTINGS
+        )
+
+        assertEquals("GC-A001", face.deviceId)
+        assertEquals("GC-A002", dtl.deviceId)
+        assertEquals(CameraManagementReturnDestination.SETTINGS, face.returnDestination)
+        assertEquals(CameraManagementReturnDestination.SETTINGS, dtl.returnDestination)
+    }
+
+    @Test
+    fun managementBackDestinationMatchesWhereItWasOpened() {
+        assertEquals(
+            CameraManagementReturnDestination.ADD_GOLFCAM,
+            openManagedCamera(
+                membership, "GC-A001", CameraManagementReturnDestination.ADD_GOLFCAM
+            ).returnDestination
+        )
+        assertEquals(
+            CameraManagementReturnDestination.SETTINGS,
+            openManagedCamera(
+                membership, "GC-A001", CameraManagementReturnDestination.SETTINGS
+            ).returnDestination
+        )
+    }
+
+    @Test
+    fun changeWifiTargetsSelectedRoleWithoutChangingMembership() {
+        val before = membership.copy()
+
+        assertEquals(CameraRole.FACE, managedCameraRole(checkNotNull(managedSavedCamera(membership, "GC-A001"))))
+        assertEquals(CameraRole.DTL, managedCameraRole(checkNotNull(managedSavedCamera(membership, "GC-A002"))))
+        assertEquals(before, membership)
+        assertEquals(CameraRole.FACE, membership.camera1?.role)
+        assertEquals(CameraRole.DTL, membership.camera2?.role)
+    }
+
+    @Test
+    fun transientQrArchitectureDoesNotExposeARePairAction() {
+        val labels = ManagedCameraAction.entries.map { it.label }
+
+        assertTrue(labels.contains("Change Wi-Fi"))
+        assertTrue(labels.contains("Remove from app"))
+        assertTrue(labels.contains("Factory reset"))
+        assertFalse(labels.any { it.contains("pair", ignoreCase = true) })
+    }
+
+    @Test
     fun oneCameraResumeCopyExplainsWhyCameraTwoIsNext() {
         val one = membership.copy(camera2 = null)
 
