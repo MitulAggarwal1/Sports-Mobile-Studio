@@ -100,6 +100,61 @@ class RestCameraDiscoveryTest {
     }
 
     @Test
+    fun discoveryTracksSameDeviceIdAcrossBaseUrlChange() = runTest {
+        val oldUrl = "http://10.0.0.10:8080"
+        val newUrl = "http://10.0.0.77:8080"
+        val probe = fakeProbe(known = { url ->
+            when (url) {
+                oldUrl -> ProbeOutcome(
+                    true,
+                    DiscoveredRestCamera(
+                        CameraRole.FACE, oldUrl, "old-hint", true, false,
+                        deviceId = "GC-X101"
+                    )
+                )
+                newUrl -> ProbeOutcome(
+                    true,
+                    DiscoveredRestCamera(
+                        CameraRole.FACE, newUrl, "new-hint", true, true,
+                        deviceId = "GC-X101"
+                    )
+                )
+                else -> ProbeOutcome(false)
+            }
+        })
+
+        val result = RestCameraDiscovery({ null }, probe).discover(
+            CameraUrls(face = oldUrl),
+            CameraUrls(face = newUrl)
+        )
+
+        assertEquals(setOf("GC-X101"), result.devices.keys)
+        assertEquals(newUrl, result.devices["GC-X101"]?.baseUrl)
+    }
+
+    @Test
+    fun unassignedCameraIsDiscoverableByIdentityBeforeRoleAssignment() = runTest {
+        val camera = DiscoveredRestCamera(
+            role = null,
+            baseUrl = "http://10.0.0.44:8080",
+            hostname = "temporary-hint",
+            healthy = true,
+            ready = true,
+            deviceId = "GC-X404"
+        )
+        val result = RestCameraDiscovery(
+            subnetProvider = { ActiveIpv4Subnet("10.0.0.2", 24) },
+            probe = fakeProbe(scan = { ip ->
+                if (ip == "10.0.0.3") ProbeOutcome(true, camera) else ProbeOutcome(false)
+            }),
+            maxCandidates = 1
+        ).discover(CameraUrls(), CameraUrls())
+
+        assertTrue(result.cameras.isEmpty())
+        assertEquals(camera, result.devices["GC-X404"])
+    }
+
+    @Test
     fun partialSubnetDiscoveryReturnsTheFoundRoleAndDiagnostics() = runTest {
         val discovery = RestCameraDiscovery(
             subnetProvider = { ActiveIpv4Subnet("192.168.5.10", 24) },

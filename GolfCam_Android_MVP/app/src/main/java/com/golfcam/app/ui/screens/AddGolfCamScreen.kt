@@ -20,6 +20,10 @@ import com.golfcam.app.data.ProvisioningNetwork
 import com.golfcam.app.data.ProvisioningStatus
 import com.golfcam.app.data.SetupWifiConnector
 import com.golfcam.app.data.SetupNetworkCredential
+import com.golfcam.app.data.DiscoveredRestCamera
+import com.golfcam.app.data.settings.GolfCamSystemMember
+import com.golfcam.app.data.settings.GolfCamSystemMembership
+import com.golfcam.app.domain.CameraRole
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -32,8 +36,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 enum class AddGolfCamStep {
     INTRO, FINDING_CAMERA, CHOOSE_CAMERA, CONNECTING_CAMERA,
     CHOOSE_WIFI, ENTER_SSID, ENTER_PASSWORD, SENDING, TRANSITIONING, REDISCOVERING,
-    REDISCOVERY_TIMEOUT, SUCCESS, ERROR
+    REDISCOVERY_TIMEOUT, CAMERA_COMPLETE, ASSIGN_ROLES, VERIFY_SYSTEM,
+    SYSTEM_COMPLETE, ERROR
 }
+
+enum class AddGolfCamRetry { SETUP, ROLES, VERIFY }
 
 internal const val PROVISIONING_TRANSITION_MESSAGE = "Connecting GolfCam to your Wi-Fi…"
 internal const val REDISCOVERY_TIMEOUT_MESSAGE =
@@ -46,16 +53,20 @@ internal val REDISCOVERY_BACKOFF_MS = longArrayOf(4_000L, 6_000L, 8_000L, 10_000
 data class AddGolfCamState(
     val step: AddGolfCamStep = AddGolfCamStep.INTRO,
     val cameraNumber: Int = 1,
-    val cameraTotal: Int = 1,
+    val cameraTotal: Int = 2,
+    val membership: GolfCamSystemMembership = GolfCamSystemMembership(),
+    val pendingMembership: GolfCamSystemMembership = membership,
     val setupSsids: List<String> = emptyList(),
     val selectedSetupSsid: String? = null,
+    val provisionedDeviceId: String? = null,
     val device: ProvisioningStatus? = null,
     val networks: List<ProvisioningNetwork> = emptyList(),
     val selectedWifi: ProvisioningNetwork? = null,
     val manualSsid: String = "",
     val manualNetworkOpen: Boolean = false,
     val wifiPassword: String = "",
-    val message: String? = null
+    val message: String? = null,
+    val errorRetry: AddGolfCamRetry = AddGolfCamRetry.SETUP
 )
 
 class AddGolfCamController(
@@ -63,9 +74,13 @@ class AddGolfCamController(
     private val connector: SetupWifiConnector,
     private val client: ProvisioningClient,
     private val setupCredential: SetupNetworkCredential,
-    private val rediscover: suspend () -> Boolean
+    initialMembership: GolfCamSystemMembership = GolfCamSystemMembership(),
+    private val persistMembership: suspend (GolfCamSystemMembership) -> Unit = {},
+    private val updateRole: suspend (GolfCamSystemMember, CameraRole) -> Boolean = { _, _ -> true },
+    private val verifySystem: suspend (GolfCamSystemMembership) -> GolfCamSystemMembership? = { it },
+    private val rediscover: suspend (String) -> DiscoveredRestCamera?
 ) {
-    private val _state = MutableStateFlow(AddGolfCamState())
+    private val _state = MutableStateFlow(initialState(initialMembership))
     val state = _state.asStateFlow()
 
     fun setWifiPassword(value: String) = _state.update { it.copy(wifiPassword = value) }
@@ -92,6 +107,9 @@ class AddGolfCamController(
     fun selectCamera(ssid: String) = launchAction(AddGolfCamStep.CONNECTING_CAMERA) {
         connector.connect(ssid, setupCredential)
         val status = client.status()
+        require(status.deviceId !in _state.value.membership.members.map { it.deviceId }) {
+            "${status.deviceId} is already part of this GolfCam system."
+        }
         check(status.setupActive) { "The selected camera is not in setup mode." }
         val networks = client.networks()
         _state.update {
@@ -117,10 +135,13 @@ class AddGolfCamController(
         }
         val result = client.submit(network.ssid, state.wifiPassword)
         check(result.accepted) { result.error ?: "The camera rejected the Wi-Fi details." }
+        val expectedDeviceId = result.deviceId ?: state.device?.deviceId
+        check(!expectedDeviceId.isNullOrBlank()) { "The camera did not return its device identity." }
         _state.update {
             it.copy(
                 step = AddGolfCamStep.TRANSITIONING,
                 wifiPassword = "",
+                provisionedDeviceId = expectedDeviceId,
                 message = PROVISIONING_TRANSITION_MESSAGE
             )
         }
@@ -128,24 +149,67 @@ class AddGolfCamController(
         // brief head start, then unbind before any discovery so REST traffic uses home Wi-Fi.
         delay(SETUP_AP_TEARDOWN_DELAY_MS)
         connector.release()
-        rediscoverUntilFound()
+        rediscoverUntilFound(expectedDeviceId)
     }
 
     fun retryDiscovery() = launchAction(AddGolfCamStep.REDISCOVERING) {
         // Idempotently guarantee that retries also run on Android's normal/default network.
         connector.release()
-        rediscoverUntilFound()
+        rediscoverUntilFound(checkNotNull(_state.value.provisionedDeviceId))
     }
 
     fun retrySetup() {
         connector.release()
-        _state.update { AddGolfCamState() }
+        _state.update { initialState(it.membership) }
         findCameras()
+    }
+
+    fun continueOnboarding() {
+        val membership = _state.value.membership
+        _state.value = if (membership.members.size == 1) {
+            initialState(membership).copy(step = AddGolfCamStep.INTRO, cameraNumber = 2)
+        } else {
+            _state.value.copy(
+                step = AddGolfCamStep.ASSIGN_ROLES,
+                pendingMembership = membership,
+                message = null
+            )
+        }
+    }
+
+    fun assignFaceOn(deviceId: String) {
+        _state.update { state ->
+            state.copy(pendingMembership = state.membership.assign(deviceId), message = null)
+        }
+    }
+
+    fun saveRoles() = launchAction(AddGolfCamStep.VERIFY_SYSTEM) {
+        val assigned = _state.value.pendingMembership
+        require(assigned.hasValidRoles) { "Assign one Face-On and one Down-the-Line camera." }
+        _state.update { it.copy(errorRetry = AddGolfCamRetry.ROLES) }
+        assigned.members.forEach { member ->
+            check(updateRole(member, checkNotNull(member.role))) {
+                "${member.deviceId} did not accept its role assignment."
+            }
+        }
+        persistMembership(assigned)
+        _state.update { it.copy(membership = assigned, errorRetry = AddGolfCamRetry.VERIFY) }
+        verifyAssignedSystem(assigned)
+    }
+
+    fun retryVerification() = launchAction(AddGolfCamStep.VERIFY_SYSTEM) {
+        _state.update { it.copy(errorRetry = AddGolfCamRetry.VERIFY) }
+        verifyAssignedSystem(_state.value.membership)
+    }
+
+    fun resume() {
+        val membership = _state.value.membership
+        if (membership.hasValidRoles) retryVerification()
     }
 
     fun close() = connector.release()
 
-    private suspend fun rediscoverUntilFound() {
+    private suspend fun rediscoverUntilFound(expectedDeviceId: String) {
         _state.update {
             it.copy(
                 step = AddGolfCamStep.REDISCOVERING,
@@ -158,13 +222,13 @@ class AddGolfCamController(
             var failedAttempts = 0
             while (true) {
                 val discovered = try {
-                    rediscover()
+                    rediscover(expectedDeviceId)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) {
-                    false
+                    null
                 }
-                if (discovered) return@withTimeoutOrNull true
+                if (discovered != null) return@withTimeoutOrNull discovered
                 val delayMs = REDISCOVERY_BACKOFF_MS[
                     failedAttempts.coerceAtMost(REDISCOVERY_BACKOFF_MS.lastIndex)
                 ]
@@ -172,18 +236,44 @@ class AddGolfCamController(
                 delay(delayMs)
             }
             @Suppress("UNREACHABLE_CODE")
-            false
-        } ?: false
+            null
+        }
 
-        _state.update {
-            if (found) {
-                it.copy(step = AddGolfCamStep.SUCCESS, message = "GolfCam connected")
-            } else {
+        if (found == null) {
+            _state.update {
                 it.copy(
                     step = AddGolfCamStep.REDISCOVERY_TIMEOUT,
                     message = REDISCOVERY_TIMEOUT_MESSAGE
                 )
             }
+            return
+        }
+        val membership = _state.value.membership.add(found)
+        persistMembership(membership)
+        _state.update {
+            it.copy(
+                step = AddGolfCamStep.CAMERA_COMPLETE,
+                cameraNumber = membership.members.size,
+                membership = membership,
+                pendingMembership = membership,
+                message = "${found.deviceId} connected"
+            )
+        }
+    }
+
+    private suspend fun verifyAssignedSystem(membership: GolfCamSystemMembership) {
+        val verified = verifySystem(membership)
+        check(verified != null && verified.hasValidRoles) {
+            "Both assigned GolfCam cameras could not be verified online yet."
+        }
+        persistMembership(verified)
+        _state.update { state ->
+            state.copy(
+                step = AddGolfCamStep.SYSTEM_COMPLETE,
+                membership = verified,
+                pendingMembership = verified,
+                message = "GolfCam system ready"
+            )
         }
     }
 
@@ -197,6 +287,27 @@ class AddGolfCamController(
             } catch (error: Throwable) {
                 _state.update { it.copy(step = AddGolfCamStep.ERROR, wifiPassword = "", message = error.message ?: "GolfCam setup failed.") }
             }
+        }
+    }
+
+    private companion object {
+        fun initialState(membership: GolfCamSystemMembership): AddGolfCamState {
+            val count = membership.members.size
+            val step = when {
+                membership.hasValidRoles -> AddGolfCamStep.VERIFY_SYSTEM
+                count == 2 -> AddGolfCamStep.ASSIGN_ROLES
+                count == 1 -> AddGolfCamStep.CAMERA_COMPLETE
+                else -> AddGolfCamStep.INTRO
+            }
+            return AddGolfCamState(
+                step = step,
+                cameraNumber = (count + 1).coerceAtMost(2),
+                membership = membership,
+                pendingMembership = membership,
+                message = if (count == 1) {
+                    "${membership.camera1?.deviceId} is already saved. Continue with Camera 2."
+                } else null
+            )
         }
     }
 }
@@ -217,12 +328,18 @@ fun AddGolfCamScreen(
     onSubmit: () -> Unit,
     onRetryDiscovery: () -> Unit,
     onRetrySetup: () -> Unit,
+    onContinueOnboarding: () -> Unit,
+    onAssignFaceOn: (String) -> Unit,
+    onSaveRoles: () -> Unit,
+    onRetryRoles: () -> Unit,
+    onRetryVerification: () -> Unit,
+    onOpenAlignment: () -> Unit,
     onDone: () -> Unit
 ) {
     BackHandler(onBack = onBack)
     Scaffold(topBar = {
         TopAppBar(
-            title = { Text("Add GolfCam") },
+            title = { Text("Add GolfCam System") },
             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }
         )
     }) { padding ->
@@ -233,7 +350,8 @@ fun AddGolfCamScreen(
             Text("Camera ${state.cameraNumber} of ${state.cameraTotal}", style = MaterialTheme.typography.labelLarge)
             when (state.step) {
                 AddGolfCamStep.INTRO -> {
-                    Text("Power on your GolfCam", style = MaterialTheme.typography.headlineMedium)
+                    Text("Set up Camera ${state.cameraNumber}", style = MaterialTheme.typography.headlineMedium)
+                    Text("Power on the GolfCam you want to add next.")
                     Text("If it cannot join a saved Wi-Fi network, it creates a temporary GolfCam-Setup network automatically.")
                     Button(onClick = onFind) {
                         Icon(Icons.Default.Wifi, null); Spacer(Modifier.width(8.dp)); Text("Find GolfCam")
@@ -297,15 +415,62 @@ fun AddGolfCamScreen(
                     }
                     Button(onClick = onSubmit) { Text("Connect GolfCam") }
                 }
-                AddGolfCamStep.SUCCESS -> {
-                    Text("GolfCam added", style = MaterialTheme.typography.headlineMedium)
+                AddGolfCamStep.CAMERA_COMPLETE -> {
+                    Text("Camera ${state.membership.members.size} complete", style = MaterialTheme.typography.headlineMedium)
                     Text(state.message.orEmpty())
-                    Button(onClick = onDone) { Text("Done") }
+                    Button(onClick = onContinueOnboarding) {
+                        Text(if (state.membership.members.size == 1) "Set up Camera 2" else "Assign roles")
+                    }
+                }
+                AddGolfCamStep.ASSIGN_ROLES -> {
+                    Text("Assign camera roles", style = MaterialTheme.typography.headlineMedium)
+                    Text("Choose the Face-On camera. The other camera becomes Down-the-Line.")
+                    state.membership.members.forEach { member ->
+                        val selected = state.pendingMembership.members
+                            .firstOrNull { it.deviceId == member.deviceId }?.role == CameraRole.FACE
+                        ElevatedCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text(member.deviceId)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onAssignFaceOn(member.deviceId) },
+                                        label = { Text("Face-On") }
+                                    )
+                                    FilterChip(
+                                        selected = !selected && state.pendingMembership.hasValidRoles,
+                                        onClick = {
+                                            val other = state.membership.members
+                                                .first { it.deviceId != member.deviceId }
+                                            onAssignFaceOn(other.deviceId)
+                                        },
+                                        label = { Text("Down-the-Line") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Button(onClick = onSaveRoles, enabled = state.pendingMembership.hasValidRoles) {
+                        Text("Save roles")
+                    }
+                }
+                AddGolfCamStep.SYSTEM_COMPLETE -> {
+                    Text("GolfCam system ready", style = MaterialTheme.typography.headlineMedium)
+                    CameraRole.entries.forEach { role ->
+                        val member = state.membership.members.first { it.role == role }
+                        Text("${role.title}\n${member.deviceId}\nConnected")
+                    }
+                    Button(onClick = onOpenAlignment) { Text("Open Camera Alignment") }
+                    OutlinedButton(onClick = onDone) { Text("Finish / Go to Camera screen") }
                 }
                 AddGolfCamStep.ERROR -> {
                     Text("Setup needs attention", style = MaterialTheme.typography.headlineMedium)
                     Text(state.message.orEmpty(), color = MaterialTheme.colorScheme.error)
-                    Button(onClick = onRetrySetup) { Text("Retry setup") }
+                    when (state.errorRetry) {
+                        AddGolfCamRetry.SETUP -> Button(onClick = onRetrySetup) { Text("Retry setup") }
+                        AddGolfCamRetry.ROLES -> Button(onClick = onRetryRoles) { Text("Retry role assignment") }
+                        AddGolfCamRetry.VERIFY -> Button(onClick = onRetryVerification) { Text("Retry verification") }
+                    }
                 }
                 AddGolfCamStep.REDISCOVERY_TIMEOUT -> {
                     Text("GolfCam is still connecting", style = MaterialTheme.typography.headlineMedium)
@@ -321,6 +486,7 @@ fun AddGolfCamScreen(
                         AddGolfCamStep.SENDING -> "Sending Wi-Fi details securely to the camera…"
                         AddGolfCamStep.TRANSITIONING -> PROVISIONING_TRANSITION_MESSAGE
                         AddGolfCamStep.REDISCOVERING -> "Returning to your Wi-Fi and finding the camera…"
+                        AddGolfCamStep.VERIFY_SYSTEM -> "Verifying both GolfCam cameras…"
                         else -> "Working…"
                     })
                 }

@@ -15,6 +15,14 @@ from typing import Any
 
 from flask import Flask, jsonify, request, send_file
 
+from device_identity import (
+    DEFAULT_IDENTITY_PATH,
+    DeviceIdentity,
+    ProvisioningError,
+    load_identity,
+    update_identity_role,
+)
+
 
 DEFAULT_CONFIG_PATH = Path("/etc/golfcam/default.json")
 
@@ -202,6 +210,35 @@ app = Flask(__name__)
 HOSTNAME = socket.gethostname()
 CAMERA_ROLE = os.environ.get("CAMERA_ROLE", "face")
 PORT = int(os.environ.get("GOLFCAM_PORT", "8080"))
+IDENTITY_PATH = Path(
+    os.environ.get("GOLFCAM_DEVICE_IDENTITY", str(DEFAULT_IDENTITY_PATH))
+)
+identity_lock = threading.Lock()
+try:
+    DEVICE_IDENTITY: DeviceIdentity | None = load_identity(IDENTITY_PATH)
+except ProvisioningError:
+    DEVICE_IDENTITY = None
+
+
+def identity_snapshot() -> DeviceIdentity | None:
+    global DEVICE_IDENTITY
+    with identity_lock:
+        if DEVICE_IDENTITY is None:
+            try:
+                DEVICE_IDENTITY = load_identity(IDENTITY_PATH)
+            except ProvisioningError:
+                return None
+        return DEVICE_IDENTITY
+
+
+def effective_device_id() -> str:
+    identity = identity_snapshot()
+    return identity.deviceId if identity is not None else HOSTNAME
+
+
+def effective_role() -> str:
+    identity = identity_snapshot()
+    return identity.role if identity is not None and identity.role else CAMERA_ROLE
 
 
 # =============================================================================
@@ -535,6 +572,49 @@ def recording_worker(duration_ms: int) -> None:
 # =============================================================================
 
 
+@app.get("/device")
+def device_identity():
+    identity = identity_snapshot()
+    if identity is None:
+        return jsonify({"message": "Device identity is unavailable."}), 503
+    return jsonify(identity.to_dict())
+
+
+@app.put("/device/role")
+def update_device_role():
+    global DEVICE_IDENTITY
+
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or set(body) != {"role"}:
+        return jsonify(
+            {"updated": False, "message": "Request must contain only 'role'."}
+        ), 400
+    role = body["role"]
+    if role not in {"face", "dtl", None}:
+        return jsonify(
+            {"updated": False, "message": "role must be 'face', 'dtl', or null."}
+        ), 400
+
+    with state_lock:
+        current_state = camera_state["state"]
+        if current_state in {"recording", "processing"}:
+            return jsonify(
+                {
+                    "updated": False,
+                    "message": "Role cannot be changed while the camera is busy.",
+                    "state": current_state,
+                }
+            ), 409
+        with identity_lock:
+            try:
+                updated = update_identity_role(IDENTITY_PATH, role)
+            except ProvisioningError as error:
+                return jsonify({"updated": False, "message": str(error)}), 500
+            DEVICE_IDENTITY = updated
+
+    return jsonify({"updated": True, "device": updated.to_dict()})
+
+
 @app.get("/config")
 def config():
     with config_lock:
@@ -600,7 +680,7 @@ def health():
         {
             "ok": True,
             "hostname": HOSTNAME,
-            "role": CAMERA_ROLE,
+            "role": effective_role(),
             "apiVersion": "1.0",
         }
     )
@@ -616,9 +696,9 @@ def status():
 
     return jsonify(
         {
-            "deviceId": HOSTNAME,
+            "deviceId": effective_device_id(),
             "hostname": HOSTNAME,
-            "role": CAMERA_ROLE,
+            "role": effective_role(),
 
             "state": snapshot["state"],
             "ready": snapshot["state"] == "ready",
@@ -705,8 +785,8 @@ def record():
     return jsonify(
         {
             "accepted": True,
-            "deviceId": HOSTNAME,
-            "role": CAMERA_ROLE,
+            "deviceId": effective_device_id(),
+            "role": effective_role(),
             "durationMs": duration_ms,
         }
     ), 202
@@ -727,8 +807,8 @@ def latest():
     return jsonify(
         {
             "available": True,
-            "deviceId": HOSTNAME,
-            "role": CAMERA_ROLE,
+            "deviceId": effective_device_id(),
+            "role": effective_role(),
             "filename": MP4_FILE.name,
             "sizeBytes": MP4_FILE.stat().st_size,
             "downloadPath": "/download/latest",
@@ -752,7 +832,7 @@ def download_latest():
         MP4_FILE,
         mimetype="video/mp4",
         as_attachment=True,
-        download_name=f"{CAMERA_ROLE}-latest.mp4",
+        download_name=f"{effective_role()}-latest.mp4",
         conditional=True,
     )
 

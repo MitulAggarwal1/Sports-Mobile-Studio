@@ -41,6 +41,20 @@ data class StatusResponse(
     val busy: Boolean = false
 )
 
+data class DeviceIdentityResponse(
+    val deviceId: String,
+    val hardwareRevision: String,
+    val role: String? = null,
+    val setupSsid: String
+)
+
+data class DeviceRoleRequest(val role: String?)
+data class DeviceRoleUpdateResponse(
+    val updated: Boolean,
+    val device: DeviceIdentityResponse? = null,
+    val message: String? = null
+)
+
 internal fun isCameraResourceBusy(message: String?): Boolean {
     val text = message.orEmpty()
     return text.contains("device or resource busy", ignoreCase = true) ||
@@ -88,6 +102,10 @@ data class CameraApiErrorResponse(
 )
 
 interface CameraApi {
+    @GET("device") suspend fun device(): Response<DeviceIdentityResponse>
+    @PUT("device/role") suspend fun updateRole(
+        @Body request: DeviceRoleRequest
+    ): Response<DeviceRoleUpdateResponse>
     @GET("health") suspend fun health(): HealthResponse
     @GET("status") suspend fun status(): Response<StatusResponse>
     @POST("record") suspend fun record(@Body request: RecordRequest): Response<RecordResponse>
@@ -128,6 +146,10 @@ object GolfCamLogger : CameraLogger {
 }
 
 interface RestCameraClient {
+    suspend fun device(): ApiResult<DeviceIdentityResponse> =
+        throw UnsupportedOperationException("Device identity is unavailable")
+    suspend fun updateRole(role: String?): ApiResult<DeviceRoleUpdateResponse> =
+        throw UnsupportedOperationException("Role assignment is unavailable")
     suspend fun health(): ApiResult<HealthResponse>
     suspend fun status(): ApiResult<StatusResponse>
     suspend fun record(request: RecordRequest): ApiResult<RecordResponse>
@@ -147,6 +169,14 @@ class RetrofitCameraClient(
     private val logger: CameraLogger = GolfCamLogger
 ) : RestCameraClient {
     private val normalizedBaseUrl = baseUrl.trimEnd('/')
+
+    override suspend fun device(): ApiResult<DeviceIdentityResponse> =
+        jsonRequest("GET", "device") { api.device().consume() }
+
+    override suspend fun updateRole(role: String?): ApiResult<DeviceRoleUpdateResponse> =
+        jsonRequest("PUT", "device/role") {
+            api.updateRole(DeviceRoleRequest(role)).consume()
+        }
 
     override suspend fun health(): ApiResult<HealthResponse> =
         jsonRequest("GET", "health") { ApiResult(200, api.health()) }

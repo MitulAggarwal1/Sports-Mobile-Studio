@@ -9,43 +9,34 @@ import json
 import logging
 import os
 import re
-import secrets
 import signal
 import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from flask import Flask, jsonify, request
 from werkzeug.serving import BaseWSGIServer, make_server
 
+from device_identity import (
+    DEFAULT_IDENTITY_PATH,
+    DeviceIdentity,
+    ProvisioningError,
+    create_identity,
+    load_identity,
+    save_identity,
+)
 
-DEFAULT_IDENTITY_PATH = Path("/var/lib/golfcam/device.json")
+
 DEFAULT_INTERFACE = "wlan0"
 DEFAULT_SETUP_ADDRESS = "192.168.4.1/24"
 DEFAULT_SETUP_IP = "192.168.4.1"
 DEFAULT_RUNTIME_DIRECTORY = Path("/run/golfcam-provision")
-DEVICE_ID_PATTERN = re.compile(r"^GC-[A-Z0-9]{4,32}$")
 LOGGER = logging.getLogger("golfcam.provision")
-
-
-class ProvisioningError(RuntimeError):
-    pass
-
-
-@dataclass(frozen=True)
-class DeviceIdentity:
-    deviceId: str
-    hardwareRevision: str
-    role: str | None
-    setupSsid: str
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
 
 
 @dataclass(frozen=True)
@@ -53,44 +44,6 @@ class SavedWifiProfile:
     name: str
     uuid: str
     priority: int
-
-
-def create_identity(device_id: str | None = None, hardware_revision: str = "prototype-pizero-w") -> DeviceIdentity:
-    value = (device_id or f"GC-{secrets.token_hex(2).upper()}").strip().upper()
-    if not DEVICE_ID_PATTERN.fullmatch(value):
-        raise ProvisioningError("deviceId must look like GC-A7F2 and contain only A-Z and 0-9.")
-    return DeviceIdentity(value, hardware_revision, None, f"GolfCam-Setup-{value.removeprefix('GC-')}")
-
-
-def save_identity(identity: DeviceIdentity, path: Path = DEFAULT_IDENTITY_PATH) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        raise ProvisioningError(f"Refusing to replace existing device identity: {path}")
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        with temporary.open("x", encoding="utf-8") as output:
-            json.dump(identity.to_dict(), output, indent=2)
-            output.write("\n")
-            output.flush()
-            os.fsync(output.fileno())
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def load_identity(path: Path = DEFAULT_IDENTITY_PATH) -> DeviceIdentity:
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        identity = DeviceIdentity(
-            deviceId=raw["deviceId"], hardwareRevision=raw["hardwareRevision"],
-            role=raw.get("role"), setupSsid=raw["setupSsid"],
-        )
-    except (OSError, KeyError, TypeError, json.JSONDecodeError) as error:
-        raise ProvisioningError(f"Device identity could not be loaded from {path}: {error}") from error
-    if not DEVICE_ID_PATTERN.fullmatch(identity.deviceId) or identity.setupSsid != f"GolfCam-Setup-{identity.deviceId.removeprefix('GC-')}":
-        raise ProvisioningError(f"Invalid device identity in {path}")
-    return identity
 
 
 class CommandRunner(Protocol):

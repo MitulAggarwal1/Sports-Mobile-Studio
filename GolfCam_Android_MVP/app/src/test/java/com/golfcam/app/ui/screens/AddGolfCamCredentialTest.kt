@@ -30,7 +30,7 @@ class AddGolfCamCredentialTest {
             )
         )
         val connector = RecordingConnector()
-        val controller = AddGolfCamController(this, connector, ReadyClient(), credential) { true }
+        val controller = AddGolfCamController(this, connector, ReadyClient(), credential) { null }
 
         controller.selectCamera("GolfCam-Setup-A001")
         advanceUntilIdle()
@@ -44,7 +44,7 @@ class AddGolfCamCredentialTest {
         val credentialValue = BuildConfig.DEVELOPMENT_SETUP_PASSWORD
         val credential = requireNotNull(SetupNetworkCredential.forDevelopmentBuild(true, credentialValue))
         val connector = RecordingConnector(failConnection = true)
-        val controller = AddGolfCamController(this, connector, ReadyClient(), credential) { true }
+        val controller = AddGolfCamController(this, connector, ReadyClient(), credential) { null }
 
         assertFalse(credential.toString().contains(credentialValue))
         assertFalse(controller.state.value.toString().contains(credentialValue))

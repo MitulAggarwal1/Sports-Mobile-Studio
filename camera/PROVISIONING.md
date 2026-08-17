@@ -37,6 +37,7 @@ Install these repository files:
 
 ```text
 camera/src/provision.py                 -> /opt/golfcam/provision.py
+camera/src/device_identity.py           -> /opt/golfcam/device_identity.py
 camera/systemd/golfcam-provision.service -> /etc/systemd/system/golfcam-provision.service
 camera/config/provision.env.example     -> /etc/golfcam/provision.env (edited, mode 0600)
 /var/lib/golfcam/device.json            -> generated once during installation
@@ -60,11 +61,17 @@ Initialize identity once; startup refuses to generate or replace it silently:
 ```bash
 sudo install -d -m 0700 /var/lib/golfcam
 sudo python3 /opt/golfcam/provision.py --init-device-id GC-A7F2
+sudo chown golf:golf /var/lib/golfcam /var/lib/golfcam/device.json
+sudo chmod 0700 /var/lib/golfcam
+sudo chmod 0600 /var/lib/golfcam/device.json
 # Omitting GC-A7F2 generates one once and prints it for factory records.
 ```
 
 `/var/lib/golfcam/device.json` contains `deviceId`, `hardwareRevision`, nullable
 `role`, and `setupSsid`. Identity is never based on an IP address.
+The `golf` service account owns the directory and file so the normal port-8080
+service can atomically persist role assignment. The root provisioning service
+retains access without changing ownership.
 
 ## wlan0 ownership state machine
 

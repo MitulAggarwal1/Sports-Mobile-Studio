@@ -13,6 +13,7 @@ sys.path.insert(0, str(CAMERA_DIRECTORY / "src"))
 os.environ["GOLFCAM_CONFIG"] = str(DEFAULT_CONFIG)
 
 import app as app_module  # noqa: E402
+import device_identity as identity_module  # noqa: E402
 from app import (  # noqa: E402
     ConfigurationError,
     build_rpicam_vid_command,
@@ -45,8 +46,21 @@ class CameraConfigTests(unittest.TestCase):
             json.dumps(VALID_CONFIG),
             encoding="utf-8",
         )
+        self.runtime_identity_path = (
+            Path(self.runtime_directory.name) / "device.json"
+        )
+        identity_module.save_identity(
+            identity_module.create_identity("GC-A001", "test-hardware"),
+            self.runtime_identity_path,
+        )
 
         self.original_config_path = app_module.CONFIG_PATH
+        self.original_identity_path = app_module.IDENTITY_PATH
+        self.original_device_identity = app_module.DEVICE_IDENTITY
+        app_module.IDENTITY_PATH = self.runtime_identity_path
+        app_module.DEVICE_IDENTITY = identity_module.load_identity(
+            self.runtime_identity_path
+        )
         with app_module.config_lock:
             self.original_camera_config = app_module.CAMERA_CONFIG
             app_module.CONFIG_PATH = self.runtime_config_path
@@ -75,6 +89,9 @@ class CameraConfigTests(unittest.TestCase):
         with app_module.config_lock:
             app_module.CONFIG_PATH = self.original_config_path
             app_module.CAMERA_CONFIG = self.original_camera_config
+        with app_module.identity_lock:
+            app_module.IDENTITY_PATH = self.original_identity_path
+            app_module.DEVICE_IDENTITY = self.original_device_identity
 
         self.runtime_directory.cleanup()
 
@@ -176,6 +193,79 @@ class CameraConfigTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), VALID_CONFIG)
+
+    def test_device_endpoint_returns_canonical_non_secret_identity(self):
+        response = self.client.get("/device")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.get_json(),
+            {
+                "deviceId": "GC-A001",
+                "hardwareRevision": "test-hardware",
+                "role": None,
+                "setupSsid": "GolfCam-Setup-A001",
+            },
+        )
+
+    def test_role_assignment_is_atomic_and_preserves_identity_fields(self):
+        replace_calls = []
+        original_replace = identity_module.os.replace
+
+        def track_replace(source, destination):
+            replace_calls.append((Path(source), Path(destination)))
+            original_replace(source, destination)
+
+        with mock.patch.object(
+            identity_module.os,
+            "replace",
+            side_effect=track_replace,
+        ):
+            response = self.client.put("/device/role", json={"role": "face"})
+
+        persisted = identity_module.load_identity(self.runtime_identity_path)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(persisted.deviceId, "GC-A001")
+        self.assertEqual(persisted.hardwareRevision, "test-hardware")
+        self.assertEqual(persisted.setupSsid, "GolfCam-Setup-A001")
+        self.assertEqual(persisted.role, "face")
+        self.assertEqual(app_module.DEVICE_IDENTITY, persisted)
+        self.assertEqual(len(replace_calls), 1)
+        self.assertNotEqual(replace_calls[0][0], replace_calls[0][1])
+        if os.name != "nt":
+            self.assertEqual(
+                self.runtime_identity_path.stat().st_mode & 0o777,
+                0o600,
+            )
+
+    def test_invalid_role_is_rejected_without_changing_identity(self):
+        before = self.runtime_identity_path.read_bytes()
+
+        response = self.client.put("/device/role", json={"role": "rear"})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.runtime_identity_path.read_bytes(), before)
+
+    def test_role_change_is_rejected_while_recording_or_processing(self):
+        for state in ("recording", "processing"):
+            with self.subTest(state=state):
+                with app_module.state_lock:
+                    app_module.camera_state["state"] = state
+                response = self.client.put("/device/role", json={"role": "dtl"})
+                self.assertEqual(response.status_code, 409)
+                self.assertIsNone(
+                    identity_module.load_identity(self.runtime_identity_path).role
+                )
+
+    def test_status_uses_persistent_device_id_and_updated_role(self):
+        self.client.put("/device/role", json={"role": "dtl"})
+
+        health = self.client.get("/health").get_json()
+        status = self.client.get("/status").get_json()
+
+        self.assertEqual(health["role"], "dtl")
+        self.assertEqual(status["deviceId"], "GC-A001")
+        self.assertEqual(status["role"], "dtl")
 
     def test_successful_put_persists_config(self):
         requested_config = self.updated_config(width=1920)

@@ -26,6 +26,7 @@ class RestDiscoveryRecoveryTest {
 
     @Test
     fun `stale camera resource busy is reset and status is checked again`() = runTest {
+        server.enqueue(json(200, identityJson))
         server.enqueue(json(200, healthJson))
         server.enqueue(
             json(
@@ -45,6 +46,9 @@ class RestDiscoveryRecoveryTest {
         val outcome = probe.checkKnownUrl(server.url("/").toString())
 
         assertTrue(outcome.camera?.ready == true)
+        val identity = server.takeRequest()
+        assertEquals("GET", identity.method)
+        assertEquals("/device", identity.path)
         assertEquals("GET", server.takeRequest().method)
         assertEquals("GET", server.takeRequest().method)
         val reset = server.takeRequest()
@@ -55,6 +59,7 @@ class RestDiscoveryRecoveryTest {
 
     @Test
     fun `unrelated camera error is not automatically reset`() = runTest {
+        server.enqueue(json(200, identityJson))
         server.enqueue(json(200, healthJson))
         server.enqueue(
             json(
@@ -67,7 +72,7 @@ class RestDiscoveryRecoveryTest {
         val outcome = probe.checkKnownUrl(server.url("/").toString())
 
         assertTrue(outcome.camera?.ready == false)
-        assertEquals(2, server.requestCount)
+        assertEquals(3, server.requestCount)
     }
 
     private fun json(code: Int, body: String) = MockResponse()
@@ -78,5 +83,7 @@ class RestDiscoveryRecoveryTest {
     private companion object {
         const val healthJson =
             """{"apiVersion":"1.0","hostname":"golfcam1","ok":true,"role":"face"}"""
+        const val identityJson =
+            """{"deviceId":"GC-T001","hardwareRevision":"test","role":"face","setupSsid":"GolfCam-Setup-T001"}"""
     }
 }

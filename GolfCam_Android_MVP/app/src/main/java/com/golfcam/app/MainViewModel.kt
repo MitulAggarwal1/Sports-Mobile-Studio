@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.golfcam.app.data.*
 import com.golfcam.app.data.settings.GolfCamSettings
+import com.golfcam.app.data.settings.GolfCamSystemMembership
 import com.golfcam.app.data.settings.OperatingMode
 import com.golfcam.app.data.settings.SettingsRepository
 import com.golfcam.app.domain.CameraRole
@@ -53,6 +54,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     @Volatile private var latestSettings = GolfCamSettings()
     @Volatile private var activeRestSettings = GolfCamSettings()
+    @Volatile private var latestSystemMembership = GolfCamSystemMembership()
     private val _showSettings = MutableStateFlow(false)
     val showSettings = _showSettings.asStateFlow()
     private val _showCameraSetup = MutableStateFlow(false)
@@ -89,6 +91,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             settingsRepository.settings.collect { latestSettings = it }
+        }
+        viewModelScope.launch {
+            settingsRepository.systemMembership.collect { latestSystemMembership = it }
         }
         viewModelScope.launch {
             latestSettings = settingsRepository.settings.first()
@@ -133,9 +138,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val result = restDiscovery.discover(cached, configured) { progress ->
             _state.value = AppState.Discovering(progress.message)
         }
-        settingsRepository.saveCachedCameraUrls(result.urls.mergeFallback(cached))
-        activeRestSettings = resolveRuntimeSettings(manual, result.urls)
-        val cameras = CameraRole.entries.map { role -> cameraUnit(role, result, configured) }
+        val refreshedMembership = latestSystemMembership.refreshAddresses(result.devices)
+        if (refreshedMembership != latestSystemMembership) {
+            latestSystemMembership = refreshedMembership
+            settingsRepository.saveSystemMembership(refreshedMembership)
+        }
+        val identityUrls = refreshedMembership.takeIf { it.hasValidRoles }?.roleUrls()
+        val runtimeUrls = identityUrls ?: result.urls
+        settingsRepository.saveCachedCameraUrls(runtimeUrls.mergeFallback(cached))
+        activeRestSettings = resolveRuntimeSettings(manual, runtimeUrls)
+        val effectiveUrls = runtimeUrls.mergeFallback(configured)
+        val cameras = CameraRole.entries.map { role -> cameraUnit(role, result, effectiveUrls) }
         cameras.forEach { camera ->
             _testResults.update {
                 it + (camera.role to if (camera.ready) "Healthy • Ready"
@@ -254,7 +267,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openSettings() { _showSettings.value = true }
 
+    private suspend fun discoverSystemMembers(
+        membership: GolfCamSystemMembership,
+        targetDeviceIds: Set<String> = membership.members.map { it.deviceId }.toSet()
+    ): RestDiscoveryResult {
+        val members = membership.members
+        val identityHints = CameraUrls(
+            face = members.getOrNull(0)?.baseUrl,
+            dtl = members.getOrNull(1)?.baseUrl
+        )
+        val configured = CameraUrls(latestSettings.face.baseUrl, latestSettings.dtl.baseUrl)
+        return restDiscovery.discover(
+            identityHints,
+            configured,
+            targetDeviceIds = targetDeviceIds
+        )
+    }
+
+    private suspend fun persistOnboardingMembership(membership: GolfCamSystemMembership) {
+        latestSystemMembership = membership
+        settingsRepository.saveSystemMembership(membership)
+        if (membership.hasValidRoles) {
+            val urls = membership.roleUrls()
+            val updated = latestSettings.copy(
+                operatingMode = OperatingMode.REST,
+                face = latestSettings.face.copy(baseUrl = checkNotNull(urls.face)),
+                dtl = latestSettings.dtl.copy(baseUrl = checkNotNull(urls.dtl))
+            )
+            latestSettings = updated
+            activeRestSettings = updated
+            settingsRepository.save(updated)
+            settingsRepository.saveCachedCameraUrls(urls)
+        }
+    }
+
     fun openAddGolfCam() {
+        viewModelScope.launch {
+            latestSystemMembership = settingsRepository.systemMembership.first()
+            openAddGolfCamLoaded()
+        }
+    }
+
+    private fun openAddGolfCamLoaded() {
         addGolfCamStateJob?.cancel()
         val setupCredential = SetupNetworkCredential.forDevelopmentBuild(
             enabled = BuildConfig.DEVELOPMENT_SETUP_CREDENTIAL_ENABLED,
@@ -273,9 +327,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             connector = setupWifiConnector,
             client = HttpProvisioningClient(),
             setupCredential = setupCredential,
-            rediscover = {
-                performDiscovery()
-                (state.value as? AppState.Ready)?.cameras?.any { it.connected } == true
+            initialMembership = latestSystemMembership,
+            persistMembership = ::persistOnboardingMembership,
+            updateRole = { member, role ->
+                val response = restClientFactory.create(member.baseUrl)
+                    .updateRole(if (role == CameraRole.FACE) "face" else "dtl")
+                response.successful && response.body?.updated == true &&
+                    response.body.device?.deviceId == member.deviceId
+            },
+            verifySystem = { membership ->
+                val result = discoverSystemMembers(membership)
+                val refreshed = membership.refreshAddresses(result.devices)
+                val verified = refreshed.members.all { member ->
+                    result.devices[member.deviceId]?.let { camera ->
+                        camera.ready && camera.role == member.role
+                    } == true
+                }
+                refreshed.takeIf { verified }
+            },
+            rediscover = { expectedDeviceId ->
+                val result = discoverSystemMembers(
+                    latestSystemMembership,
+                    targetDeviceIds = setOf(expectedDeviceId)
+                )
+                result.devices[expectedDeviceId]?.takeIf { it.healthy && it.ready }
             }
         )
         addGolfCamController = controller
@@ -283,6 +358,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             controller.state.collect { _addGolfCamState.value = it }
         }
         _showAddGolfCam.value = true
+        controller.resume()
     }
 
     fun closeAddGolfCam() {
@@ -304,6 +380,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun submitProvisioningWifi() { addGolfCamController?.submit() }
     fun retryAddGolfCamDiscovery() { addGolfCamController?.retryDiscovery() }
     fun retryAddGolfCamSetup() { addGolfCamController?.retrySetup() }
+    fun continueAddGolfCamOnboarding() { addGolfCamController?.continueOnboarding() }
+    fun assignAddGolfCamFaceOn(deviceId: String) { addGolfCamController?.assignFaceOn(deviceId) }
+    fun saveAddGolfCamRoles() { addGolfCamController?.saveRoles() }
+    fun retryAddGolfCamRoles() { addGolfCamController?.saveRoles() }
+    fun retryAddGolfCamVerification() { addGolfCamController?.retryVerification() }
+
+    fun openAlignmentAfterOnboarding() {
+        closeAddGolfCam()
+        viewModelScope.launch {
+            performDiscovery()
+            openCameraAlignment()
+        }
+    }
 
     fun openCameraSetup(value: GolfCamSettings) {
         val previousSettings = latestSettings

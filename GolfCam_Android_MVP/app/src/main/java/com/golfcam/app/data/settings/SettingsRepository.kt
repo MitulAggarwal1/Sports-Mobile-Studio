@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import com.golfcam.app.data.CameraUrls
+import com.golfcam.app.domain.CameraRole
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -27,6 +28,9 @@ class SettingsRepository(private val context: Context) {
             recordingDurationSeconds = (p[Keys.DURATION] ?: 10).coerceIn(3, 30)
         )
     }
+
+    val systemMembership: Flow<GolfCamSystemMembership> =
+        context.golfCamDataStore.data.map(::membershipFrom)
 
     suspend fun save(value: GolfCamSettings) {
         context.golfCamDataStore.edit { p ->
@@ -62,6 +66,19 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun saveSystemMembership(value: GolfCamSystemMembership) {
+        context.golfCamDataStore.edit { preferences ->
+            writeMember(
+                preferences, value.camera1,
+                Keys.CAMERA_1_ID, Keys.CAMERA_1_ROLE, Keys.CAMERA_1_URL
+            )
+            writeMember(
+                preferences, value.camera2,
+                Keys.CAMERA_2_ID, Keys.CAMERA_2_ROLE, Keys.CAMERA_2_URL
+            )
+        }
+    }
+
     private object Keys {
         val MODE = stringPreferencesKey("mode_v2")
         val FACE_URL = stringPreferencesKey("face_base_url")
@@ -71,6 +88,45 @@ class SettingsRepository(private val context: Context) {
         val DTL_PREVIEW_ROTATION = intPreferencesKey("dtl_preview_rotation")
         val CACHED_FACE_URL = stringPreferencesKey("cached_face_rest_url")
         val CACHED_DTL_URL = stringPreferencesKey("cached_dtl_rest_url")
+        val CAMERA_1_ID = stringPreferencesKey("system_camera_1_device_id")
+        val CAMERA_1_ROLE = stringPreferencesKey("system_camera_1_role")
+        val CAMERA_1_URL = stringPreferencesKey("system_camera_1_base_url")
+        val CAMERA_2_ID = stringPreferencesKey("system_camera_2_device_id")
+        val CAMERA_2_ROLE = stringPreferencesKey("system_camera_2_role")
+        val CAMERA_2_URL = stringPreferencesKey("system_camera_2_base_url")
+    }
+
+    private fun membershipFrom(p: Preferences) = GolfCamSystemMembership(
+        camera1 = readMember(p, Keys.CAMERA_1_ID, Keys.CAMERA_1_ROLE, Keys.CAMERA_1_URL),
+        camera2 = readMember(p, Keys.CAMERA_2_ID, Keys.CAMERA_2_ROLE, Keys.CAMERA_2_URL)
+    )
+
+    private fun readMember(
+        p: Preferences,
+        idKey: Preferences.Key<String>,
+        roleKey: Preferences.Key<String>,
+        urlKey: Preferences.Key<String>
+    ): GolfCamSystemMember? {
+        val deviceId = p[idKey] ?: return null
+        val baseUrl = p[urlKey] ?: return null
+        val role = p[roleKey]?.let { runCatching { CameraRole.valueOf(it) }.getOrNull() }
+        return GolfCamSystemMember(deviceId, role, normalizeBaseUrl(baseUrl))
+    }
+
+    private fun writeMember(
+        p: MutablePreferences,
+        member: GolfCamSystemMember?,
+        idKey: Preferences.Key<String>,
+        roleKey: Preferences.Key<String>,
+        urlKey: Preferences.Key<String>
+    ) {
+        if (member == null) {
+            p.remove(idKey); p.remove(roleKey); p.remove(urlKey)
+        } else {
+            p[idKey] = member.deviceId
+            member.role?.let { p[roleKey] = it.name } ?: p.remove(roleKey)
+            p[urlKey] = normalizeBaseUrl(member.baseUrl)
+        }
     }
 }
 

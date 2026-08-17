@@ -6,6 +6,7 @@ import com.golfcam.app.data.ProvisioningNetwork
 import com.golfcam.app.data.ProvisioningStatus
 import com.golfcam.app.data.SetupNetworkCredential
 import com.golfcam.app.data.SetupWifiConnector
+import com.golfcam.app.data.DiscoveredRestCamera
 import java.io.IOException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -54,8 +55,8 @@ class AddGolfCamHandoffTest {
         advanceUntilIdle()
 
         assertEquals(1, attempts)
-        assertEquals(AddGolfCamStep.SUCCESS, controller.state.value.step)
-        assertEquals("GolfCam connected", controller.state.value.message)
+        assertEquals(AddGolfCamStep.CAMERA_COMPLETE, controller.state.value.step)
+        assertEquals("GC-A001 connected", controller.state.value.message)
     }
 
     @Test
@@ -72,7 +73,7 @@ class AddGolfCamHandoffTest {
         advanceUntilIdle()
 
         assertEquals(3, attempts)
-        assertEquals(AddGolfCamStep.SUCCESS, controller.state.value.step)
+        assertEquals(AddGolfCamStep.CAMERA_COMPLETE, controller.state.value.step)
         assertEquals(SETUP_AP_TEARDOWN_DELAY_MS + 4_000L + 6_000L, testScheduler.currentTime)
     }
 
@@ -112,7 +113,7 @@ class AddGolfCamHandoffTest {
         advanceUntilIdle()
 
         assertEquals(1, client.submitCount)
-        assertEquals(AddGolfCamStep.SUCCESS, controller.state.value.step)
+        assertEquals(AddGolfCamStep.CAMERA_COMPLETE, controller.state.value.step)
     }
 
     @Test
@@ -159,7 +160,18 @@ class AddGolfCamHandoffTest {
         setupCredential = requireNotNull(
             SetupNetworkCredential.forDevelopmentBuild(true, "test-setup-credential")
         ),
-        rediscover = rediscover
+        rediscover = { if (rediscover()) discoveredCamera() else null }
+    )
+
+    private fun discoveredCamera() = DiscoveredRestCamera(
+        role = null,
+        baseUrl = "http://192.168.1.42:8080",
+        hostname = "golfcam",
+        healthy = true,
+        ready = true,
+        deviceId = "GC-A001",
+        hardwareRevision = "test",
+        setupSsid = "GolfCam-Setup-A001"
     )
 
     private fun submitHomeWifi(

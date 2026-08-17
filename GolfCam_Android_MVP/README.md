@@ -5,9 +5,11 @@ Raspberry Pi cameras.
 
 ## Add GolfCam provisioning
 
-The main camera screen now includes **Add GolfCam**. The MVP provisions one
-camera at a time and labels the flow `Camera 1 of 1`, leaving the UI structure
-ready for a future sequential `Camera 1 of 2` / `Camera 2 of 2` flow.
+The main camera screen includes **Add GolfCam System**. It provisions Camera 1
+and Camera 2 sequentially, persists each canonical `deviceId` immediately, then
+assigns exactly one Face-On and one Down-the-Line role. Setup resumes from the
+persisted member after an app restart and rejects selecting the same device
+twice.
 
 The app requests the Android Wi-Fi scan/connect permission, finds
 `GolfCam-Setup-*` networks, and connects using `WifiNetworkSpecifier` on Android
@@ -27,6 +29,13 @@ to 52 seconds after release (56 seconds including AP teardown). HTTP 202 means
 the credentials were accepted and the camera is transitioning; a rediscovery
 timeout does not imply that the Wi-Fi password was wrong. The timeout screen can
 retry discovery without resending credentials or restart setup explicitly.
+
+After both cameras join home Wi-Fi, Android discovers `GET /device`, matches
+cameras by persistent `deviceId`, and treats hostname/IP as replaceable network
+hints. Role confirmation calls `PUT /device/role` on both cameras, persists the
+pair and current URLs in DataStore, verifies both identities are online/ready,
+and updates the existing Face-On/DTL REST settings used by recording, Camera
+Setup, and Camera Alignment. No Wi-Fi password is stored with membership.
 
 For the development MVP, the temporary setup WPA2 credential is defined once in
 `development-provisioning.properties`. Debug builds inject it automatically and

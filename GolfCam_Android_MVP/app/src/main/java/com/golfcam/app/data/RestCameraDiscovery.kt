@@ -38,12 +38,15 @@ data class ActiveIpv4Subnet(val phoneIpv4: String, val prefixLength: Int) {
 }
 
 data class DiscoveredRestCamera(
-    val role: CameraRole,
+    val role: CameraRole?,
     val baseUrl: String,
     val hostname: String,
     val healthy: Boolean,
     val ready: Boolean,
-    val error: String? = null
+    val error: String? = null,
+    val deviceId: String = hostname,
+    val hardwareRevision: String = "legacy",
+    val setupSsid: String = ""
 )
 
 data class ProbeOutcome(
@@ -67,7 +70,8 @@ data class RestDiscoveryResult(
     val candidateCount: Int = 0,
     val scannedCount: Int = 0,
     val portMatches: Int = 0,
-    val diagnostics: List<String> = emptyList()
+    val diagnostics: List<String> = emptyList(),
+    val devices: Map<String, DiscoveredRestCamera> = cameras.values.associateBy { it.deviceId }
 ) {
     val urls: CameraUrls get() = CameraUrls(
         face = cameras[CameraRole.FACE]?.baseUrl,
@@ -108,6 +112,7 @@ class OkHttpRestDiscoveryProbe(
 ) : RestDiscoveryProbe {
     private val healthAdapter = golfCamMoshi.adapter(HealthResponse::class.java)
     private val statusAdapter = golfCamMoshi.adapter(StatusResponse::class.java)
+    private val identityAdapter = golfCamMoshi.adapter(DeviceIdentityResponse::class.java)
 
     override suspend fun checkKnownUrl(baseUrl: String): ProbeOutcome = inspect(baseUrl, false)
 
@@ -133,14 +138,17 @@ class OkHttpRestDiscoveryProbe(
             return ProbeOutcome(portOpen, diagnostic = "Invalid URL: $baseUrl")
         }
         return try {
+            val identity = getJson("$normalized/device", identityAdapter::fromJson)
+                ?: return ProbeOutcome(portOpen, diagnostic = "$normalized returned empty identity")
             val health = getJson("$normalized/health", healthAdapter::fromJson)
                 ?: return ProbeOutcome(portOpen, diagnostic = "$normalized returned empty health")
-            val role = when (health.role.lowercase()) {
+            val role = when (identity.role?.lowercase()) {
                 "face" -> CameraRole.FACE
                 "dtl" -> CameraRole.DTL
+                null -> null
                 else -> return ProbeOutcome(
                     portOpen,
-                    diagnostic = "$normalized returned unknown role '${health.role}'"
+                    diagnostic = "$normalized returned unknown role '${identity.role}'"
                 )
             }
             if (!health.ok) {
@@ -154,7 +162,10 @@ class OkHttpRestDiscoveryProbe(
                     portOpen,
                     DiscoveredRestCamera(
                         role, normalized, health.hostname, healthy = true, ready = false,
-                        error = "Status failed: ${error.message}"
+                        error = "Status failed: ${error.message}",
+                        deviceId = identity.deviceId,
+                        hardwareRevision = identity.hardwareRevision,
+                        setupSsid = identity.setupSsid
                     ),
                     "$normalized status failed: ${error.message}"
                 )
@@ -169,8 +180,8 @@ class OkHttpRestDiscoveryProbe(
                     status = getJson("$normalized/status", statusAdapter::fromJson)
                 }
             }
-            val statusRoleMatches = status?.role.isNullOrBlank() ||
-                status?.role.equals(health.role, ignoreCase = true)
+            val statusRoleMatches = role == null || status?.role.isNullOrBlank() ||
+                status?.role.equals(identity.role, ignoreCase = true)
             val statusError = when {
                 status == null -> "Empty status response"
                 !statusRoleMatches -> "Health/status role mismatch"
@@ -188,7 +199,10 @@ class OkHttpRestDiscoveryProbe(
                     hostname = health.hostname,
                     healthy = true,
                     ready = statusError == null,
-                    error = statusError
+                    error = statusError,
+                    deviceId = identity.deviceId,
+                    hardwareRevision = identity.hardwareRevision,
+                    setupSsid = identity.setupSsid
                 ),
                 statusError
             )
@@ -270,21 +284,26 @@ class RestCameraDiscovery(
     suspend fun discover(
         cached: CameraUrls,
         configured: CameraUrls,
+        targetDeviceIds: Set<String> = emptySet(),
         onProgress: (DiscoveryProgress) -> Unit = {}
     ): RestDiscoveryResult {
-        val found = linkedMapOf<CameraRole, DiscoveredRestCamera>()
+        val found = linkedMapOf<String, DiscoveredRestCamera>()
         val diagnostics = mutableListOf<String>()
         val triedUrls = linkedSetOf<String>()
 
+        fun discoveryComplete(): Boolean =
+            (targetDeviceIds.isNotEmpty() && targetDeviceIds.all { found[it]?.ready == true }) ||
+                found.byRole().hasBothReady()
+
         suspend fun checkKnown(label: String, urls: CameraUrls) {
-            if (found.hasBothReady()) return
-            onProgress(DiscoveryProgress(label, foundRoles = found.keys))
+            if (discoveryComplete()) return
+            onProgress(DiscoveryProgress(label, foundRoles = found.byRole().keys))
             val candidates = CameraRole.entries.mapNotNull(urls::url)
                 .mapNotNull { runCatching { normalizeBaseUrl(it) }.getOrNull() }
                 .filter(triedUrls::add)
             candidates.forEach { url ->
                 val outcome = probe.checkKnownUrl(url)
-                outcome.camera?.let { camera -> found.accept(camera) }
+                outcome.camera?.let { camera -> found.acceptByIdentity(camera) }
                 outcome.diagnostic?.let { diagnostics += "$url: $it" }
                 announceFound(found, onProgress)
             }
@@ -292,15 +311,19 @@ class RestCameraDiscovery(
 
         checkKnown("Checking cached cameras", cached)
         checkKnown("Checking configured URLs", configured)
-        if (found.hasBothReady()) {
-            return RestDiscoveryResult(found, diagnostics = diagnostics)
+        if (discoveryComplete()) {
+            val byRole = found.byRole()
+            return RestDiscoveryResult(byRole, diagnostics = diagnostics, devices = found)
         }
 
-        onProgress(DiscoveryProgress("Determining Wi-Fi network", foundRoles = found.keys))
+        onProgress(
+            DiscoveryProgress("Determining Wi-Fi network", foundRoles = found.byRole().keys)
+        )
         val subnet = subnetProvider.activeWifiSubnet()
             ?: return RestDiscoveryResult(
-                found,
+                found.byRole(),
                 diagnostics = diagnostics + "No active Wi-Fi IPv4 network"
+                , devices = found
             )
         val candidates = enumerateSubnetCandidates(
             subnet.phoneIpv4,
@@ -313,9 +336,10 @@ class RestCameraDiscovery(
         scanCandidates(candidates) { ip, outcome ->
             scanned++
             if (outcome.portOpen) portMatches++
-            outcome.camera?.let { camera -> found.accept(camera) }
+            outcome.camera?.let { camera -> found.acceptByIdentity(camera) }
             outcome.diagnostic?.let { diagnostics += "$ip: $it" }
-            val foundText = found.keys.joinToString { roleLabel(it) }
+            val foundRoles = found.byRole().keys
+            val foundText = foundRoles.joinToString { roleLabel(it) }
             onProgress(
                 DiscoveryProgress(
                     message = "Scanning $scanned/${candidates.size}" +
@@ -323,20 +347,21 @@ class RestCameraDiscovery(
                     scanned = scanned,
                     candidateCount = candidates.size,
                     portMatches = portMatches,
-                    foundRoles = found.keys
+                    foundRoles = foundRoles
                 )
             )
-            found.hasBothReady()
+            discoveryComplete()
         }
 
         return RestDiscoveryResult(
-            cameras = found,
+            cameras = found.byRole(),
             phoneIpv4 = subnet.phoneIpv4,
             prefixLength = subnet.prefixLength,
             candidateCount = candidates.size,
             scannedCount = scanned,
             portMatches = portMatches,
-            diagnostics = diagnostics
+            diagnostics = diagnostics,
+            devices = found
         )
     }
 
@@ -423,11 +448,12 @@ fun resolveRuntimeSettings(
 )
 
 private fun announceFound(
-    found: Map<CameraRole, DiscoveredRestCamera>,
+    found: Map<String, DiscoveredRestCamera>,
     onProgress: (DiscoveryProgress) -> Unit
 ) {
-    found.keys.forEach { role ->
-        onProgress(DiscoveryProgress("${roleLabel(role)} found", foundRoles = found.keys))
+    val roles = found.byRole().keys
+    roles.forEach { role ->
+        onProgress(DiscoveryProgress("${roleLabel(role)} found", foundRoles = roles))
     }
 }
 
@@ -435,10 +461,22 @@ private fun Map<CameraRole, DiscoveredRestCamera>.hasBothReady(): Boolean =
     CameraRole.entries.all { role -> this[role]?.ready == true }
 
 private fun MutableMap<CameraRole, DiscoveredRestCamera>.accept(camera: DiscoveredRestCamera) {
-    val existing = this[camera.role]
-    if (existing == null || (!existing.ready && camera.ready)) {
-        this[camera.role] = camera
-    }
+    val role = camera.role ?: return
+    val existing = this[role]
+    if (existing == null || (!existing.ready && camera.ready)) this[role] = camera
+}
+
+private fun Map<String, DiscoveredRestCamera>.byRole(): Map<CameraRole, DiscoveredRestCamera> {
+    val result = linkedMapOf<CameraRole, DiscoveredRestCamera>()
+    values.forEach(result::accept)
+    return result
+}
+
+private fun MutableMap<String, DiscoveredRestCamera>.acceptByIdentity(
+    camera: DiscoveredRestCamera
+) {
+    val existing = this[camera.deviceId]
+    if (existing == null || (!existing.ready && camera.ready)) this[camera.deviceId] = camera
 }
 
 private fun roleLabel(role: CameraRole): String =

@@ -108,7 +108,7 @@ fun CameraScreen(
                 ) {
                     Icon(Icons.Default.Add, null)
                     Spacer(Modifier.width(6.dp))
-                    Text("ADD GOLFCAM")
+                    Text("ADD SYSTEM")
                 }
                 FilledTonalButton(
                     onClick = onAlignCameras,

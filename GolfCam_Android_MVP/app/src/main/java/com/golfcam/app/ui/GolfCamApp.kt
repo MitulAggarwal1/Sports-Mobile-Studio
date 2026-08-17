@@ -45,6 +45,12 @@ fun GolfCamApp(
     onSubmitProvisioningWifi: () -> Unit,
     onRetryAddGolfCamDiscovery: () -> Unit,
     onRetryAddGolfCamSetup: () -> Unit,
+    onContinueAddGolfCamOnboarding: () -> Unit,
+    onAssignAddGolfCamFaceOn: (String) -> Unit,
+    onSaveAddGolfCamRoles: () -> Unit,
+    onRetryAddGolfCamRoles: () -> Unit,
+    onRetryAddGolfCamVerification: () -> Unit,
+    onOpenAlignmentAfterOnboarding: () -> Unit,
     onCloseSettings: () -> Unit,
     onOpenCameraSetup: (GolfCamSettings) -> Unit,
     onCloseCameraSetup: () -> Unit,
@@ -80,6 +86,12 @@ fun GolfCamApp(
             onSubmit = onSubmitProvisioningWifi,
             onRetryDiscovery = onRetryAddGolfCamDiscovery,
             onRetrySetup = onRetryAddGolfCamSetup,
+            onContinueOnboarding = onContinueAddGolfCamOnboarding,
+            onAssignFaceOn = onAssignAddGolfCamFaceOn,
+            onSaveRoles = onSaveAddGolfCamRoles,
+            onRetryRoles = onRetryAddGolfCamRoles,
+            onRetryVerification = onRetryAddGolfCamVerification,
+            onOpenAlignment = onOpenAlignmentAfterOnboarding,
             onDone = onCloseAddGolfCam
         )
         return
