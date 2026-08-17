@@ -365,9 +365,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val member = latestSystemMembership.members.firstOrNull { it.role == role }
                     ?: error("The selected GolfCam is not in the saved system.")
+                GolfCamLogger.debug(
+                    "Change Wi-Fi QR received: role=${role.name} deviceId=${member.deviceId} " +
+                        "baseUrl=${member.baseUrl}"
+                )
                 when (val preparation = changeWifiCoordinator.prepare(member, rawPairingCode)) {
-                    is ChangeWifiPreparation.Ready ->
+                    is ChangeWifiPreparation.Ready -> {
+                        GolfCamLogger.debug(
+                            "Change Wi-Fi opening reprovision controller: deviceId=${member.deviceId} " +
+                                "route=${preparation.route.name}"
+                        )
                         openAddGolfCamLoaded(member.deviceId, rawPairingCode)
+                    }
                     is ChangeWifiPreparation.Waiting ->
                         _testResults.update { it + (role to preparation.message) }
                 }

@@ -19,26 +19,40 @@ class ChangeWifiCoordinatorTest {
     fun reachableNormalAddressUsesAuthenticatedEnterSetup() = runTest {
         val actions = FakePairingActions()
         val connector = FakeSetupWifiConnector(listOf("GolfCam-Setup-A001"))
+        val logger = RecordingLogger()
 
-        val result = ChangeWifiCoordinator(actions, connector).prepare(member, rawQr)
+        val result = ChangeWifiCoordinator(actions, connector, logger).prepare(member, rawQr)
 
         assertEquals(ChangeWifiPreparation.Ready(ChangeWifiRoute.AUTHENTICATED_TRANSITION), result)
         assertEquals(1, actions.challengeCalls)
         assertEquals(1, actions.submitCalls)
         assertEquals(0, connector.scanCalls)
+        assertEquals("Change Wi-Fi route: AUTHENTICATED_TRANSITION", logger.messages.last())
+        assertDiagnosticsContainNoCredentials(logger)
     }
 
     @Test
     fun unreachableNormalAddressAndExactVisibleSsidResumesSetupWithoutActionPost() = runTest {
         val actions = FakePairingActions(endpointUnavailable = true)
-        val connector = FakeSetupWifiConnector(listOf("GolfCam-Setup-A001"))
+        val connector = FakeSetupWifiConnector(listOf("Private-Home-SSID", "GolfCam-Setup-A001"))
+        val logger = RecordingLogger()
 
-        val result = ChangeWifiCoordinator(actions, connector).prepare(member, rawQr)
+        val result = ChangeWifiCoordinator(actions, connector, logger).prepare(member, rawQr)
 
         assertEquals(ChangeWifiPreparation.Ready(ChangeWifiRoute.ALREADY_IN_SETUP), result)
         assertEquals(1, actions.challengeCalls)
         assertEquals(0, actions.submitCalls)
         assertEquals(1, connector.scanCalls)
+        assertTrue(logger.messages.contains("Change Wi-Fi checking normal endpoint"))
+        assertTrue(logger.messages.contains(
+            "Change Wi-Fi normal endpoint unavailable; checking setup SSIDs"
+        ))
+        assertTrue(logger.messages.contains(
+            "Change Wi-Fi visible setup SSIDs: [GolfCam-Setup-A001]"
+        ))
+        assertFalse(logger.messages.joinToString().contains("Private-Home-SSID"))
+        assertEquals("Change Wi-Fi route: ALREADY_IN_SETUP", logger.messages.last())
+        assertDiagnosticsContainNoCredentials(logger)
     }
 
     @Test
@@ -55,7 +69,8 @@ class ChangeWifiCoordinatorTest {
     @Test
     fun neitherEndpointNorSetupApProducesSecretFreeRetryableState() = runTest {
         val actions = FakePairingActions(endpointUnavailable = true)
-        val result = ChangeWifiCoordinator(actions, FakeSetupWifiConnector(emptyList()))
+        val logger = RecordingLogger()
+        val result = ChangeWifiCoordinator(actions, FakeSetupWifiConnector(emptyList()), logger)
             .prepare(member, rawQr)
 
         val message = (result as ChangeWifiPreparation.Waiting).message
@@ -64,6 +79,8 @@ class ChangeWifiCoordinatorTest {
         assertTrue(message.contains("retry", ignoreCase = true))
         assertFalse(message.contains(masterSecret))
         assertEquals(0, actions.submitCalls)
+        assertEquals("Change Wi-Fi route: WAITING", logger.messages.last())
+        assertDiagnosticsContainNoCredentials(logger)
     }
 
     @Test
@@ -103,6 +120,20 @@ class ChangeWifiCoordinatorTest {
             submitCalls++
             return PairingActionResponse(true, deviceId, purpose, "transitioning_to_setup")
         }
+    }
+
+    private fun assertDiagnosticsContainNoCredentials(logger: RecordingLogger) {
+        val messages = logger.messages.joinToString()
+        val derivedCredential = SetupNetworkCredential.fromPairingSecret(masterSecret).passphrase()
+        assertFalse(messages.contains(rawQr))
+        assertFalse(messages.contains(masterSecret))
+        assertFalse(messages.contains(derivedCredential))
+    }
+
+    private class RecordingLogger : CameraLogger {
+        val messages = mutableListOf<String>()
+        override fun debug(message: String) { messages += message }
+        override fun error(message: String, error: Throwable) { messages += message }
     }
 
     private class FakeSetupWifiConnector(private val visibleSsids: List<String>) : SetupWifiConnector {

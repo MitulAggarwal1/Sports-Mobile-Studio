@@ -129,7 +129,11 @@ class AddGolfCamController(
     fun acceptPairingCode(raw: String) {
         try {
             val pairing = GolfCamPairingQr.parse(raw)
+            logger.debug(
+                "Pairing code accepted: deviceId=${pairing.deviceId} setupSsid=${pairing.setupSsid}"
+            )
             pendingPairing = pairing
+            logger.debug("Selecting setup camera from pairing: ${pairing.setupSsid}")
             selectCamera(pairing.setupSsid)
         } catch (error: IllegalArgumentException) {
             pendingPairing = null

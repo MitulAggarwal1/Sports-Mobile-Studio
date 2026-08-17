@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -42,8 +43,14 @@ class PairingOnboardingTest {
         )
         assertEquals(
             "GolfCam setup credential source: pairing; ssid=GolfCam-Setup-A001",
-            logger.messages.first()
+            logger.messages.first { it.startsWith("GolfCam setup credential source:") }
         )
+        assertTrue(logger.messages.contains(
+            "Pairing code accepted: deviceId=GC-A001 setupSsid=GolfCam-Setup-A001"
+        ))
+        assertTrue(logger.messages.contains(
+            "Selecting setup camera from pairing: GolfCam-Setup-A001"
+        ))
         assertFalse(logger.messages.joinToString().contains(secret))
         assertFalse(
             logger.messages.joinToString()
