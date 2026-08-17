@@ -6,6 +6,7 @@ import com.golfcam.app.data.ProvisioningNetwork
 import com.golfcam.app.data.ProvisioningStatus
 import com.golfcam.app.data.SetupNetworkCredential
 import com.golfcam.app.data.SetupWifiConnector
+import com.golfcam.app.data.CameraLogger
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -22,7 +23,8 @@ class PairingOnboardingTest {
     @Test
     fun qrCredentialReachesConnectorAndIsAbsentFromUiState() = runTest {
         val connector = RecordingConnector()
-        val controller = controller(connector, status("GC-A001"))
+        val logger = RecordingLogger()
+        val controller = controller(connector, status("GC-A001"), logger)
         controller.acceptPairingCode(qr("GC-A001"))
         advanceUntilIdle()
         assertNotNull(connector.credential)
@@ -36,6 +38,15 @@ class PairingOnboardingTest {
         assertFalse(controller.state.value.toString().contains(secret))
         assertFalse(
             controller.state.value.toString()
+                .contains("C1CS5TZSk1NB8usq6j9SNgjxoqMKg7H0qJ4DLVOS_7M")
+        )
+        assertEquals(
+            "GolfCam setup credential source: pairing; ssid=GolfCam-Setup-A001",
+            logger.messages.first()
+        )
+        assertFalse(logger.messages.joinToString().contains(secret))
+        assertFalse(
+            logger.messages.joinToString()
                 .contains("C1CS5TZSk1NB8usq6j9SNgjxoqMKg7H0qJ4DLVOS_7M")
         )
     }
@@ -74,7 +85,8 @@ class PairingOnboardingTest {
 
     private fun kotlinx.coroutines.test.TestScope.controller(
         connector: RecordingConnector,
-        returnedStatus: ProvisioningStatus
+        returnedStatus: ProvisioningStatus,
+        logger: CameraLogger = RecordingLogger()
     ) = AddGolfCamController(
         scope = this,
         connector = connector,
@@ -84,6 +96,7 @@ class PairingOnboardingTest {
             override suspend fun submit(ssid: String, password: String) = ProvisionWifiResponse(true)
         },
         setupCredential = null,
+        logger = logger,
         rediscover = { null }
     )
 
@@ -105,5 +118,11 @@ class PairingOnboardingTest {
         }
         override suspend fun awaitNormalNetwork(timeoutMillis: Long) = true
         override fun release() = Unit
+    }
+
+    private class RecordingLogger : CameraLogger {
+        val messages = mutableListOf<String>()
+        override fun debug(message: String) { messages += message }
+        override fun error(message: String, error: Throwable) { messages += message }
     }
 }

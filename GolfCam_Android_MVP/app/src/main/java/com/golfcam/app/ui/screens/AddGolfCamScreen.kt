@@ -17,6 +17,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.golfcam.app.data.GolfCamLogger
+import com.golfcam.app.data.CameraLogger
 import com.golfcam.app.data.GolfCamPairing
 import com.golfcam.app.data.GolfCamPairingQr
 import com.golfcam.app.data.ProvisioningClient
@@ -85,6 +86,7 @@ class AddGolfCamController(
     private val updateRole: suspend (GolfCamSystemMember, CameraRole) -> Boolean = { _, _ -> true },
     private val verifySystem: suspend (GolfCamSystemMembership) -> GolfCamSystemMembership? = { it },
     private val reprovisionDeviceId: String? = null,
+    private val logger: CameraLogger = GolfCamLogger,
     private val rediscover: suspend (String) -> DiscoveredRestCamera?
 ) {
     private val _state = MutableStateFlow(
@@ -152,11 +154,14 @@ class AddGolfCamController(
         if (pairing != null) {
             check(ssid == pairing.setupSsid) { "The selected setup network does not match the scanned GolfCam." }
         }
+        logger.debug(
+            "GolfCam setup credential source: ${if (pairing != null) "pairing" else "development"}; ssid=$ssid"
+        )
         connector.connect(ssid, credential)
         // WifiNetworkSpecifier now owns the credential; do not retain it in onboarding state.
         pendingPairing = null
         val status = client.status()
-        GolfCamLogger.debug(
+        logger.debug(
             "Provisioning status parsed: deviceId=${status.deviceId} state=${status.state} " +
                 "setupActive=${status.setupActive} setupSsid=${status.setupSsid} role=${status.role}"
         )
