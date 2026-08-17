@@ -158,7 +158,7 @@ class AddGolfCamHandoffTest {
         connector = connector,
         client = client,
         setupCredential = requireNotNull(
-            SetupNetworkCredential.forDevelopmentBuild(true, "test-setup-credential")
+            SetupNetworkCredential.fromConfiguredValue("test-setup-credential")
         ),
         rediscover = { if (rediscover()) discoveredCamera() else null }
     )

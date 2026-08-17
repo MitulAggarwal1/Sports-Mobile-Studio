@@ -50,8 +50,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val previewReleaseGate = PreviewReleaseGate()
     private val livePreviewSessionFactory = Media3LivePreviewSessionFactory(application)
     private val setupWifiConnector = AndroidSetupWifiConnector(application)
-    private val pairingActionClient = PairingActionClient()
-    private val changeWifiCoordinator = ChangeWifiCoordinator(pairingActionClient, setupWifiConnector)
 
     private val _state = MutableStateFlow<AppState>(AppState.Discovering("Starting camera check"))
     val state: StateFlow<AppState> = _state.asStateFlow()
@@ -357,14 +355,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun openAddGolfCamLoaded(
-        reprovisionDeviceId: String? = null,
-        pairingCode: String? = null
-    ) {
+    private fun openAddGolfCamLoaded(reprovisionDeviceId: String? = null) {
         addGolfCamStateJob?.cancel()
-        val setupCredential = SetupNetworkCredential.forDevelopmentBuild(
-            enabled = BuildConfig.DEVELOPMENT_SETUP_CREDENTIAL_ENABLED,
-            configuredValue = BuildConfig.DEVELOPMENT_SETUP_PASSWORD
+        val setupCredential = SetupNetworkCredential.fromConfiguredValue(
+            BuildConfig.GOLFCAM_SETUP_PASSWORD
         )
         val controller = AddGolfCamController(
             scope = viewModelScope,
@@ -404,98 +398,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _showAddGolfCam.value = true
         if (reprovisionDeviceId == null) controller.resume()
-        if (pairingCode != null) {
-            controller.acceptPairingCode(pairingCode)
-        } else if (
-            reprovisionDeviceId == null && controller.state.value.step == AddGolfCamStep.INTRO
-        ) {
+        if (controller.state.value.step == AddGolfCamStep.INTRO) {
             controller.findCameras()
         }
     }
 
-    fun startChangeWifi(role: CameraRole, onPairingRequired: () -> Unit) {
+    fun startChangeWifi(role: CameraRole) {
         viewModelScope.launch {
-            prepareChangeWifi(role, rawPairingCode = null, onPairingRequired)
-        }
-    }
-
-    fun changeWifiFromPairing(role: CameraRole, rawPairingCode: String) {
-        viewModelScope.launch {
-            prepareChangeWifi(role, rawPairingCode, onPairingRequired = {})
-        }
-    }
-
-    private suspend fun prepareChangeWifi(
-        role: CameraRole,
-        rawPairingCode: String?,
-        onPairingRequired: () -> Unit
-    ) {
-        try {
             val member = latestSystemMembership.members.firstOrNull { it.role == role }
-                ?: error("The selected GolfCam is not in the saved system.")
-            if (rawPairingCode != null) {
-                GolfCamLogger.debug(
-                    "Change Wi-Fi QR received: role=${role.name} deviceId=${member.deviceId} " +
-                        "baseUrl=${member.baseUrl}"
-                )
+            if (member == null) {
+                _testResults.update { it + (role to "The selected GolfCam is not in the saved system.") }
+                return@launch
             }
             _testResults.update {
-                it + (role to "Looking for ${setupSsidForDeviceId(member.deviceId)}...")
+                it + (role to "Put ${setupSsidForDeviceId(member.deviceId)} into setup mode, then select it.")
             }
-            when (val preparation = changeWifiCoordinator.prepare(
-                member = member,
-                rawPairingCode = rawPairingCode,
-                automaticSetupCredentialAvailable =
-                    BuildConfig.DEVELOPMENT_SETUP_CREDENTIAL_ENABLED
-            )) {
-                is ChangeWifiPreparation.Ready -> {
-                    GolfCamLogger.debug(
-                        "Change Wi-Fi opening reprovision controller: deviceId=${member.deviceId} " +
-                            "route=${preparation.route.name}"
-                    )
-                    openAddGolfCamLoaded(member.deviceId, rawPairingCode)
-                    if (rawPairingCode == null) {
-                        addGolfCamController?.selectCamera(setupSsidForDeviceId(member.deviceId))
-                    }
-                }
-                is ChangeWifiPreparation.PairingRequired -> {
-                    _testResults.update { it + (role to preparation.message) }
-                    onPairingRequired()
-                }
-                is ChangeWifiPreparation.Waiting ->
-                    _testResults.update { it + (role to preparation.message) }
-            }
-        } catch (error: Throwable) {
-            _testResults.update { it + (role to (error.message ?: "Could not start Change Wi-Fi.")) }
-        }
-    }
-
-    fun factoryResetFromPairing(role: CameraRole, rawPairingCode: String) {
-        viewModelScope.launch {
-            try {
-                val pairing = GolfCamPairingQr.parse(rawPairingCode)
-                val member = latestSystemMembership.members.firstOrNull { it.role == role }
-                    ?: error("The selected GolfCam is not in the saved system.")
-                check(member.deviceId == pairing.deviceId) {
-                    "The scanned QR does not belong to the selected system camera."
-                }
-                val response = pairingActionClient.request(
-                    member.baseUrl, "factory-reset", member.deviceId, pairing.credential
-                )
-                check(response.accepted) { response.message ?: "The camera rejected factory reset." }
-                val updated = latestSystemMembership.remove(member.deviceId)
-                persistOnboardingMembership(updated)
-                settingsRepository.clearCachedCameraUrl(role)
-                if (_managedCameraNavigation.value?.deviceId == member.deviceId) {
-                    _managedCameraNavigation.value = null
-                    _showSettings.value = true
-                }
-                _testResults.update {
-                    it + (role to "Factory reset accepted. The physical QR remains valid.")
-                }
-            } catch (error: Throwable) {
-                _testResults.update { it + (role to (error.message ?: "Could not factory reset GolfCam.")) }
-            }
+            openAddGolfCamLoaded(member.deviceId)
         }
     }
 
@@ -544,11 +462,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun findSetupCameras() { addGolfCamController?.findCameras() }
-    fun acceptGolfCamPairingCode(raw: String) { addGolfCamController?.acceptPairingCode(raw) }
-    fun golfCamPairingScanFailed(message: String) { addGolfCamController?.pairingScanFailed(message) }
-    fun golfCamMaintenanceScanFailed(role: CameraRole, message: String) {
-        _testResults.update { it + (role to message) }
-    }
     fun selectSetupCamera(ssid: String) { addGolfCamController?.selectCamera(ssid) }
     fun selectProvisioningWifi(network: ProvisioningNetwork) { addGolfCamController?.selectWifi(network) }
     fun openManualProvisioningSsid() { addGolfCamController?.openManualSsid() }

@@ -16,24 +16,19 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AddGolfCamCredentialTest {
-    private val configuredPassphrase = BuildConfig.DEVELOPMENT_SETUP_PASSWORD.ifEmpty { java.util.UUID.randomUUID().toString() }
+    private val configuredPassphrase = BuildConfig.GOLFCAM_SETUP_PASSWORD.ifEmpty { java.util.UUID.randomUUID().toString() }
 
     @Test
     fun developmentCredentialReachesSetupWifiConnector() = runTest {
-        assertTrue(BuildConfig.DEVELOPMENT_SETUP_CREDENTIAL_ENABLED)
         assertTrue(configuredPassphrase.length in 8..63)
-        val credential = requireNotNull(
-            SetupNetworkCredential.forDevelopmentBuild(
-                BuildConfig.DEVELOPMENT_SETUP_CREDENTIAL_ENABLED,
-                configuredPassphrase
-            )
+        val credential = SetupNetworkCredential.fromConfiguredValue(
+            configuredPassphrase
         )
         val connector = RecordingConnector()
         val controller = AddGolfCamController(this, connector, ReadyClient(), credential) { null }
@@ -48,7 +43,7 @@ class AddGolfCamCredentialTest {
     @Test
     fun credentialIsRedactedAndNeverAddedToUiStateOrErrorText() = runTest {
         val credentialValue = configuredPassphrase
-        val credential = requireNotNull(SetupNetworkCredential.forDevelopmentBuild(true, credentialValue))
+        val credential = SetupNetworkCredential.fromConfiguredValue(credentialValue)
         val connector = RecordingConnector(failConnection = true)
         val controller = AddGolfCamController(this, connector, ReadyClient(), credential) { null }
 
@@ -63,20 +58,8 @@ class AddGolfCamCredentialTest {
     }
 
     @Test
-    fun productionConfigurationCannotUseDevelopmentCredential() {
-        assertNull(
-            SetupNetworkCredential.forDevelopmentBuild(
-                enabled = false,
-                configuredValue = configuredPassphrase
-            )
-        )
-    }
-
-    @Test
     fun debugDiscoveryConnectsToSingleVisibleSetupCameraWithoutQr() = runTest {
-        val credential = requireNotNull(
-            SetupNetworkCredential.forDevelopmentBuild(true, configuredPassphrase)
-        )
+        val credential = SetupNetworkCredential.fromConfiguredValue(configuredPassphrase)
         val connector = RecordingConnector()
         val controller = AddGolfCamController(this, connector, ReadyClient(), credential) { null }
 
@@ -94,23 +77,8 @@ class AddGolfCamCredentialTest {
     }
 
     @Test
-    fun releaseSelectionRetainsSecureQrCredentialRequirement() = runTest {
-        val connector = RecordingConnector()
-        val controller = AddGolfCamController(this, connector, ReadyClient(), null) { null }
-
-        controller.selectCamera("GolfCam-Setup-A001")
-        advanceUntilIdle()
-
-        assertEquals(AddGolfCamStep.PAIRING_REQUIRED, controller.state.value.step)
-        assertNull(connector.receivedCredential)
-        assertTrue(controller.state.value.message.orEmpty().contains("QR"))
-    }
-
-    @Test
     fun changeWifiRejectsProvisioningStatusFromAnotherDevice() = runTest {
-        val credential = requireNotNull(
-            SetupNetworkCredential.forDevelopmentBuild(true, configuredPassphrase)
-        )
+        val credential = SetupNetworkCredential.fromConfiguredValue(configuredPassphrase)
         val membership = GolfCamSystemMembership(
             camera1 = GolfCamSystemMember(
                 "GC-A001", CameraRole.FACE, "http://192.0.2.11:8080"
@@ -133,13 +101,42 @@ class AddGolfCamCredentialTest {
         assertTrue(controller.state.value.message.orEmpty().contains("selected system camera"))
     }
 
+    @Test
+    fun changeWifiScanShowsOnlyTheSelectedSavedCamera() = runTest {
+        val membership = GolfCamSystemMembership(
+            camera1 = GolfCamSystemMember(
+                "GC-A001", CameraRole.FACE, "http://192.0.2.11:8080"
+            )
+        )
+        val controller = AddGolfCamController(
+            scope = this,
+            connector = RecordingConnector(
+                visibleSsids = listOf("GolfCam-Setup-A001", "GolfCam-Setup-A002")
+            ),
+            client = ReadyClient(),
+            setupCredential = SetupNetworkCredential.fromConfiguredValue(
+                configuredPassphrase
+            ),
+            initialMembership = membership,
+            reprovisionDeviceId = "GC-A001",
+            rediscover = { null }
+        )
+
+        controller.findCameras()
+        advanceUntilIdle()
+
+        assertEquals(listOf("GolfCam-Setup-A001"), controller.state.value.setupSsids)
+        assertEquals(AddGolfCamStep.CHOOSE_CAMERA, controller.state.value.step)
+    }
+
     private class RecordingConnector(
-        private val failConnection: Boolean = false
+        private val failConnection: Boolean = false,
+        private val visibleSsids: List<String> = listOf("GolfCam-Setup-A001")
     ) : SetupWifiConnector {
         var receivedCredential: SetupNetworkCredential? = null
         var receivedSsid: String? = null
 
-        override suspend fun setupSsids(): List<String> = listOf("GolfCam-Setup-A001")
+        override suspend fun setupSsids(): List<String> = visibleSsids
 
         override suspend fun connect(ssid: String, credential: SetupNetworkCredential) {
             receivedSsid = ssid

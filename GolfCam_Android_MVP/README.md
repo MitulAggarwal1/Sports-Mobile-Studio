@@ -37,18 +37,18 @@ pair and current URLs in DataStore, verifies both identities are online/ready,
 and updates the existing Face-On/DTL REST settings used by recording, Camera
 Setup, and Camera Alignment. No Wi-Fi password is stored with membership.
 
-For the development MVP, the temporary setup WPA2 credential is defined once in
-`development-provisioning.properties`. Debug builds inject it automatically and
+For the current prototype, the shared setup WPA2 credential is defined once in
+`development-provisioning.properties`. Android builds inject it automatically and
 the Add GolfCam UI does not ask the customer for it. Keep that value synchronized
 with `GOLFCAM_SETUP_PASSWORD` in `/etc/golfcam/provision.env` on development Pis.
 
 ```properties
 # development-provisioning.properties
-GOLFCAM_SETUP_PASSWORD=<development-only-value>
+GOLFCAM_SETUP_PASSWORD=
 ```
 
-Release builds explicitly disable and omit this shared development credential.
-Before production, per-device QR/pairing secrets must replace it.
+Change Wi-Fi uses the same direct setup-network scan and credential; QR scanning
+and authenticated maintenance actions are not part of this rollback build.
 
 ## Architecture
 

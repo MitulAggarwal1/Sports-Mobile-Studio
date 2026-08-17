@@ -9,12 +9,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.golfcam.app.ui.GolfCamApp
 import com.golfcam.app.ui.theme.GolfCamTheme
-import com.golfcam.app.data.AndroidPairingCodeScanner
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,7 +49,6 @@ class MainActivity : ComponentActivity() {
                     }
                     wifiPermissionLauncher.launch(permissions)
                 }
-                val pairingScanner = remember { AndroidPairingCodeScanner(this@MainActivity) }
                 GolfCamApp(
                     state = state,
                     showSettings = showSettings,
@@ -79,12 +76,6 @@ class MainActivity : ComponentActivity() {
                     onOpenAddGolfCam = openAddGolfCam,
                     onCloseAddGolfCam = viewModel::closeAddGolfCam,
                     onFindSetupCameras = viewModel::findSetupCameras,
-                    onScanSetupCamera = {
-                        pairingScanner.scan(
-                            viewModel::acceptGolfCamPairingCode,
-                            viewModel::golfCamPairingScanFailed
-                        )
-                    },
                     onSelectSetupCamera = viewModel::selectSetupCamera,
                     onSelectProvisioningWifi = viewModel::selectProvisioningWifi,
                     onOpenManualProvisioningSsid = viewModel::openManualProvisioningSsid,
@@ -108,20 +99,7 @@ class MainActivity : ComponentActivity() {
                     onResetGolfCamOnboarding = viewModel::resetGolfCamOnboardingData,
                     onCloseSettings = viewModel::closeSettings,
                     onOpenCameraSetup = viewModel::openCameraSetup,
-                    onChangeGolfCamWifi = { role ->
-                        viewModel.startChangeWifi(role) {
-                            pairingScanner.scan(
-                                { raw -> viewModel.changeWifiFromPairing(role, raw) },
-                                { message -> viewModel.golfCamMaintenanceScanFailed(role, message) }
-                            )
-                        }
-                    },
-                    onFactoryResetGolfCam = { role ->
-                        pairingScanner.scan(
-                            { raw -> viewModel.factoryResetFromPairing(role, raw) },
-                            { message -> viewModel.golfCamMaintenanceScanFailed(role, message) }
-                        )
-                    },
+                    onChangeGolfCamWifi = viewModel::startChangeWifi,
                     onRemoveSavedGolfCam = viewModel::removeSavedGolfCam,
                     onCloseCameraSetup = viewModel::closeCameraSetup,
                     onRefreshCameraConfig = viewModel::refreshCameraConfig,

@@ -93,12 +93,12 @@ class GolfCamSystemUxTest {
     }
 
     @Test
-    fun transientQrArchitectureDoesNotExposeARePairAction() {
+    fun managementOffersOnlyAppSideWifiAndRemovalActions() {
         val labels = ManagedCameraAction.entries.map { it.label }
 
         assertTrue(labels.contains("Change Wi-Fi"))
         assertTrue(labels.contains("Remove from app"))
-        assertTrue(labels.contains("Factory reset"))
+        assertEquals(2, labels.size)
         assertFalse(labels.any { it.contains("pair", ignoreCase = true) })
     }
 

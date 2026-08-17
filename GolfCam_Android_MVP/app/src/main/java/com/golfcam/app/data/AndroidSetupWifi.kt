@@ -17,7 +17,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
-import java.security.MessageDigest
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -30,10 +29,7 @@ interface SetupWifiConnector {
 
 const val SETUP_NETWORK_CONNECTION_ERROR = "Could not connect to the GolfCam setup network."
 
-class AndroidSetupWifiConnector(
-    context: Context,
-    private val logger: CameraLogger = GolfCamLogger
-) : SetupWifiConnector {
+class AndroidSetupWifiConnector(context: Context) : SetupWifiConnector {
     private val appContext = context.applicationContext
     private val wifi = appContext.getSystemService(WifiManager::class.java)
     private val connectivity = appContext.getSystemService(ConnectivityManager::class.java)
@@ -64,7 +60,6 @@ class AndroidSetupWifiConnector(
     private suspend fun connectModern(ssid: String, credential: SetupNetworkCredential) = withTimeout(30_000) {
         suspendCancellableCoroutine { continuation ->
             val passphrase = credential.passphrase()
-            logger.debug(setupCredentialFingerprintLog(ssid, passphrase))
             val specifier = WifiNetworkSpecifier.Builder()
                 .setSsid(ssid)
                 .setWpa2Passphrase(passphrase)
@@ -129,11 +124,4 @@ class AndroidSetupWifiConnector(
             @Suppress("UNREACHABLE_CODE")
             false
         } ?: false
-}
-
-internal fun setupCredentialFingerprintLog(ssid: String, passphrase: String): String {
-    val sha256 = MessageDigest.getInstance("SHA-256")
-        .digest(passphrase.toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it) }
-    return "GolfCam setup credential: ssid=$ssid length=${passphrase.length} sha256=$sha256"
 }

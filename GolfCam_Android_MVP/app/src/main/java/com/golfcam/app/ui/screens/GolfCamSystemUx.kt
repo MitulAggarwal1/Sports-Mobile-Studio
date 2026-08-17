@@ -20,8 +20,7 @@ data class ManagedCameraNavigation(
 
 internal enum class ManagedCameraAction(val label: String) {
     CHANGE_WIFI("Change Wi-Fi"),
-    REMOVE_FROM_APP("Remove from app"),
-    FACTORY_RESET("Factory reset")
+    REMOVE_FROM_APP("Remove from app")
 }
 
 internal fun savedCameraPresentations(

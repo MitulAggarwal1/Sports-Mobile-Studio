@@ -140,7 +140,7 @@ fun SettingsScreen(
                 ) {
                     Text("GolfCam System", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Changing Wi-Fi or resetting requires scanning the physical camera QR. Pairing secrets are never saved by the app.",
+                        "To change Wi-Fi, put the selected camera into setup mode and choose its GolfCam-Setup network.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     val presentations = savedCameraPresentations(membership, testResults)

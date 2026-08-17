@@ -18,30 +18,18 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Protocol
 
 from flask import Flask, jsonify, request
 from werkzeug.serving import BaseWSGIServer, make_server
 
 from device_identity import (
     DEFAULT_IDENTITY_PATH,
-    DEFAULT_PAIRING_PATH,
     DeviceIdentity,
     ProvisioningError,
-    create_pairing_credential,
     create_identity,
     load_identity,
-    load_pairing_credential,
-    pairing_uri,
-    save_pairing_credential,
     save_identity,
-    update_identity_role,
-)
-from pairing_security import (
-    DEFAULT_ACTION_PATH,
-    clear_pending_action,
-    derive_setup_wifi_password,
-    load_pending_action,
 )
 
 
@@ -583,24 +571,13 @@ def camera_is_busy(url: str = "http://127.0.0.1:8080/status") -> bool:
         return False
 
 
-def resolve_setup_password(
-    pairing_path: Path,
-    environment: Mapping[str, str] = os.environ,
-) -> str:
-    try:
-        master_secret = load_pairing_credential(pairing_path).pairingSecret
-        return derive_setup_wifi_password(master_secret)
-    except ProvisioningError as pairing_error:
-        allow_development = environment.get(
-            "GOLFCAM_ALLOW_DEVELOPMENT_SETUP_PASSWORD", ""
-        ).lower() in {"1", "true", "yes"}
-        password = environment.get("GOLFCAM_SETUP_PASSWORD") if allow_development else None
-        if not password:
-            raise ProvisioningError(
-                "A per-device pairing credential is required; development fallback is disabled"
-            ) from pairing_error
-        LOGGER.warning("Using explicitly enabled development setup credential fallback")
-        return password
+def resolve_setup_password() -> str:
+    password = os.environ.get("GOLFCAM_SETUP_PASSWORD", "")
+    if not 8 <= len(password) <= 63:
+        raise ProvisioningError(
+            "GOLFCAM_SETUP_PASSWORD must contain 8 to 63 characters."
+        )
+    return password
 
 
 class ProvisioningController:
@@ -784,12 +761,8 @@ def run_service(
     nm_ready_timeout: int,
     force_setup: bool = False,
     setup_duration_seconds: int | None = None,
-    action_path: Path | None = None,
-    factory_reset: bool = False,
 ) -> None:
     controller.network.wait_ready(nm_ready_timeout)
-    if factory_reset:
-        controller.network.delete_golfcam_profiles()
     if force_setup:
         LOGGER.info("Explicit setup transition requested; temporarily leaving normal Wi-Fi")
     else:
@@ -805,17 +778,9 @@ def run_service(
     try:
         try:
             controller.enter_setup()
-        except SetupStartupError as error:
+        except SetupStartupError:
             # enter_setup already stopped partial AP resources and restored NM.
             cleanup_required = False
-            if action_path is not None and action_path.exists():
-                LOGGER.error(
-                    "Setup AP startup failed for durable action (%s); normal Wi-Fi was "
-                    "restored, the action marker is retained, and automatic retry "
-                    "is suppressed until explicit service restart or a later boot",
-                    error,
-                )
-                return
             raise
         LOGGER.info(
             "Setup AP %s is active at %s",
@@ -826,8 +791,6 @@ def run_service(
         # failure must never leave hostapd/dnsmasq alive without port 8090.
         server = ApiServer(create_app(controller))
         controller.fatal_callback = server.shutdown
-        if action_path is not None:
-            clear_pending_action(action_path)
         server.serve(
             setup_duration_seconds,
             timeout_guard=lambda: controller.snapshot()["state"] in {
@@ -867,20 +830,14 @@ def install_termination_handlers() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--identity-path", type=Path, default=Path(os.environ.get("GOLFCAM_DEVICE_IDENTITY", DEFAULT_IDENTITY_PATH)))
-    parser.add_argument("--pairing-path", type=Path, default=Path(os.environ.get("GOLFCAM_PAIRING_CREDENTIAL", DEFAULT_PAIRING_PATH)))
-    parser.add_argument("--action-path", type=Path, default=Path(os.environ.get("GOLFCAM_PROVISION_ACTION", DEFAULT_ACTION_PATH)))
     parser.add_argument("--init-device-id", nargs="?", const="", help="Create persistent identity, optionally using the supplied GC-XXXX ID")
-    parser.add_argument("--init-pairing", action="store_true", help="Manufacturing only: create and print this device's pairing QR payload")
-    parser.add_argument("--rotate-pairing", action="store_true", help="Destructive service operation: replace the pairing secret and print a new QR payload")
-    parser.add_argument("--pairing-owner", default="golf", help="Service account that owns the mode-0600 pairing file")
+    parser.add_argument("--identity-owner", default="golf", help="Service account that owns the mode-0600 identity file")
     parser.add_argument("--hardware-revision", default="prototype-pizero-w")
     parser.add_argument("--force-setup", action="store_true", help="Development only: enter setup even when normal Wi-Fi is connected")
     parser.add_argument("--setup-duration-seconds", type=int, help="Development only: leave forced setup safely after this many seconds")
     parser.add_argument("--cleanup-only", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    manufacturing = args.init_device_id is not None or args.init_pairing or args.rotate_pairing
-    if args.init_pairing and args.rotate_pairing:
-        parser.error("--init-pairing and --rotate-pairing are mutually exclusive")
+    manufacturing = args.init_device_id is not None
     if manufacturing and (args.force_setup or args.setup_duration_seconds is not None or args.cleanup_only):
         parser.error("manufacturing initialization cannot be combined with forced setup")
     if args.setup_duration_seconds is not None and not args.force_setup:
@@ -891,20 +848,8 @@ def main() -> None:
     install_termination_handlers()
     if args.init_device_id is not None:
         identity = create_identity(args.init_device_id or None, args.hardware_revision)
-        save_identity(identity, args.identity_path, owner=args.pairing_owner or None)
-        if not args.init_pairing:
-            print(identity.deviceId)
-            return
-    if args.init_pairing or args.rotate_pairing:
-        identity = load_identity(args.identity_path)
-        credential = create_pairing_credential()
-        save_pairing_credential(
-            credential,
-            args.pairing_path,
-            overwrite=args.rotate_pairing,
-            owner=args.pairing_owner or None,
-        )
-        print(pairing_uri(identity, credential))
+        save_identity(identity, args.identity_path, owner=args.identity_owner or None)
+        print(identity.deviceId)
         return
     runner = SubprocessRunner()
     access_point = SetupAccessPoint(
@@ -926,15 +871,10 @@ def main() -> None:
         cleanup_stale_service_state(access_point, network)
         return
     try:
-        password = resolve_setup_password(args.pairing_path)
+        password = resolve_setup_password()
     except ProvisioningError as error:
         raise SystemExit(str(error)) from error
     identity = load_identity(args.identity_path)
-    pending_action = load_pending_action(args.action_path)
-    if pending_action is not None and pending_action["deviceId"] != identity.deviceId:
-        raise SystemExit("Pending provisioning action is for a different device")
-    if pending_action is not None and pending_action["action"] == "factory-reset":
-        identity = update_identity_role(args.identity_path, None)
     controller = ProvisioningController(identity, network, access_point, password,
         connect_timeout=int(os.environ.get("GOLFCAM_CONNECT_TIMEOUT_SECONDS", "35")),
         transition_delay=float(os.environ.get("GOLFCAM_TRANSITION_DELAY_SECONDS", "2")))
@@ -942,12 +882,8 @@ def main() -> None:
         controller,
         int(os.environ.get("GOLFCAM_WIFI_GRACE_SECONDS", "45")),
         int(os.environ.get("GOLFCAM_NM_READY_TIMEOUT_SECONDS", "30")),
-        force_setup=args.force_setup or pending_action is not None,
+        force_setup=args.force_setup,
         setup_duration_seconds=args.setup_duration_seconds,
-        action_path=args.action_path if pending_action is not None else None,
-        factory_reset=(
-            pending_action is not None and pending_action["action"] == "factory-reset"
-        ),
     )
 
 

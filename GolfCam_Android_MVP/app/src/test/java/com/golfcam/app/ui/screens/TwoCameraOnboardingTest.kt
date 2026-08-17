@@ -190,7 +190,7 @@ class TwoCameraOnboardingTest {
         connector = connector,
         client = client,
         setupCredential = requireNotNull(
-            SetupNetworkCredential.forDevelopmentBuild(true, "test-setup-credential")
+            SetupNetworkCredential.fromConfiguredValue("test-setup-credential")
         ),
         initialMembership = initial,
         persistMembership = persist,

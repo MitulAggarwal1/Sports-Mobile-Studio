@@ -1,3 +1,4 @@
+import secrets
 import json
 import logging
 import subprocess
@@ -10,7 +11,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import provision
-from device_identity import PairingCredential
 
 
 class FakeNetwork:
@@ -132,26 +132,6 @@ def test_connected_boot_remains_dormant(identity):
     assert network.events == [("wait", 7), "has_normal"]
 
 
-def test_factory_reset_waits_for_networkmanager_then_deletes_owned_profiles(identity, tmp_path):
-    network, ap = FakeNetwork(connected=True), FakeAccessPoint()
-    current = controller(identity, network, ap)
-    action_path = tmp_path / "action.json"
-    action_path.write_text("pending", encoding="utf-8")
-    class FakeServer:
-        def __init__(self, app): pass
-        def serve(self, duration_seconds=None, timeout_guard=lambda: True): pass
-        def shutdown(self): pass
-    with patch.object(provision, "ApiServer", FakeServer):
-        provision.run_service(
-            current, 45, 7,
-            force_setup=True,
-            action_path=action_path,
-            factory_reset=True,
-        )
-    assert network.events[:2] == [("wait", 7), "delete-golfcam-profiles"]
-    assert not action_path.exists()
-
-
 def test_networkmanager_to_hostapd_handoff_and_cached_scan(identity):
     network, ap = FakeNetwork(), FakeAccessPoint()
     current = controller(identity, network, ap)
@@ -163,13 +143,9 @@ def test_networkmanager_to_hostapd_handoff_and_cached_scan(identity):
     assert current.snapshot()["manualSsidSupported"] is True
 
 
-def test_hostapd_receives_derived_wifi_password_not_master_secret(identity, tmp_path):
-    master = "abcdefghijklmnopqrstuvwxyzABCDEF"
-    pairing_path = tmp_path / "pairing.json"
-    provision.save_pairing_credential(
-        PairingCredential(1, master), pairing_path, owner=None
-    )
-    password = provision.resolve_setup_password(pairing_path, {})
+def test_hostapd_receives_configured_shared_setup_password(identity):
+    generated_passphrase = secrets.token_urlsafe(18)
+    password = generated_passphrase
     network, ap = FakeNetwork(), FakeAccessPoint()
     current = controller(identity, network, ap)
     current.setup_password = password
@@ -177,8 +153,6 @@ def test_hostapd_receives_derived_wifi_password_not_master_secret(identity, tmp_
     current.enter_setup()
 
     assert ap.events == [("start", "GolfCam-Setup-A7F2", password)]
-    assert password == "C1CS5TZSk1NB8usq6j9SNgjxoqMKg7H0qJ4DLVOS_7M"
-    assert master not in repr(ap.events)
 
 
 def test_api_only_starts_after_successful_ap_setup(identity):
@@ -189,34 +163,6 @@ def test_api_only_starts_after_successful_ap_setup(identity):
             provision.run_service(current, grace_period=0, nm_ready_timeout=1)
     server.assert_not_called()
     assert network.events[-1] == "recover"
-
-
-def test_durable_action_startup_failure_is_fail_closed_without_retry_loop(
-    identity, tmp_path, caplog
-):
-    action_path = tmp_path / "provision-action.json"
-    action_path.write_text('{"action":"enter-setup"}', encoding="utf-8")
-    network = FakeNetwork(connected=True)
-    ap = FakeAccessPoint(provision.ProvisioningError("dnsmasq status 3"))
-    current = controller(identity, network, ap)
-    caplog.set_level(logging.INFO)
-    with patch.object(provision, "ApiServer") as server:
-        provision.run_service(
-            current,
-            grace_period=45,
-            nm_ready_timeout=10,
-            force_setup=True,
-            action_path=action_path,
-        )
-
-    server.assert_not_called()
-    assert action_path.exists()
-    assert network.events == [("wait", 10), "scan", "relinquish", "recover"]
-    assert ap.events == [
-        ("start", "GolfCam-Setup-A7F2", "development-password"),
-        "stop",
-    ]
-    assert "automatic retry is suppressed" in caplog.text
 
 
 def test_successful_setup_exposes_api_then_cleans_up_on_service_stop(identity):
@@ -239,22 +185,16 @@ def test_api_server_construction_failure_cleans_ap_and_restores_networkmanager(
 ):
     network, ap = FakeNetwork(), FakeAccessPoint()
     current = controller(identity, network, ap)
-    action_path = tmp_path / "provision-action.json"
-    action_path.write_text("pending", encoding="utf-8")
-
     class BindFailureServer:
         def __init__(self, app):
             raise OSError("port 8090 already in use")
 
     with patch.object(provision, "ApiServer", BindFailureServer):
         with pytest.raises(OSError, match="8090"):
-            provision.run_service(
-                current, 0, 1, force_setup=True, action_path=action_path
-            )
+            provision.run_service(current, 0, 1, force_setup=True)
 
     assert ap.events[-1] == "stop"
     assert network.events[-1] == "recover"
-    assert action_path.exists()
 
 
 def test_exception_during_api_lifetime_cleans_children_and_network(identity):
@@ -608,11 +548,6 @@ def test_private_lease_path_matches_hardened_systemd_runtime(tmp_path):
         / "systemd"
         / "golfcam-provision.service"
     ).read_text(encoding="utf-8")
-    path_unit = (
-        Path(__file__).resolve().parents[1]
-        / "systemd"
-        / "golfcam-provision.path"
-    ).read_text(encoding="utf-8")
     access_point, _, _, _ = make_access_point(
         tmp_path / "run" / "golfcam-provision", [None, None]
     )
@@ -631,8 +566,6 @@ def test_private_lease_path_matches_hardened_systemd_runtime(tmp_path):
         )._dnsmasq_config()
     )
     assert (access_point.runtime_directory / "dnsmasq.leases").as_posix() in dnsmasq
-    assert "PathChanged=/var/lib/golfcam/provision-action.json" in path_unit
-    assert "PathExists=" not in path_unit
 
 
 def test_setup_to_networkmanager_handoff_and_success(identity):

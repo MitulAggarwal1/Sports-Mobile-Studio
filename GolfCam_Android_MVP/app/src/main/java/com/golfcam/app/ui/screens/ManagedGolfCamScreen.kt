@@ -36,11 +36,9 @@ fun ManagedGolfCamScreen(
     status: String?,
     onBack: () -> Unit,
     onChangeWifi: (CameraRole) -> Unit,
-    onRemoveFromApp: (String) -> Unit,
-    onFactoryReset: (CameraRole) -> Unit
+    onRemoveFromApp: (String) -> Unit
 ) {
     var confirmRemoval by remember { mutableStateOf(false) }
-    var confirmFactoryReset by remember { mutableStateOf(false) }
     val role = managedCameraRole(member)
     val roleLabel = when (role) {
         CameraRole.FACE -> "Face-On"
@@ -60,22 +58,6 @@ fun ManagedGolfCamScreen(
             dismissButton = { TextButton(onClick = { confirmRemoval = false }) { Text("Cancel") } }
         )
     }
-    if (confirmFactoryReset) {
-        AlertDialog(
-            onDismissRequest = { confirmFactoryReset = false },
-            title = { Text("Factory reset ${member.deviceId}?") },
-            text = {
-                Text("This resets the physical GolfCam, including its GolfCam-owned Wi-Fi profiles and assigned role. Its device ID and printed pairing QR remain valid.")
-            },
-            confirmButton = {
-                Button(onClick = { confirmFactoryReset = false; onFactoryReset(role) }) {
-                    Text("Scan QR and reset physical GolfCam")
-                }
-            },
-            dismissButton = { TextButton(onClick = { confirmFactoryReset = false }) { Text("Cancel") } }
-        )
-    }
-
     BackHandler(onBack = onBack)
     Scaffold(
         topBar = {
@@ -100,6 +82,7 @@ fun ManagedGolfCamScreen(
             Text("Status", style = MaterialTheme.typography.labelLarge)
             Text(status ?: "Status unavailable")
             Text("Actions", style = MaterialTheme.typography.titleMedium)
+            Text("Put this GolfCam into setup mode, then use Change Wi-Fi to select its GolfCam-Setup network.")
             Button(onClick = { onChangeWifi(role) }, modifier = Modifier.fillMaxWidth()) {
                 Text(ManagedCameraAction.CHANGE_WIFI.label)
             }
@@ -107,10 +90,6 @@ fun ManagedGolfCamScreen(
                 onClick = { confirmRemoval = true },
                 modifier = Modifier.fillMaxWidth()
             ) { Text(ManagedCameraAction.REMOVE_FROM_APP.label) }
-            OutlinedButton(
-                onClick = { confirmFactoryReset = true },
-                modifier = Modifier.fillMaxWidth()
-            ) { Text(ManagedCameraAction.FACTORY_RESET.label) }
         }
     }
 }
