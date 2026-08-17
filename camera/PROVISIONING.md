@@ -191,6 +191,36 @@ dnsmasq and hostapd early exits or readiness timeouts abort API startup, clean
 the setup address/processes, return the interface to NetworkManager, and leave
 diagnostics in the service journal.
 
+### Hardened-service runtime files
+
+The dedicated dnsmasq configuration explicitly sets:
+
+```text
+dhcp-leasefile=/run/golfcam-provision/dnsmasq.leases
+```
+
+It never uses the distribution default `/var/lib/misc/dnsmasq.leases` and does
+not use `/etc/dnsmasq.conf`. systemd creates `/run/golfcam-provision` through
+`RuntimeDirectory=golfcam-provision` with mode 0700. The private hostapd/dnsmasq
+configuration, PID files, hostapd control socket, and DHCP lease file all live
+there and are removed after their child processes stop. `ProtectSystem=strict`
+remains enabled; `/var/lib/misc` is not writable or allow-listed.
+
+The remaining persistent writes are `/var/lib/golfcam` for identity, pairing,
+and durable action state, and `/etc/NetworkManager/system-connections` through
+NetworkManager for GolfCam-owned Wi-Fi profiles. Both are already present in the
+unit's `ReadWritePaths`. Interface addresses/routes and NetworkManager control
+operations do not require another provisioning-owned filesystem path.
+
+For a durable authenticated action, setup AP startup failure restores normal
+Wi-Fi and retains the action marker, but exits the systemd invocation
+successfully after logging the cause. Consequently `Restart=on-failure` does not
+repeatedly disconnect wlan0 for the same deterministic local error. An explicit
+`systemctl restart golfcam-provision.service` or the next boot retries the
+retained action. Manual `--force-setup` and non-action automatic fallback still
+return non-zero on startup failure, preserving their existing diagnostics and
+retry behavior.
+
 ## Configuration
 
 Copy `config/provision.env.example` to `/etc/golfcam/provision.env`, replace the

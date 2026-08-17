@@ -51,6 +51,10 @@ DEFAULT_RUNTIME_DIRECTORY = Path("/run/golfcam-provision")
 LOGGER = logging.getLogger("golfcam.provision")
 
 
+class SetupStartupError(ProvisioningError):
+    """Setup AP could not start after wlan0 was safely returned to NetworkManager."""
+
+
 @dataclass(frozen=True)
 class SavedWifiProfile:
     name: str
@@ -407,8 +411,16 @@ class SetupAccessPoint:
         self._stop_process(self.dnsmasq_process, "dnsmasq")
         self.dnsmasq_process = None
         self.runner.run(["ip", "address", "del", DEFAULT_SETUP_ADDRESS, "dev", self.interface], check=False)
-        for name in ("hostapd.pid", "dnsmasq.pid", "hostapd.conf", "dnsmasq.conf"):
+        for name in (
+            "hostapd.pid", "dnsmasq.pid", "dnsmasq.leases",
+            "hostapd.conf", "dnsmasq.conf",
+        ):
             (self.runtime_directory / name).unlink(missing_ok=True)
+        control_directory = self.runtime_directory / "hostapd-control"
+        if control_directory.is_dir():
+            for entry in control_directory.iterdir():
+                entry.unlink(missing_ok=True)
+            control_directory.rmdir()
 
     def _hostapd_config(self, ssid: str, password: str) -> str:
         return f"""interface={self.interface}
@@ -432,6 +444,7 @@ ctrl_interface={self.runtime_directory / 'hostapd-control'}
         return f"""interface={self.interface}
 bind-dynamic
 dhcp-authoritative
+dhcp-leasefile={(self.runtime_directory / 'dnsmasq.leases').as_posix()}
 dhcp-range=192.168.4.10,192.168.4.50,255.255.255.0,12h
 dhcp-option=3,{DEFAULT_SETUP_IP}
 dhcp-option=6,{DEFAULT_SETUP_IP}
@@ -565,8 +578,7 @@ class ProvisioningController:
                 self.access_point.stop()
             finally:
                 self._restore_network_manager()
-            raise ProvisioningError(f"Setup AP startup failed: {failure}") from failure
-            raise
+            raise SetupStartupError(f"Setup AP startup failed: {failure}") from failure
         with self.lock:
             self.cached_networks = cached_networks
             self.state, self.error = ("connection_failed" if error else "setup"), error
@@ -700,7 +712,18 @@ def run_service(
             if time.monotonic() >= deadline:
                 break
             time.sleep(2)
-    controller.enter_setup()
+    try:
+        controller.enter_setup()
+    except SetupStartupError as error:
+        if action_path is not None and action_path.exists():
+            LOGGER.error(
+                "Setup AP startup failed for durable action (%s); normal Wi-Fi was "
+                "restored, the action marker is retained, and automatic retry "
+                "is suppressed until explicit service restart or a later boot",
+                error,
+            )
+            return
+        raise
     LOGGER.info("Setup AP %s is active at %s", controller.identity.setupSsid, DEFAULT_SETUP_ADDRESS)
     if action_path is not None:
         clear_pending_action(action_path)

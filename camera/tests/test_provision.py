@@ -191,6 +191,34 @@ def test_api_only_starts_after_successful_ap_setup(identity):
     assert network.events[-1] == "recover"
 
 
+def test_durable_action_startup_failure_is_fail_closed_without_retry_loop(
+    identity, tmp_path, caplog
+):
+    action_path = tmp_path / "provision-action.json"
+    action_path.write_text('{"action":"enter-setup"}', encoding="utf-8")
+    network = FakeNetwork(connected=True)
+    ap = FakeAccessPoint(provision.ProvisioningError("dnsmasq status 3"))
+    current = controller(identity, network, ap)
+    caplog.set_level(logging.INFO)
+    with patch.object(provision, "ApiServer") as server:
+        provision.run_service(
+            current,
+            grace_period=45,
+            nm_ready_timeout=10,
+            force_setup=True,
+            action_path=action_path,
+        )
+
+    server.assert_not_called()
+    assert action_path.exists()
+    assert network.events == [("wait", 10), "scan", "relinquish", "recover"]
+    assert ap.events == [
+        ("start", "GolfCam-Setup-A7F2", "development-password"),
+        "stop",
+    ]
+    assert "automatic retry is suppressed" in caplog.text
+
+
 def test_successful_setup_exposes_api_then_cleans_up_on_service_stop(identity):
     network, ap = FakeNetwork(), FakeAccessPoint()
     current = controller(identity, network, ap)
@@ -339,6 +367,10 @@ def test_successful_hostapd_dnsmasq_setup_and_ip_assignment(tmp_path):
     assert "hw_mode=g\nchannel=6" in hostapd and "ignore_broadcast_ssid=0" in hostapd
     assert "wpa=2" in hostapd
     dnsmasq = (tmp_path / "dnsmasq.conf").read_text()
+    assert (
+        f"dhcp-leasefile={(tmp_path / 'dnsmasq.leases').as_posix()}" in dnsmasq
+    )
+    assert "/var/lib/misc/dnsmasq.leases" not in dnsmasq
     assert "dhcp-range=192.168.4.10,192.168.4.50,255.255.255.0,12h" in dnsmasq
     assert "address=/#/192.168.4.1" in dnsmasq
 
@@ -385,11 +417,45 @@ def test_repeated_setup_start_is_idempotent(tmp_path):
 def test_access_point_stop_terminates_children_removes_address_and_runtime_files(tmp_path):
     access_point, runner, _, processes = make_access_point(tmp_path, [None, None])
     access_point.start("GolfCam-Setup-A7F2", "development-password")
+    lease_path = tmp_path / "dnsmasq.leases"
+    lease_path.write_text("test lease", encoding="utf-8")
     access_point.stop()
     assert processes[0].terminated and processes[1].terminated
     assert ["ip", "address", "del", "192.168.4.1/24", "dev", "wlan0"] in runner.commands
     assert not (tmp_path / "hostapd.conf").exists()
     assert not (tmp_path / "dnsmasq.conf").exists()
+    assert not lease_path.exists()
+
+
+def test_private_lease_path_matches_hardened_systemd_runtime(tmp_path):
+    unit = (
+        Path(__file__).resolve().parents[1]
+        / "systemd"
+        / "golfcam-provision.service"
+    ).read_text(encoding="utf-8")
+    path_unit = (
+        Path(__file__).resolve().parents[1]
+        / "systemd"
+        / "golfcam-provision.path"
+    ).read_text(encoding="utf-8")
+    access_point, _, _, _ = make_access_point(
+        tmp_path / "run" / "golfcam-provision", [None, None]
+    )
+    access_point.start("GolfCam-Setup-A7F2", "development-password")
+    dnsmasq = (access_point.runtime_directory / "dnsmasq.conf").read_text()
+
+    assert "RuntimeDirectory=golfcam-provision" in unit
+    assert "RuntimeDirectoryMode=0700" in unit
+    assert "ProtectSystem=strict" in unit
+    assert "ReadWritePaths=/var/lib/misc" not in unit
+    assert "dhcp-leasefile=/run/golfcam-provision/dnsmasq.leases" in (
+        provision.SetupAccessPoint(
+            RecordingRunner(), FakeLauncher([])
+        )._dnsmasq_config()
+    )
+    assert (access_point.runtime_directory / "dnsmasq.leases").as_posix() in dnsmasq
+    assert "PathChanged=/var/lib/golfcam/provision-action.json" in path_unit
+    assert "PathExists=" not in path_unit
 
 
 def test_setup_to_networkmanager_handoff_and_success(identity):
