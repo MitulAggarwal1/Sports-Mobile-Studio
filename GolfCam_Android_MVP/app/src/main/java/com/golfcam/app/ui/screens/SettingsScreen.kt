@@ -13,6 +13,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.golfcam.app.data.settings.CameraEndpoint
 import com.golfcam.app.data.settings.GolfCamSettings
+import com.golfcam.app.data.settings.GolfCamSystemMember
+import com.golfcam.app.data.settings.GolfCamSystemMembership
 import com.golfcam.app.data.settings.OperatingMode
 import com.golfcam.app.domain.CameraRole
 
@@ -20,17 +22,28 @@ import com.golfcam.app.domain.CameraRole
 @Composable
 fun SettingsScreen(
     saved: GolfCamSettings,
+    membership: GolfCamSystemMembership,
     testResults: Map<CameraRole, String>,
+    initiallyManagedDeviceId: String?,
+    debugToolsEnabled: Boolean,
     onBack: () -> Unit,
     onSave: (GolfCamSettings) -> Unit,
     onTestCamera: (CameraRole) -> Unit,
     onRestoreDefaults: () -> Unit,
     onOpenCameraSetup: (GolfCamSettings) -> Unit,
     onChangeWifi: (CameraRole) -> Unit,
-    onFactoryReset: (CameraRole) -> Unit
+    onFactoryReset: (CameraRole) -> Unit,
+    onRemoveCamera: (String) -> Unit,
+    onResetOnboarding: (Boolean) -> Unit,
+    onRefreshSavedStatus: () -> Unit
 ) {
     var draft by remember(saved) { mutableStateOf(saved) }
     var pendingFactoryReset by remember { mutableStateOf<CameraRole?>(null) }
+    var managedDeviceId by remember(initiallyManagedDeviceId) {
+        mutableStateOf(initiallyManagedDeviceId)
+    }
+    var pendingRemoval by remember { mutableStateOf<GolfCamSystemMember?>(null) }
+    var pendingDebugResetOpenAdd by remember { mutableStateOf<Boolean?>(null) }
     pendingFactoryReset?.let { role ->
         AlertDialog(
             onDismissRequest = { pendingFactoryReset = null },
@@ -42,6 +55,40 @@ fun SettingsScreen(
                 }
             },
             dismissButton = { TextButton(onClick = { pendingFactoryReset = null }) { Text("Cancel") } }
+        )
+    }
+    pendingRemoval?.let { member ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoval = null },
+            title = { Text("Remove ${member.deviceId} from this system?") },
+            text = { Text("This removes only the Android app's saved membership. The physical camera is not reset.") },
+            confirmButton = {
+                Button(onClick = {
+                    pendingRemoval = null
+                    managedDeviceId = null
+                    onRemoveCamera(member.deviceId)
+                }) { Text("Remove from system") }
+            },
+            dismissButton = { TextButton(onClick = { pendingRemoval = null }) { Text("Cancel") } }
+        )
+    }
+    pendingDebugResetOpenAdd?.let { openAddAfterReset ->
+        AlertDialog(
+            onDismissRequest = { pendingDebugResetOpenAdd = null },
+            title = { Text("Reset GolfCam onboarding data?") },
+            text = {
+                Text("This only resets the Android app's saved GolfCam setup. The physical cameras are not reset.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    pendingDebugResetOpenAdd = null
+                    managedDeviceId = null
+                    onResetOnboarding(openAddAfterReset)
+                }) { Text("Reset Android data") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDebugResetOpenAdd = null }) { Text("Cancel") }
+            }
         )
     }
     Scaffold(
@@ -134,22 +181,81 @@ fun SettingsScreen(
                         "Changing Wi-Fi or resetting requires scanning the physical camera QR. Pairing secrets are never saved by the app.",
                         style = MaterialTheme.typography.bodySmall
                     )
-                    CameraRole.entries.forEach { role ->
-                        val changeWifiWaiting = testResults[role]
-                            ?.startsWith("GolfCam isn't reachable yet.") == true
-                        Text(role.title, style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { onChangeWifi(role) },
-                                enabled = draft.operatingMode == OperatingMode.REST
-                            ) { Text(if (changeWifiWaiting) "Retry Change Wi-Fi" else "Change Wi-Fi") }
-                            OutlinedButton(
-                                onClick = { pendingFactoryReset = role },
-                                enabled = draft.operatingMode == OperatingMode.REST
-                            ) { Text("Factory reset") }
+                    val presentations = savedCameraPresentations(membership, testResults)
+                    if (presentations.isEmpty()) {
+                        Text("No cameras are saved in this GolfCam system.")
+                    } else {
+                        Text(
+                            "To replace a camera, manage it, remove it from the Android system, then open Add GolfCam again.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    presentations.forEach { presentation ->
+                        val member = checkNotNull(
+                            membership.members.firstOrNull { it.deviceId == presentation.deviceId }
+                        )
+                        ElevatedCard(Modifier.fillMaxWidth()) {
+                            Column(
+                                Modifier.fillMaxWidth().padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(presentation.roleLabel, style = MaterialTheme.typography.labelLarge)
+                                Text(presentation.deviceId)
+                                presentation.connectionStatus?.let { Text(it) }
+                                Button(onClick = { managedDeviceId = member.deviceId }) {
+                                    Text("Manage Camera")
+                                }
+                                if (managedSavedCamera(membership, managedDeviceId)?.deviceId == member.deviceId) {
+                                    val role = member.role
+                                    val changeWifiWaiting = role?.let(testResults::get)
+                                        ?.startsWith("GolfCam isn't reachable yet.") == true
+                                    Button(
+                                        onClick = { role?.let(onChangeWifi) },
+                                        enabled = role != null && draft.operatingMode == OperatingMode.REST
+                                    ) {
+                                        Text(if (changeWifiWaiting) "Retry Change Wi-Fi" else "Change Wi-Fi")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { role?.let(onChangeWifi) },
+                                        enabled = role != null && draft.operatingMode == OperatingMode.REST
+                                    ) { Text("Re-scan / Re-pair QR") }
+                                    Text(
+                                        "The QR is used transiently and is not saved by the app.",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    OutlinedButton(
+                                        onClick = { role?.let { pendingFactoryReset = it } },
+                                        enabled = role != null && draft.operatingMode == OperatingMode.REST
+                                    ) { Text("Factory reset") }
+                                    TextButton(onClick = { pendingRemoval = member }) {
+                                        Text("Remove from system")
+                                    }
+                                    if (changeWifiWaiting) {
+                                        role?.let {
+                                            Text(testResults.getValue(it), style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        if (changeWifiWaiting) {
-                            Text(testResults.getValue(role), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            if (developerToolsVisible(debugToolsEnabled)) {
+                ElevatedCard(Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("GolfCam Developer Tools", style = MaterialTheme.typography.titleMedium)
+                        Button(onClick = { pendingDebugResetOpenAdd = false }) {
+                            Text("Reset GolfCam onboarding data")
+                        }
+                        OutlinedButton(onClick = { pendingDebugResetOpenAdd = true }) {
+                            Text("Open Add GolfCam from Camera 1")
+                        }
+                        OutlinedButton(onClick = onRefreshSavedStatus) {
+                            Text("Refresh saved camera status")
                         }
                     }
                 }

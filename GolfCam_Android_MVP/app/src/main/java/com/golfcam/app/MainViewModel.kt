@@ -54,11 +54,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val settings = settingsRepository.settings.stateIn(
         viewModelScope, SharingStarted.Eagerly, GolfCamSettings()
     )
+    val systemMembership = settingsRepository.systemMembership.stateIn(
+        viewModelScope, SharingStarted.Eagerly, GolfCamSystemMembership()
+    )
     @Volatile private var latestSettings = GolfCamSettings()
     @Volatile private var activeRestSettings = GolfCamSettings()
     @Volatile private var latestSystemMembership = GolfCamSystemMembership()
     private val _showSettings = MutableStateFlow(false)
     val showSettings = _showSettings.asStateFlow()
+    private val _managedCameraDeviceId = MutableStateFlow<String?>(null)
+    val managedCameraDeviceId = _managedCameraDeviceId.asStateFlow()
     private val _showCameraSetup = MutableStateFlow(false)
     val showCameraSetup = _showCameraSetup.asStateFlow()
     private val _cameraSetupState = MutableStateFlow(CameraSetupState())
@@ -267,7 +272,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openSettings() { _showSettings.value = true }
+    fun openSettings() {
+        _managedCameraDeviceId.value = null
+        _showSettings.value = true
+    }
+
+    fun manageSavedCamera(deviceId: String) {
+        check(latestSystemMembership.members.any { it.deviceId == deviceId }) {
+            "The selected GolfCam is not in the saved system."
+        }
+        closeAddGolfCam()
+        _managedCameraDeviceId.value = deviceId
+        _showSettings.value = true
+    }
+
+    fun openGolfCamSystemManagement() {
+        closeAddGolfCam()
+        _managedCameraDeviceId.value = null
+        _showSettings.value = true
+    }
 
     private suspend fun discoverSystemMembers(
         membership: GolfCamSystemMembership,
@@ -406,6 +429,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (error: Throwable) {
                 _testResults.update { it + (role to (error.message ?: "Could not factory reset GolfCam.")) }
+            }
+        }
+    }
+
+    fun removeSavedGolfCam(deviceId: String) {
+        viewModelScope.launch {
+            val member = latestSystemMembership.members.firstOrNull { it.deviceId == deviceId }
+                ?: return@launch
+            val updated = latestSystemMembership.remove(deviceId)
+            latestSystemMembership = updated
+            settingsRepository.saveSystemMembership(updated)
+            settingsRepository.clearCachedCameraUrl(member.role)
+            member.role?.let { role -> _testResults.update { it - role } }
+            if (_managedCameraDeviceId.value == deviceId) _managedCameraDeviceId.value = null
+        }
+    }
+
+    fun resetGolfCamOnboardingData(openAddAfterReset: Boolean) {
+        if (!BuildConfig.DEBUG) return
+        viewModelScope.launch {
+            addGolfCamController?.close()
+            addGolfCamStateJob?.cancel()
+            addGolfCamStateJob = null
+            addGolfCamController = null
+            _showAddGolfCam.value = false
+            settingsRepository.clearGolfCamOnboardingData()
+            latestSystemMembership = GolfCamSystemMembership()
+            _managedCameraDeviceId.value = null
+            _testResults.value = emptyMap()
+            _addGolfCamState.value = AddGolfCamState()
+            if (openAddAfterReset) {
+                _showSettings.value = false
+                openAddGolfCamLoaded()
             }
         }
     }
@@ -579,6 +635,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeSettings() {
         _showSettings.value = false
+        _managedCameraDeviceId.value = null
         discover()
     }
 

@@ -12,6 +12,10 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -43,7 +47,7 @@ enum class AddGolfCamStep {
     INTRO, FINDING_CAMERA, CHOOSE_CAMERA, CONNECTING_CAMERA,
     CHOOSE_WIFI, ENTER_SSID, ENTER_PASSWORD, SENDING, TRANSITIONING, REDISCOVERING,
     REDISCOVERY_TIMEOUT, CAMERA_COMPLETE, ASSIGN_ROLES, VERIFY_SYSTEM,
-    SYSTEM_COMPLETE, ERROR
+    SYSTEM_COMPLETE, SYSTEM_CONFIGURED, ERROR
 }
 
 enum class AddGolfCamRetry { SETUP, ROLES, VERIFY }
@@ -293,7 +297,9 @@ class AddGolfCamController(
 
     fun resume() {
         val membership = _state.value.membership
-        if (membership.hasValidRoles) retryVerification()
+        if (membership.hasValidRoles && _state.value.step != AddGolfCamStep.SYSTEM_CONFIGURED) {
+            retryVerification()
+        }
     }
 
     fun close() {
@@ -394,7 +400,7 @@ class AddGolfCamController(
         fun initialState(membership: GolfCamSystemMembership): AddGolfCamState {
             val count = membership.members.size
             val step = when {
-                membership.hasValidRoles -> AddGolfCamStep.VERIFY_SYSTEM
+                membership.hasValidRoles -> AddGolfCamStep.SYSTEM_CONFIGURED
                 count == 2 -> AddGolfCamStep.ASSIGN_ROLES
                 count == 1 -> AddGolfCamStep.CAMERA_COMPLETE
                 else -> AddGolfCamStep.INTRO
@@ -404,9 +410,7 @@ class AddGolfCamController(
                 cameraNumber = (count + 1).coerceAtMost(2),
                 membership = membership,
                 pendingMembership = membership,
-                message = if (count == 1) {
-                    "${membership.camera1?.deviceId} is already saved. Continue with Camera 2."
-                } else null
+                message = cameraOneResumeMessage(membership)
             )
         }
     }
@@ -435,8 +439,30 @@ fun AddGolfCamScreen(
     onRetryRoles: () -> Unit,
     onRetryVerification: () -> Unit,
     onOpenAlignment: () -> Unit,
+    onManageCamera: (String) -> Unit,
+    onReplaceCamera: () -> Unit,
+    onResetOnboarding: () -> Unit,
+    debugToolsEnabled: Boolean,
     onDone: () -> Unit
 ) {
+    var confirmDebugReset by remember { mutableStateOf(false) }
+    if (confirmDebugReset) {
+        AlertDialog(
+            onDismissRequest = { confirmDebugReset = false },
+            title = { Text("Reset GolfCam onboarding data?") },
+            text = {
+                Text("This only resets the Android app's saved GolfCam setup. The physical cameras are not reset.")
+            },
+            confirmButton = {
+                Button(onClick = { confirmDebugReset = false; onResetOnboarding() }) {
+                    Text("Reset Android data")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDebugReset = false }) { Text("Cancel") }
+            }
+        )
+    }
     BackHandler(onBack = onBack)
     Scaffold(topBar = {
         TopAppBar(
@@ -448,7 +474,9 @@ fun AddGolfCamScreen(
             Modifier.fillMaxSize().padding(padding).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text("Camera ${state.cameraNumber} of ${state.cameraTotal}", style = MaterialTheme.typography.labelLarge)
+            if (state.step != AddGolfCamStep.SYSTEM_CONFIGURED) {
+                Text("Camera ${state.cameraNumber} of ${state.cameraTotal}", style = MaterialTheme.typography.labelLarge)
+            }
             when (state.step) {
                 AddGolfCamStep.INTRO -> {
                     Text(
@@ -529,11 +557,17 @@ fun AddGolfCamScreen(
                     Button(onClick = onSubmit) { Text("Connect GolfCam") }
                 }
                 AddGolfCamStep.CAMERA_COMPLETE -> {
-                    Text(
-                        if (state.isReprovision) "GolfCam Wi-Fi updated" else "Camera ${state.membership.members.size} complete",
-                        style = MaterialTheme.typography.headlineMedium
-                    )
-                    Text(state.message.orEmpty())
+                    if (!state.isReprovision && state.membership.members.size == 1) {
+                        Text("Camera 1 already configured", style = MaterialTheme.typography.headlineMedium)
+                        Text(state.membership.camera1?.deviceId.orEmpty())
+                        Text("Now setting up Camera 2 of 2", style = MaterialTheme.typography.titleMedium)
+                    } else {
+                        Text(
+                            if (state.isReprovision) "GolfCam Wi-Fi updated" else "Camera ${state.membership.members.size} complete",
+                            style = MaterialTheme.typography.headlineMedium
+                        )
+                        Text(state.message.orEmpty())
+                    }
                     Button(onClick = if (state.isReprovision) onDone else onContinueOnboarding) {
                         Text(if (state.isReprovision) "Done" else if (state.membership.members.size == 1) "Set up Camera 2" else "Assign roles")
                     }
@@ -578,6 +612,30 @@ fun AddGolfCamScreen(
                     }
                     Button(onClick = onOpenAlignment) { Text("Open Camera Alignment") }
                     OutlinedButton(onClick = onDone) { Text("Finish / Go to Camera screen") }
+                }
+                AddGolfCamStep.SYSTEM_CONFIGURED -> {
+                    Text("GolfCam system already configured", style = MaterialTheme.typography.headlineMedium)
+                    val cameras = savedCameraPresentations(state.membership, emptyMap())
+                    state.membership.members.forEachIndexed { index, member ->
+                        ElevatedCard(Modifier.fillMaxWidth()) {
+                            Column(
+                                Modifier.fillMaxWidth().padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(cameras[index].roleLabel)
+                                Text(member.deviceId)
+                                Button(onClick = { onManageCamera(member.deviceId) }) {
+                                    Text("Manage Camera ${index + 1}")
+                                }
+                            }
+                        }
+                    }
+                    OutlinedButton(onClick = onReplaceCamera) { Text("Replace a camera") }
+                    if (developerToolsVisible(debugToolsEnabled)) {
+                        TextButton(onClick = { confirmDebugReset = true }) {
+                            Text("Reset onboarding state (DEBUG ONLY)")
+                        }
+                    }
                 }
                 AddGolfCamStep.ERROR -> {
                     Text("Setup needs attention", style = MaterialTheme.typography.headlineMedium)

@@ -7,6 +7,7 @@ import com.golfcam.app.data.CameraAlignmentUiState
 import com.golfcam.app.data.LocalCapture
 import com.golfcam.app.data.ProvisioningNetwork
 import com.golfcam.app.data.settings.GolfCamSettings
+import com.golfcam.app.data.settings.GolfCamSystemMembership
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.ui.screens.*
 
@@ -23,6 +24,9 @@ fun GolfCamApp(
     cameraAlignmentState: CameraAlignmentUiState,
     videoBankState: VideoBankState,
     settings: GolfCamSettings,
+    systemMembership: GolfCamSystemMembership,
+    managedCameraDeviceId: String?,
+    debugToolsEnabled: Boolean,
     testResults: Map<CameraRole, String>,
     onDiscover: () -> Unit,
     onRecord: () -> Unit,
@@ -52,10 +56,14 @@ fun GolfCamApp(
     onRetryAddGolfCamRoles: () -> Unit,
     onRetryAddGolfCamVerification: () -> Unit,
     onOpenAlignmentAfterOnboarding: () -> Unit,
+    onManageSavedCamera: (String) -> Unit,
+    onOpenGolfCamSystemManagement: () -> Unit,
+    onResetGolfCamOnboarding: (Boolean) -> Unit,
     onCloseSettings: () -> Unit,
     onOpenCameraSetup: (GolfCamSettings) -> Unit,
     onChangeGolfCamWifi: (CameraRole) -> Unit,
     onFactoryResetGolfCam: (CameraRole) -> Unit,
+    onRemoveSavedGolfCam: (String) -> Unit,
     onCloseCameraSetup: () -> Unit,
     onRefreshCameraConfig: (CameraRole) -> Unit,
     onCameraBitrateChange: (CameraRole, String) -> Unit,
@@ -96,6 +104,10 @@ fun GolfCamApp(
             onRetryRoles = onRetryAddGolfCamRoles,
             onRetryVerification = onRetryAddGolfCamVerification,
             onOpenAlignment = onOpenAlignmentAfterOnboarding,
+            onManageCamera = onManageSavedCamera,
+            onReplaceCamera = onOpenGolfCamSystemManagement,
+            onResetOnboarding = { onResetGolfCamOnboarding(true) },
+            debugToolsEnabled = debugToolsEnabled,
             onDone = onCloseAddGolfCam
         )
         return
@@ -128,15 +140,21 @@ fun GolfCamApp(
     }
     if (showSettings) {
         SettingsScreen(
-            settings,
-            testResults,
-            onCloseSettings,
-            onSaveSettings,
-            onTestCamera,
-            onRestoreDefaults,
-            onOpenCameraSetup,
-            onChangeGolfCamWifi,
-            onFactoryResetGolfCam
+            saved = settings,
+            membership = systemMembership,
+            testResults = testResults,
+            initiallyManagedDeviceId = managedCameraDeviceId,
+            debugToolsEnabled = debugToolsEnabled,
+            onBack = onCloseSettings,
+            onSave = onSaveSettings,
+            onTestCamera = onTestCamera,
+            onRestoreDefaults = onRestoreDefaults,
+            onOpenCameraSetup = onOpenCameraSetup,
+            onChangeWifi = onChangeGolfCamWifi,
+            onFactoryReset = onFactoryResetGolfCam,
+            onRemoveCamera = onRemoveSavedGolfCam,
+            onResetOnboarding = onResetGolfCamOnboarding,
+            onRefreshSavedStatus = onDiscover
         )
         return
     }

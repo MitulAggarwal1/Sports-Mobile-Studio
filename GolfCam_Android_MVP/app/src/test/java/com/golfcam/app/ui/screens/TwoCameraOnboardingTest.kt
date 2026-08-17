@@ -81,6 +81,34 @@ class TwoCameraOnboardingTest {
         assertEquals(AddGolfCamStep.CAMERA_COMPLETE, controller.state.value.step)
         assertEquals(2, controller.state.value.cameraNumber)
         assertEquals("GC-X101", controller.state.value.membership.camera1?.deviceId)
+        assertEquals(
+            "Camera 1 already configured\nGC-X101\n\nNow setting up Camera 2 of 2",
+            controller.state.value.message
+        )
+    }
+
+    @Test
+    fun fullyConfiguredSystemOpensManagementSummaryInsteadOfOnboarding() = runTest {
+        val configured = pair().assign("GC-X101")
+        val controller = controller(MutableProvisioningClient("GC-X202"), initial = configured)
+
+        controller.resume()
+        runCurrent()
+
+        assertEquals(AddGolfCamStep.SYSTEM_CONFIGURED, controller.state.value.step)
+        assertEquals(2, controller.state.value.membership.members.size)
+    }
+
+    @Test
+    fun emptyAndroidMembershipStartsAgainAtCameraOne() = runTest {
+        val controller = controller(
+            MutableProvisioningClient("GC-X101"),
+            initial = GolfCamSystemMembership()
+        )
+
+        assertEquals(AddGolfCamStep.INTRO, controller.state.value.step)
+        assertEquals(1, controller.state.value.cameraNumber)
+        assertEquals(2, controller.state.value.cameraTotal)
     }
 
     @Test

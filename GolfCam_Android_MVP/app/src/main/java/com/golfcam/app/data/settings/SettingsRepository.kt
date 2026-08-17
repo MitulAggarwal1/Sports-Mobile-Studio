@@ -3,6 +3,7 @@ package com.golfcam.app.data.settings
 import android.content.Context
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
+import androidx.datastore.core.DataStore
 import com.golfcam.app.data.CameraUrls
 import com.golfcam.app.domain.CameraRole
 import kotlinx.coroutines.flow.Flow
@@ -11,8 +12,12 @@ import kotlinx.coroutines.flow.map
 
 private val Context.golfCamDataStore by preferencesDataStore("golfcam_settings")
 
-class SettingsRepository(private val context: Context) {
-    val settings: Flow<GolfCamSettings> = context.golfCamDataStore.data.map { p ->
+class SettingsRepository private constructor(
+    private val dataStore: DataStore<Preferences>
+) {
+    constructor(context: Context) : this(context.golfCamDataStore)
+
+    val settings: Flow<GolfCamSettings> = dataStore.data.map { p ->
         GolfCamSettings(
             operatingMode = runCatching {
                 OperatingMode.valueOf(p[Keys.MODE] ?: OperatingMode.DEMO.name)
@@ -30,10 +35,10 @@ class SettingsRepository(private val context: Context) {
     }
 
     val systemMembership: Flow<GolfCamSystemMembership> =
-        context.golfCamDataStore.data.map(::membershipFrom)
+        dataStore.data.map(::membershipFrom)
 
     suspend fun save(value: GolfCamSettings) {
-        context.golfCamDataStore.edit { p ->
+        dataStore.edit { p ->
             p[Keys.MODE] = value.operatingMode.name
             p[Keys.FACE_URL] = normalizeBaseUrl(value.face.baseUrl)
             p[Keys.DTL_URL] = normalizeBaseUrl(value.dtl.baseUrl)
@@ -48,11 +53,11 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun restoreDefaults() {
-        context.golfCamDataStore.edit { it.clear() }
+        dataStore.edit { it.clear() }
     }
 
     suspend fun cachedCameraUrls(): CameraUrls {
-        val preferences = context.golfCamDataStore.data.first()
+        val preferences = dataStore.data.first()
         return CameraUrls(
             face = preferences[Keys.CACHED_FACE_URL]?.let(::normalizeBaseUrl),
             dtl = preferences[Keys.CACHED_DTL_URL]?.let(::normalizeBaseUrl)
@@ -60,14 +65,33 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun saveCachedCameraUrls(value: CameraUrls) {
-        context.golfCamDataStore.edit { preferences ->
+        dataStore.edit { preferences ->
             value.face?.let { preferences[Keys.CACHED_FACE_URL] = normalizeBaseUrl(it) }
             value.dtl?.let { preferences[Keys.CACHED_DTL_URL] = normalizeBaseUrl(it) }
         }
     }
 
+    suspend fun clearCachedCameraUrl(role: CameraRole?) {
+        if (role == null) return
+        dataStore.edit { preferences ->
+            preferences.remove(
+                if (role == CameraRole.FACE) Keys.CACHED_FACE_URL else Keys.CACHED_DTL_URL
+            )
+        }
+    }
+
+    suspend fun clearGolfCamOnboardingData() {
+        dataStore.edit { preferences ->
+            listOf(
+                Keys.CAMERA_1_ID, Keys.CAMERA_1_ROLE, Keys.CAMERA_1_URL,
+                Keys.CAMERA_2_ID, Keys.CAMERA_2_ROLE, Keys.CAMERA_2_URL,
+                Keys.CACHED_FACE_URL, Keys.CACHED_DTL_URL
+            ).forEach(preferences::remove)
+        }
+    }
+
     suspend fun saveSystemMembership(value: GolfCamSystemMembership) {
-        context.golfCamDataStore.edit { preferences ->
+        dataStore.edit { preferences ->
             writeMember(
                 preferences, value.camera1,
                 Keys.CAMERA_1_ID, Keys.CAMERA_1_ROLE, Keys.CAMERA_1_URL
@@ -94,6 +118,10 @@ class SettingsRepository(private val context: Context) {
         val CAMERA_2_ID = stringPreferencesKey("system_camera_2_device_id")
         val CAMERA_2_ROLE = stringPreferencesKey("system_camera_2_role")
         val CAMERA_2_URL = stringPreferencesKey("system_camera_2_base_url")
+    }
+
+    internal companion object {
+        fun using(dataStore: DataStore<Preferences>) = SettingsRepository(dataStore)
     }
 
     private fun membershipFrom(p: Preferences) = GolfCamSystemMembership(

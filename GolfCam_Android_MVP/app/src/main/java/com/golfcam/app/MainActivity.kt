@@ -34,6 +34,8 @@ class MainActivity : ComponentActivity() {
                 val cameraAlignmentState by viewModel.cameraAlignmentState.collectAsStateWithLifecycle()
                 val videoBankState by viewModel.videoBankState.collectAsStateWithLifecycle()
                 val settings by viewModel.settings.collectAsStateWithLifecycle()
+                val systemMembership by viewModel.systemMembership.collectAsStateWithLifecycle()
+                val managedCameraDeviceId by viewModel.managedCameraDeviceId.collectAsStateWithLifecycle()
                 val testResults by viewModel.testResults.collectAsStateWithLifecycle()
                 val wifiPermissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestMultiplePermissions()
@@ -62,6 +64,9 @@ class MainActivity : ComponentActivity() {
                     cameraAlignmentState = cameraAlignmentState,
                     videoBankState = videoBankState,
                     settings = settings,
+                    systemMembership = systemMembership,
+                    managedCameraDeviceId = managedCameraDeviceId,
+                    debugToolsEnabled = BuildConfig.DEBUG,
                     testResults = testResults,
                     onDiscover = viewModel::discover,
                     onRecord = viewModel::record,
@@ -96,6 +101,9 @@ class MainActivity : ComponentActivity() {
                     onRetryAddGolfCamRoles = viewModel::retryAddGolfCamRoles,
                     onRetryAddGolfCamVerification = viewModel::retryAddGolfCamVerification,
                     onOpenAlignmentAfterOnboarding = viewModel::openAlignmentAfterOnboarding,
+                    onManageSavedCamera = viewModel::manageSavedCamera,
+                    onOpenGolfCamSystemManagement = viewModel::openGolfCamSystemManagement,
+                    onResetGolfCamOnboarding = viewModel::resetGolfCamOnboardingData,
                     onCloseSettings = viewModel::closeSettings,
                     onOpenCameraSetup = viewModel::openCameraSetup,
                     onChangeGolfCamWifi = { role ->
@@ -110,6 +118,7 @@ class MainActivity : ComponentActivity() {
                             { message -> viewModel.golfCamMaintenanceScanFailed(role, message) }
                         )
                     },
+                    onRemoveSavedGolfCam = viewModel::removeSavedGolfCam,
                     onCloseCameraSetup = viewModel::closeCameraSetup,
                     onRefreshCameraConfig = viewModel::refreshCameraConfig,
                     onCameraBitrateChange = viewModel::setCameraBitrate,
