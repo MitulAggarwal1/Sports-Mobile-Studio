@@ -13,6 +13,11 @@ import java.util.concurrent.TimeUnit
 
 const val PROVISIONING_BASE_URL = "http://192.168.4.1:8090"
 
+internal fun provisioningRequestUrl(path: String): String {
+    require(path.startsWith('/')) { "Provisioning paths must be absolute." }
+    return PROVISIONING_BASE_URL + path
+}
+
 data class ProvisioningStatus(
     val deviceId: String,
     val hardwareRevision: String,
@@ -56,7 +61,6 @@ class HttpProvisioningClient(
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build(),
-    private val baseUrl: String = PROVISIONING_BASE_URL,
     private val logger: CameraLogger = GolfCamLogger
 ) : ProvisioningClient {
     private val client = client
@@ -87,7 +91,7 @@ class HttpProvisioningClient(
         body: String? = null,
         parser: (String) -> T
     ): T {
-        val url = baseUrl.trimEnd('/') + path
+        val url = provisioningRequestUrl(path)
         val builder = Request.Builder().url(url).header("Connection", "close")
         if (body == null) builder.get() else builder.post(body.toRequestBody(JSON))
         val call = client.newCall(builder.build())

@@ -73,6 +73,26 @@ class TwoCameraOnboardingTest {
     }
 
     @Test
+    fun cameraOneSetupSsidIsExcludedWhileAddingCameraTwo() = runTest {
+        val existing = GolfCamSystemMembership().add(camera("GC-X101"))
+        val client = MutableProvisioningClient("GC-X202")
+        val connector = FakeConnector(
+            listOf("GolfCam-Setup-X101", "GolfCam-Setup-X202")
+        )
+        val controller = controller(client, initial = existing, connector = connector)
+
+        controller.findCameras()
+        advanceUntilIdle()
+
+        assertEquals(listOf("GolfCam-Setup-X202"), controller.state.value.setupSsids)
+        assertTrue(connector.connectedSsids.isEmpty())
+        controller.selectCamera("GolfCam-Setup-X202")
+        advanceUntilIdle()
+        assertEquals(listOf("GolfCam-Setup-X202"), connector.connectedSsids)
+        assertEquals(AddGolfCamStep.CHOOSE_WIFI, controller.state.value.step)
+    }
+
+    @Test
     fun interruptedSetupResumesAfterPersistedCameraOne() = runTest {
         val existing = GolfCamSystemMembership().add(camera("GC-X101"))
 
@@ -161,12 +181,13 @@ class TwoCameraOnboardingTest {
     private fun TestScope.controller(
         client: MutableProvisioningClient,
         initial: GolfCamSystemMembership = GolfCamSystemMembership(),
+        connector: SetupWifiConnector = FakeConnector(),
         persist: suspend (GolfCamSystemMembership) -> Unit = {},
         roleUpdate: suspend (GolfCamSystemMember, CameraRole) -> Boolean = { _, _ -> true },
         verify: suspend (GolfCamSystemMembership) -> GolfCamSystemMembership? = { it }
     ) = AddGolfCamController(
         scope = this,
-        connector = FakeConnector(),
+        connector = connector,
         client = client,
         setupCredential = requireNotNull(
             SetupNetworkCredential.forDevelopmentBuild(true, "test-setup-credential")
@@ -193,9 +214,14 @@ class TwoCameraOnboardingTest {
         setupSsid = "GolfCam-Setup-${deviceId.removePrefix("GC-")}"
     )
 
-    private class FakeConnector : SetupWifiConnector {
-        override suspend fun setupSsids() = emptyList<String>()
-        override suspend fun connect(ssid: String, credential: SetupNetworkCredential) = Unit
+    private class FakeConnector(
+        private val visibleSsids: List<String> = emptyList()
+    ) : SetupWifiConnector {
+        val connectedSsids = mutableListOf<String>()
+        override suspend fun setupSsids() = visibleSsids
+        override suspend fun connect(ssid: String, credential: SetupNetworkCredential) {
+            connectedSsids += ssid
+        }
         override suspend fun awaitNormalNetwork(timeoutMillis: Long) = true
         override fun release() = Unit
     }

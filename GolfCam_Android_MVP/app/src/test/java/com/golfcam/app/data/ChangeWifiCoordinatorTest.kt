@@ -16,43 +16,56 @@ class ChangeWifiCoordinatorTest {
     private val member = GolfCamSystemMember("GC-A001", CameraRole.FACE, "http://192.0.2.11:8080")
 
     @Test
-    fun reachableNormalAddressUsesAuthenticatedEnterSetup() = runTest {
+    fun exactSetupSsidVisibleUsesDirectRouteBeforeNormalEndpoint() = runTest {
         val actions = FakePairingActions()
         val connector = FakeSetupWifiConnector(listOf("GolfCam-Setup-A001"))
         val logger = RecordingLogger()
 
-        val result = ChangeWifiCoordinator(actions, connector, logger).prepare(member, rawQr)
+        val result = ChangeWifiCoordinator(actions, connector, logger).prepare(
+            member,
+            automaticSetupCredentialAvailable = true
+        )
 
-        assertEquals(ChangeWifiPreparation.Ready(ChangeWifiRoute.AUTHENTICATED_TRANSITION), result)
-        assertEquals(1, actions.challengeCalls)
-        assertEquals(1, actions.submitCalls)
-        assertEquals(0, connector.scanCalls)
-        assertEquals("Change Wi-Fi route: AUTHENTICATED_TRANSITION", logger.messages.last())
+        assertEquals(ChangeWifiPreparation.Ready(ChangeWifiRoute.ALREADY_IN_SETUP), result)
+        assertEquals(0, actions.challengeCalls)
+        assertEquals(0, actions.submitCalls)
+        assertEquals(1, connector.scanCalls)
+        assertEquals("Change Wi-Fi route: ALREADY_IN_SETUP", logger.messages.last())
         assertDiagnosticsContainNoCredentials(logger)
     }
 
     @Test
-    fun unreachableNormalAddressAndExactVisibleSsidResumesSetupWithoutActionPost() = runTest {
-        val actions = FakePairingActions(endpointUnavailable = true)
+    fun exactVisibleSsidWithQrDoesNotPostEnterSetup() = runTest {
+        val actions = FakePairingActions()
         val connector = FakeSetupWifiConnector(listOf("Private-Home-SSID", "GolfCam-Setup-A001"))
         val logger = RecordingLogger()
 
         val result = ChangeWifiCoordinator(actions, connector, logger).prepare(member, rawQr)
 
         assertEquals(ChangeWifiPreparation.Ready(ChangeWifiRoute.ALREADY_IN_SETUP), result)
-        assertEquals(1, actions.challengeCalls)
+        assertEquals(0, actions.challengeCalls)
         assertEquals(0, actions.submitCalls)
         assertEquals(1, connector.scanCalls)
-        assertTrue(logger.messages.contains("Change Wi-Fi checking normal endpoint"))
-        assertTrue(logger.messages.contains(
-            "Change Wi-Fi normal endpoint unavailable; checking setup SSIDs"
-        ))
+        assertTrue(logger.messages.contains("Change Wi-Fi checking setup SSIDs first"))
         assertTrue(logger.messages.contains(
             "Change Wi-Fi visible setup SSIDs: [GolfCam-Setup-A001]"
         ))
         assertFalse(logger.messages.joinToString().contains("Private-Home-SSID"))
         assertEquals("Change Wi-Fi route: ALREADY_IN_SETUP", logger.messages.last())
         assertDiagnosticsContainNoCredentials(logger)
+    }
+
+    @Test
+    fun absentSetupSsidAndReachableNormalAddressUsesAuthenticatedEnterSetup() = runTest {
+        val actions = FakePairingActions()
+        val connector = FakeSetupWifiConnector(emptyList())
+
+        val result = ChangeWifiCoordinator(actions, connector).prepare(member, rawQr)
+
+        assertEquals(ChangeWifiPreparation.Ready(ChangeWifiRoute.AUTHENTICATED_TRANSITION), result)
+        assertEquals(1, connector.scanCalls)
+        assertEquals(1, actions.challengeCalls)
+        assertEquals(1, actions.submitCalls)
     }
 
     @Test
@@ -81,6 +94,18 @@ class ChangeWifiCoordinatorTest {
         assertEquals(0, actions.submitCalls)
         assertEquals("Change Wi-Fi route: WAITING", logger.messages.last())
         assertDiagnosticsContainNoCredentials(logger)
+    }
+
+    @Test
+    fun onlineCameraWithoutQrRequestsSecondaryPairingPath() = runTest {
+        val actions = FakePairingActions()
+
+        val result = ChangeWifiCoordinator(actions, FakeSetupWifiConnector(emptyList()))
+            .prepare(member, automaticSetupCredentialAvailable = true)
+
+        assertTrue(result is ChangeWifiPreparation.PairingRequired)
+        assertEquals(1, actions.challengeCalls)
+        assertEquals(0, actions.submitCalls)
     }
 
     @Test

@@ -129,7 +129,7 @@ class AddGolfCamHandoffTest {
 
         assertEquals(1, client.submitCount)
         assertTrue(connector.setupScanCount > 0)
-        assertEquals(AddGolfCamStep.CHOOSE_WIFI, controller.state.value.step)
+        assertEquals(AddGolfCamStep.CHOOSE_CAMERA, controller.state.value.step)
     }
 
     @Test

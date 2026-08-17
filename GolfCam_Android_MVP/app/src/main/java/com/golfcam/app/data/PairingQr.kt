@@ -10,6 +10,17 @@ data class GolfCamPairing(
     val credential: SetupNetworkCredential
 )
 
+fun setupSsidForDeviceId(deviceId: String): String {
+    require(deviceId.matches(Regex("GC-[A-Z0-9]{4,32}"))) { "Invalid GolfCam device ID." }
+    return "GolfCam-Setup-${deviceId.removePrefix("GC-")}"
+}
+
+fun deviceIdForSetupSsid(setupSsid: String): String? {
+    val suffix = setupSsid.removePrefix("GolfCam-Setup-")
+    if (suffix == setupSsid || !suffix.matches(Regex("[A-Z0-9]{4,32}"))) return null
+    return "GC-$suffix"
+}
+
 object GolfCamPairingQr {
     fun parse(raw: String): GolfCamPairing {
         val invalid = "This is not a valid GolfCam pairing QR code."
@@ -35,7 +46,7 @@ object GolfCamPairingQr {
         val deviceId = parameters["id"].orEmpty()
         require(deviceId.matches(Regex("GC-[A-Z0-9]{4,32}"))) { invalid }
         val setupSsid = parameters["ssid"].orEmpty()
-        require(setupSsid == "GolfCam-Setup-${deviceId.removePrefix("GC-")}") { invalid }
+        require(setupSsid == setupSsidForDeviceId(deviceId)) { invalid }
         val credential = runCatching {
             SetupNetworkCredential.fromPairingSecret(parameters["secret"].orEmpty())
         }.getOrElse { throw IllegalArgumentException(invalid) }

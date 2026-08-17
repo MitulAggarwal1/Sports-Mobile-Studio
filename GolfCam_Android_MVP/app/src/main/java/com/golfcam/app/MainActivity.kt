@@ -109,10 +109,12 @@ class MainActivity : ComponentActivity() {
                     onCloseSettings = viewModel::closeSettings,
                     onOpenCameraSetup = viewModel::openCameraSetup,
                     onChangeGolfCamWifi = { role ->
-                        pairingScanner.scan(
-                            { raw -> viewModel.changeWifiFromPairing(role, raw) },
-                            { message -> viewModel.golfCamMaintenanceScanFailed(role, message) }
-                        )
+                        viewModel.startChangeWifi(role) {
+                            pairingScanner.scan(
+                                { raw -> viewModel.changeWifiFromPairing(role, raw) },
+                                { message -> viewModel.golfCamMaintenanceScanFailed(role, message) }
+                            )
+                        }
                     },
                     onFactoryResetGolfCam = { role ->
                         pairingScanner.scan(

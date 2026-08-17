@@ -15,6 +15,7 @@ import com.golfcam.app.ui.screens.CameraSetupController
 import com.golfcam.app.ui.screens.CameraSetupState
 import com.golfcam.app.ui.screens.AddGolfCamController
 import com.golfcam.app.ui.screens.AddGolfCamState
+import com.golfcam.app.ui.screens.AddGolfCamStep
 import com.golfcam.app.ui.screens.ExposureMode
 import com.golfcam.app.ui.screens.CameraManagementReturnDestination
 import com.golfcam.app.ui.screens.ManagedCameraNavigation
@@ -403,32 +404,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _showAddGolfCam.value = true
         if (reprovisionDeviceId == null) controller.resume()
-        pairingCode?.let(controller::acceptPairingCode)
+        if (pairingCode != null) {
+            controller.acceptPairingCode(pairingCode)
+        } else if (
+            reprovisionDeviceId == null && controller.state.value.step == AddGolfCamStep.INTRO
+        ) {
+            controller.findCameras()
+        }
+    }
+
+    fun startChangeWifi(role: CameraRole, onPairingRequired: () -> Unit) {
+        viewModelScope.launch {
+            prepareChangeWifi(role, rawPairingCode = null, onPairingRequired)
+        }
     }
 
     fun changeWifiFromPairing(role: CameraRole, rawPairingCode: String) {
         viewModelScope.launch {
-            try {
-                val member = latestSystemMembership.members.firstOrNull { it.role == role }
-                    ?: error("The selected GolfCam is not in the saved system.")
+            prepareChangeWifi(role, rawPairingCode, onPairingRequired = {})
+        }
+    }
+
+    private suspend fun prepareChangeWifi(
+        role: CameraRole,
+        rawPairingCode: String?,
+        onPairingRequired: () -> Unit
+    ) {
+        try {
+            val member = latestSystemMembership.members.firstOrNull { it.role == role }
+                ?: error("The selected GolfCam is not in the saved system.")
+            if (rawPairingCode != null) {
                 GolfCamLogger.debug(
                     "Change Wi-Fi QR received: role=${role.name} deviceId=${member.deviceId} " +
                         "baseUrl=${member.baseUrl}"
                 )
-                when (val preparation = changeWifiCoordinator.prepare(member, rawPairingCode)) {
-                    is ChangeWifiPreparation.Ready -> {
-                        GolfCamLogger.debug(
-                            "Change Wi-Fi opening reprovision controller: deviceId=${member.deviceId} " +
-                                "route=${preparation.route.name}"
-                        )
-                        openAddGolfCamLoaded(member.deviceId, rawPairingCode)
-                    }
-                    is ChangeWifiPreparation.Waiting ->
-                        _testResults.update { it + (role to preparation.message) }
-                }
-            } catch (error: Throwable) {
-                _testResults.update { it + (role to (error.message ?: "Could not start Change Wi-Fi.")) }
             }
+            _testResults.update {
+                it + (role to "Looking for ${setupSsidForDeviceId(member.deviceId)}...")
+            }
+            when (val preparation = changeWifiCoordinator.prepare(
+                member = member,
+                rawPairingCode = rawPairingCode,
+                automaticSetupCredentialAvailable =
+                    BuildConfig.DEVELOPMENT_SETUP_CREDENTIAL_ENABLED
+            )) {
+                is ChangeWifiPreparation.Ready -> {
+                    GolfCamLogger.debug(
+                        "Change Wi-Fi opening reprovision controller: deviceId=${member.deviceId} " +
+                            "route=${preparation.route.name}"
+                    )
+                    openAddGolfCamLoaded(member.deviceId, rawPairingCode)
+                    if (rawPairingCode == null) {
+                        addGolfCamController?.selectCamera(setupSsidForDeviceId(member.deviceId))
+                    }
+                }
+                is ChangeWifiPreparation.PairingRequired -> {
+                    _testResults.update { it + (role to preparation.message) }
+                    onPairingRequired()
+                }
+                is ChangeWifiPreparation.Waiting ->
+                    _testResults.update { it + (role to preparation.message) }
+            }
+        } catch (error: Throwable) {
+            _testResults.update { it + (role to (error.message ?: "Could not start Change Wi-Fi.")) }
         }
     }
 
