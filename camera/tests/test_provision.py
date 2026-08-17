@@ -234,6 +234,118 @@ def test_successful_setup_exposes_api_then_cleans_up_on_service_stop(identity):
     assert network.events[-1] == "recover"
 
 
+def test_api_server_construction_failure_cleans_ap_and_restores_networkmanager(
+    identity, tmp_path
+):
+    network, ap = FakeNetwork(), FakeAccessPoint()
+    current = controller(identity, network, ap)
+    action_path = tmp_path / "provision-action.json"
+    action_path.write_text("pending", encoding="utf-8")
+
+    class BindFailureServer:
+        def __init__(self, app):
+            raise OSError("port 8090 already in use")
+
+    with patch.object(provision, "ApiServer", BindFailureServer):
+        with pytest.raises(OSError, match="8090"):
+            provision.run_service(
+                current, 0, 1, force_setup=True, action_path=action_path
+            )
+
+    assert ap.events[-1] == "stop"
+    assert network.events[-1] == "recover"
+    assert action_path.exists()
+
+
+def test_exception_during_api_lifetime_cleans_children_and_network(identity):
+    network, ap = FakeNetwork(), FakeAccessPoint()
+    current = controller(identity, network, ap)
+
+    class FailingServer:
+        def __init__(self, app): pass
+        def serve(self, duration_seconds=None, timeout_guard=lambda: True):
+            raise RuntimeError("API server failed")
+        def shutdown(self): pass
+
+    with patch.object(provision, "ApiServer", FailingServer):
+        with pytest.raises(RuntimeError, match="API server failed"):
+            provision.run_service(current, 0, 1, force_setup=True)
+
+    assert ap.events[-1] == "stop"
+    assert network.events[-1] == "recover"
+
+
+def test_sigterm_during_api_lifetime_runs_full_cleanup(identity):
+    network, ap = FakeNetwork(), FakeAccessPoint()
+    current = controller(identity, network, ap)
+    handlers = {}
+
+    with patch.object(
+        provision.signal, "signal",
+        side_effect=lambda signum, handler: handlers.__setitem__(signum, handler),
+    ):
+        provision.install_termination_handlers()
+
+    class TerminatedServer:
+        def __init__(self, app): pass
+        def serve(self, duration_seconds=None, timeout_guard=lambda: True):
+            handlers[provision.signal.SIGTERM](provision.signal.SIGTERM, None)
+        def shutdown(self): pass
+
+    with patch.object(provision, "ApiServer", TerminatedServer):
+        with pytest.raises(SystemExit) as exit_info:
+            provision.run_service(current, 0, 1, force_setup=True)
+
+    assert exit_info.value.code == 0
+    assert ap.events[-1] == "stop"
+    assert network.events[-1] == "recover"
+
+
+def test_shutdown_removes_ap_before_waiting_for_busy_camera(identity):
+    network, ap = FakeNetwork(), FakeAccessPoint()
+    busy_states = iter([True, False])
+    observed = []
+    current = provision.ProvisioningController(
+        identity,
+        network,
+        ap,
+        "development-password",
+        busy_probe=lambda: next(busy_states),
+        sleep=lambda _: observed.append(ap.events[-1]),
+    )
+
+    current.shutdown()
+
+    assert observed == ["stop"]
+    assert ap.events == ["stop"]
+    assert network.events == ["recover"]
+
+
+def test_successful_shutdown_removes_networkmanager_handoff_marker(identity, tmp_path):
+    network = FakeNetwork()
+    access_point = FakeAccessPoint()
+    access_point.runtime_directory = tmp_path
+    current = controller(identity, network, access_point)
+
+    current.shutdown()
+
+    assert not (tmp_path / "handoff.pending").exists()
+
+
+def test_failed_networkmanager_handoff_retains_cleanup_marker(identity, tmp_path):
+    failure = provision.ProvisioningError("normal Wi-Fi unavailable")
+    network = FakeNetwork(recovery_failure=failure)
+    access_point = FakeAccessPoint()
+    access_point.runtime_directory = tmp_path
+    current = controller(identity, network, access_point)
+
+    with pytest.raises(provision.ProvisioningError, match="normal Wi-Fi unavailable"):
+        current.shutdown()
+
+    assert access_point.events == ["stop"]
+    assert (tmp_path / "handoff.pending").exists()
+
+
 def test_force_setup_bypasses_connected_wifi_and_preserves_profiles(identity):
     network, ap, served = FakeNetwork(connected=True), FakeAccessPoint(), []
     current = controller(identity, network, ap)
@@ -427,6 +539,69 @@ def test_access_point_stop_terminates_children_removes_address_and_runtime_files
     assert not lease_path.exists()
 
 
+def test_subprocess_children_use_private_groups_and_parent_death_signal():
+    process = FakeProcess()
+    with patch.object(provision.os, "getpid", return_value=4242), patch.object(
+        provision.subprocess, "Popen", return_value=process
+    ) as popen:
+        returned = provision.SubprocessLauncher().start(["hostapd", "test.conf"])
+
+    assert returned is process
+    arguments, kwargs = popen.call_args
+    wrapped = arguments[0]
+    assert wrapped[:2] == [provision.sys.executable, "-c"]
+    assert wrapped[2] == provision._PARENT_DEATH_WRAPPER
+    assert wrapped[3:] == ["4242", "hostapd", "test.conf"]
+    assert kwargs["start_new_session"] is True
+    assert "preexec_fn" not in kwargs
+
+
+def test_parent_death_wrapper_arms_signal_and_closes_parent_exit_race():
+    wrapper = provision._PARENT_DEATH_WRAPPER
+    compile(wrapper, "<parent-death-wrapper>", "exec")
+    assert "prctl(1,signal.SIGTERM" in wrapper
+    assert "os.getppid() == parent" in wrapper
+    assert "os.kill(os.getpid(),signal.SIGTERM)" in wrapper
+    assert "os.execvp" in wrapper
+
+
+def test_access_point_stops_the_owned_child_process_group():
+    process = FakeProcess()
+    process.pid = 6262
+    with patch.object(
+        provision.os, "getpgid", return_value=6262, create=True
+    ), patch.object(
+        provision.os, "killpg", create=True
+    ) as kill_group:
+        provision.SetupAccessPoint._stop_process(process, "hostapd")
+
+    kill_group.assert_called_once_with(6262, provision.signal.SIGTERM)
+
+
+def test_post_stop_cleanup_removes_runtime_and_restores_networkmanager(tmp_path):
+    access_point, runner, _, processes = make_access_point(tmp_path, [None, None])
+    access_point.start("GolfCam-Setup-A7F2", "development-password")
+    (tmp_path / "dnsmasq.leases").write_text("lease", encoding="utf-8")
+    network = FakeNetwork()
+
+    assert provision.cleanup_stale_service_state(access_point, network) is True
+
+    assert processes[0].terminated and processes[1].terminated
+    assert not (tmp_path / "hostapd.conf").exists()
+    assert not (tmp_path / "dnsmasq.conf").exists()
+    assert not (tmp_path / "dnsmasq.leases").exists()
+    assert ["ip", "address", "del", "192.168.4.1/24", "dev", "wlan0"] in runner.commands
+    assert network.events == ["recover"]
+
+
+def test_post_stop_cleanup_is_noop_without_stale_ap_state(tmp_path):
+    access_point, _, _, _ = make_access_point(tmp_path, [])
+    network = FakeNetwork(connected=True)
+
+    assert provision.cleanup_stale_service_state(access_point, network) is False
+    assert network.events == []
+
+
 def test_private_lease_path_matches_hardened_systemd_runtime(tmp_path):
     unit = (
         Path(__file__).resolve().parents[1]
@@ -446,6 +621,8 @@ def test_private_lease_path_matches_hardened_systemd_runtime(tmp_path):
 
     assert "RuntimeDirectory=golfcam-provision" in unit
     assert "RuntimeDirectoryMode=0700" in unit
+    assert "ExecStopPost=/usr/bin/python3 /opt/golfcam/provision.py --cleanup-only" in unit
+    assert "TimeoutStopSec=300" in unit
     assert "ProtectSystem=strict" in unit
     assert "ReadWritePaths=/var/lib/misc" not in unit
     assert "dhcp-leasefile=/run/golfcam-provision/dnsmasq.leases" in (

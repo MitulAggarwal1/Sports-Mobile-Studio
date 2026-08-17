@@ -11,6 +11,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -73,6 +74,7 @@ class SubprocessRunner:
 
 
 class RunningProcess(Protocol):
+    pid: int
     def poll(self) -> int | None: ...
     def terminate(self) -> None: ...
     def wait(self, timeout: float | None = None) -> int: ...
@@ -87,7 +89,27 @@ class SubprocessLauncher:
     def start(self, command: list[str]) -> subprocess.Popen[str]:
         LOGGER.info("Starting setup component: %s", command[0])
         # Inherit stdout/stderr so hostapd and dnsmasq diagnostics reach journald.
-        return subprocess.Popen(command, text=True)
+        return subprocess.Popen(
+            _parent_death_wrapped_command(command, os.getpid()),
+            text=True,
+            start_new_session=True,
+        )
+
+
+_PARENT_DEATH_WRAPPER = (
+    "import ctypes,os,signal,sys;"
+    "parent=int(sys.argv[1]);"
+    "libc=ctypes.CDLL(None,use_errno=True);"
+    "result=libc.prctl(1,signal.SIGTERM,0,0,0);"  # PR_SET_PDEATHSIG
+    "result == 0 or sys.exit(126);"
+    "os.getppid() == parent or os.kill(os.getpid(),signal.SIGTERM);"
+    "os.execvp(sys.argv[2],sys.argv[2:])"
+)
+
+
+def _parent_death_wrapped_command(command: list[str], parent_pid: int) -> list[str]:
+    """Arm PDEATHSIG in an exec wrapper without unsafe parent preexec hooks."""
+    return [sys.executable, "-c", _PARENT_DEATH_WRAPPER, str(parent_pid), *command]
 
 
 def split_escaped(line: str, separator: str = ":") -> list[str]:
@@ -410,6 +432,8 @@ class SetupAccessPoint:
         self.hostapd_process = None
         self._stop_process(self.dnsmasq_process, "dnsmasq")
         self.dnsmasq_process = None
+        self._stop_recorded_process("hostapd")
+        self._stop_recorded_process("dnsmasq")
         self.runner.run(["ip", "address", "del", DEFAULT_SETUP_ADDRESS, "dev", self.interface], check=False)
         for name in (
             "hostapd.pid", "dnsmasq.pid", "dnsmasq.leases",
@@ -421,6 +445,18 @@ class SetupAccessPoint:
             for entry in control_directory.iterdir():
                 entry.unlink(missing_ok=True)
             control_directory.rmdir()
+
+    def has_runtime_state(self) -> bool:
+        names = (
+            "hostapd.pid", "dnsmasq.pid", "dnsmasq.leases",
+            "hostapd.conf", "dnsmasq.conf", "hostapd-control", "handoff.pending",
+        )
+        if any((self.runtime_directory / name).exists() for name in names):
+            return True
+        result = self.runner.run(
+            ["ip", "address", "show", "dev", self.interface], check=False
+        )
+        return DEFAULT_SETUP_ADDRESS in result.stdout
 
     def _hostapd_config(self, ssid: str, password: str) -> str:
         return f"""interface={self.interface}
@@ -483,12 +519,48 @@ log-dhcp
         if process is None or process.poll() is not None:
             return
         LOGGER.info("Stopping setup component: %s", name)
-        process.terminate()
+        SetupAccessPoint._signal_process_group(process, signal.SIGTERM)
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            process.kill()
+            SetupAccessPoint._signal_process_group(process, signal.SIGKILL)
             process.wait(timeout=2)
+
+    @staticmethod
+    def _signal_process_group(process: RunningProcess, child_signal: int) -> None:
+        pid = getattr(process, "pid", None)
+        if pid is None:
+            if child_signal == signal.SIGTERM:
+                process.terminate()
+            else:
+                process.kill()
+            return
+        try:
+            os.killpg(os.getpgid(pid), child_signal)
+        except ProcessLookupError:
+            return
+        except OSError:
+            if child_signal == signal.SIGTERM:
+                process.terminate()
+            else:
+                process.kill()
+
+    def _stop_recorded_process(self, name: str) -> None:
+        pid_path = self.runtime_directory / f"{name}.pid"
+        try:
+            pid = int(pid_path.read_text(encoding="utf-8").strip())
+            command_line = Path(f"/proc/{pid}/cmdline").read_bytes()
+        except (FileNotFoundError, PermissionError, ValueError, OSError):
+            return
+        if name.encode() not in command_line.split(b"\0", 1)[0]:
+            LOGGER.warning("Ignoring stale %s PID file that does not match its process", name)
+            return
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        except OSError as error:
+            LOGGER.warning("Could not terminate stale %s process group: %s", name, error)
 
 
 def validate_wifi_request(raw: Any) -> tuple[str, str]:
@@ -620,13 +692,30 @@ class ProvisioningController:
             self.fatal_callback()
 
     def shutdown(self) -> None:
-        while self.busy_probe():
-            LOGGER.info("Camera is busy; deferring provisioning service shutdown handoff")
-            self.sleep(2)
+        # The API is already leaving service: remove the AP immediately so a
+        # discoverable setup network can never outlive its provisioning API.
+        runtime_directory = getattr(self.access_point, "runtime_directory", None)
+        handoff_marker = (
+            runtime_directory / "handoff.pending"
+            if runtime_directory is not None else None
+        )
+        if handoff_marker is not None:
+            try:
+                handoff_marker.write_text(
+                    "networkmanager recovery pending\n", encoding="utf-8"
+                )
+                os.chmod(handoff_marker, 0o600)
+            except OSError as error:
+                LOGGER.warning("Could not write provisioning handoff marker: %s", error)
+        self.access_point.stop()
         try:
-            self.access_point.stop()
+            while self.busy_probe():
+                LOGGER.info("Camera is busy; deferring provisioning service shutdown handoff")
+                self.sleep(2)
         finally:
             self._restore_network_manager()
+        if handoff_marker is not None:
+            handoff_marker.unlink(missing_ok=True)
 
     def _restore_network_manager(self) -> None:
         self.network.recover_normal_wifi()
@@ -712,24 +801,33 @@ def run_service(
             if time.monotonic() >= deadline:
                 break
             time.sleep(2)
+    cleanup_required = True
     try:
-        controller.enter_setup()
-    except SetupStartupError as error:
-        if action_path is not None and action_path.exists():
-            LOGGER.error(
-                "Setup AP startup failed for durable action (%s); normal Wi-Fi was "
-                "restored, the action marker is retained, and automatic retry "
-                "is suppressed until explicit service restart or a later boot",
-                error,
-            )
-            return
-        raise
-    LOGGER.info("Setup AP %s is active at %s", controller.identity.setupSsid, DEFAULT_SETUP_ADDRESS)
-    if action_path is not None:
-        clear_pending_action(action_path)
-    server = ApiServer(create_app(controller))
-    controller.fatal_callback = server.shutdown
-    try:
+        try:
+            controller.enter_setup()
+        except SetupStartupError as error:
+            # enter_setup already stopped partial AP resources and restored NM.
+            cleanup_required = False
+            if action_path is not None and action_path.exists():
+                LOGGER.error(
+                    "Setup AP startup failed for durable action (%s); normal Wi-Fi was "
+                    "restored, the action marker is retained, and automatic retry "
+                    "is suppressed until explicit service restart or a later boot",
+                    error,
+                )
+                return
+            raise
+        LOGGER.info(
+            "Setup AP %s is active at %s",
+            controller.identity.setupSsid,
+            DEFAULT_SETUP_ADDRESS,
+        )
+        # Server construction belongs inside the same lifetime as the AP. A bind
+        # failure must never leave hostapd/dnsmasq alive without port 8090.
+        server = ApiServer(create_app(controller))
+        controller.fatal_callback = server.shutdown
+        if action_path is not None:
+            clear_pending_action(action_path)
         server.serve(
             setup_duration_seconds,
             timeout_guard=lambda: controller.snapshot()["state"] in {
@@ -737,9 +835,33 @@ def run_service(
             },
         )
     finally:
-        controller.shutdown()
+        if cleanup_required:
+            controller.shutdown()
     if controller.fatal_failure:
         raise ProvisioningError("Setup AP recovery failed; requesting service restart.")
+
+
+def cleanup_stale_service_state(
+    access_point: SetupAccessPoint,
+    network: NetworkManager,
+) -> bool:
+    """Systemd post-stop safety net for abrupt parent loss, including SIGKILL."""
+    if not access_point.has_runtime_state():
+        return False
+    LOGGER.warning("Cleaning stale provisioning access-point state")
+    try:
+        access_point.stop()
+    finally:
+        network.recover_normal_wifi()
+    (access_point.runtime_directory / "handoff.pending").unlink(missing_ok=True)
+    return True
+
+
+def install_termination_handlers() -> None:
+    def terminate_service(signum: int, frame: Any) -> None:
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, terminate_service)
+    signal.signal(signal.SIGINT, terminate_service)
 
 
 def main() -> None:
@@ -754,21 +876,19 @@ def main() -> None:
     parser.add_argument("--hardware-revision", default="prototype-pizero-w")
     parser.add_argument("--force-setup", action="store_true", help="Development only: enter setup even when normal Wi-Fi is connected")
     parser.add_argument("--setup-duration-seconds", type=int, help="Development only: leave forced setup safely after this many seconds")
+    parser.add_argument("--cleanup-only", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     manufacturing = args.init_device_id is not None or args.init_pairing or args.rotate_pairing
     if args.init_pairing and args.rotate_pairing:
         parser.error("--init-pairing and --rotate-pairing are mutually exclusive")
-    if manufacturing and (args.force_setup or args.setup_duration_seconds is not None):
+    if manufacturing and (args.force_setup or args.setup_duration_seconds is not None or args.cleanup_only):
         parser.error("manufacturing initialization cannot be combined with forced setup")
     if args.setup_duration_seconds is not None and not args.force_setup:
         parser.error("--setup-duration-seconds requires --force-setup")
     if args.setup_duration_seconds is not None and args.setup_duration_seconds <= 0:
         parser.error("--setup-duration-seconds must be a positive integer")
     logging.basicConfig(level=os.environ.get("GOLFCAM_PROVISION_LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s")
-    def terminate_service(signum: int, frame: Any) -> None:
-        raise SystemExit(0)
-    signal.signal(signal.SIGTERM, terminate_service)
-    signal.signal(signal.SIGINT, terminate_service)
+    install_termination_handlers()
     if args.init_device_id is not None:
         identity = create_identity(args.init_device_id or None, args.hardware_revision)
         save_identity(identity, args.identity_path, owner=args.pairing_owner or None)
@@ -786,10 +906,6 @@ def main() -> None:
         )
         print(pairing_uri(identity, credential))
         return
-    try:
-        password = resolve_setup_password(args.pairing_path)
-    except ProvisioningError as error:
-        raise SystemExit(str(error)) from error
     runner = SubprocessRunner()
     access_point = SetupAccessPoint(
         runner, SubprocessLauncher(),
@@ -806,6 +922,13 @@ def main() -> None:
         recovery_attempts=int(os.environ.get("GOLFCAM_NM_RECOVERY_ATTEMPTS", "2")),
         max_recovery_profiles=int(os.environ.get("GOLFCAM_NM_MAX_RECOVERY_PROFILES", "5")),
     )
+    if args.cleanup_only:
+        cleanup_stale_service_state(access_point, network)
+        return
+    try:
+        password = resolve_setup_password(args.pairing_path)
+    except ProvisioningError as error:
+        raise SystemExit(str(error)) from error
     identity = load_identity(args.identity_path)
     pending_action = load_pending_action(args.action_path)
     if pending_action is not None and pending_action["deviceId"] != identity.deviceId:
