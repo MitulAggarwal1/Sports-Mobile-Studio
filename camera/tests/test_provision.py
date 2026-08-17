@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import provision
+from device_identity import PairingCredential
 
 
 class FakeNetwork:
@@ -160,6 +161,24 @@ def test_networkmanager_to_hostapd_handoff_and_cached_scan(identity):
     assert current.visible_networks()[0]["ssid"] == "Clubhouse"
     assert current.snapshot()["networkScanMode"] == "pre_ap_cache"
     assert current.snapshot()["manualSsidSupported"] is True
+
+
+def test_hostapd_receives_derived_wifi_password_not_master_secret(identity, tmp_path):
+    master = "abcdefghijklmnopqrstuvwxyzABCDEF"
+    pairing_path = tmp_path / "pairing.json"
+    provision.save_pairing_credential(
+        PairingCredential(1, master), pairing_path, owner=None
+    )
+    password = provision.resolve_setup_password(pairing_path, {})
+    network, ap = FakeNetwork(), FakeAccessPoint()
+    current = controller(identity, network, ap)
+    current.setup_password = password
+
+    current.enter_setup()
+
+    assert ap.events == [("start", "GolfCam-Setup-A7F2", password)]
+    assert password == "C1CS5TZSk1NB8usq6j9SNgjxoqMKg7H0qJ4DLVOS_7M"
+    assert master not in repr(ap.events)
 
 
 def test_api_only_starts_after_successful_ap_setup(identity):

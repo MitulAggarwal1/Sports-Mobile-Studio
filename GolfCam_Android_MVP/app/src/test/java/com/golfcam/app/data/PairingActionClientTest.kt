@@ -34,8 +34,11 @@ class PairingActionClientTest {
             assertEquals("/provision/enter-setup", action.path)
             val body = action.body.readUtf8()
             assertFalse(body.contains(secret))
-            assertTrue(body.contains("3a8479231c4811ea489f86a191e5861ebe39242e30705b738608aeea11e7b7f8"))
+            assertTrue(body.contains("d285464420d128d933bda6bf2426f049f26471920a242d8bfa75cea3c1607e26"))
+            assertFalse(body.contains("3a8479231c4811ea489f86a191e5861ebe39242e30705b738608aeea11e7b7f8"))
             assertFalse(logger.messages.joinToString().contains(secret))
+            assertFalse(logger.messages.joinToString().contains("C1CS5TZSk1NB8usq6j9SNgjxoqMKg7H0qJ4DLVOS_7M"))
+            assertFalse(logger.messages.joinToString().contains("d285464420d128d933bda6bf2426f049f26471920a242d8bfa75cea3c1607e26"))
         } finally {
             server.shutdown()
         }

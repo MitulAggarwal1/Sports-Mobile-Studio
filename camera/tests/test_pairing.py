@@ -1,4 +1,7 @@
 import secrets
+import base64
+import hashlib
+import hmac
 import json
 import os
 import stat
@@ -72,12 +75,41 @@ def test_production_requires_pairing_and_development_fallback_is_explicit(tmp_pa
     }) == generated_passphrase
 
 
-def test_hostapd_uses_per_device_secret_without_logging_it(tmp_path, caplog):
+def test_domain_separated_derivation_matches_cross_platform_vectors():
+    master = "abcdefghijklmnopqrstuvwxyzABCDEF"
+    wifi_password = pairing_security.derive_setup_wifi_password(master)
+    maintenance_key = pairing_security.derive_maintenance_key(master)
+    proof = pairing_security.pairing_proof(
+        master, "enter-setup", "GC-A001", "nonce-1"
+    )
+
+    assert wifi_password == "C1CS5TZSk1NB8usq6j9SNgjxoqMKg7H0qJ4DLVOS_7M"
+    assert maintenance_key.hex() == (
+        "dcbbdf29405e66beb8e5b18cd1920c21a6798e0aad2b2de8be171e4b6b7c6e33"
+    )
+    assert proof == "d285464420d128d933bda6bf2426f049f26471920a242d8bfa75cea3c1607e26"
+    wifi_key = base64.urlsafe_b64decode(wifi_password + "=")
+    assert wifi_key != maintenance_key
+    assert len(wifi_password) == 43
+    assert all(32 <= ord(character) < 127 for character in wifi_password)
+    assert "=" not in wifi_password
+
+    message = b"golfcam:v1:enter-setup:GC-A001:nonce-1"
+    direct_proof = hmac.new(master.encode(), message, hashlib.sha256).hexdigest()
+    assert proof != direct_proof
+
+
+def test_resolved_setup_password_is_derived_and_never_logged(tmp_path, caplog):
     pairing_path = tmp_path / "pairing.json"
     credential = save_pairing(pairing_path)
-    assert provision.resolve_setup_password(pairing_path, {}) == credential.pairingSecret
+    resolved = provision.resolve_setup_password(pairing_path, {})
+    assert resolved == pairing_security.derive_setup_wifi_password(
+        credential.pairingSecret
+    )
+    assert resolved != credential.pairingSecret
     caplog.set_level("DEBUG")
     assert credential.pairingSecret not in caplog.text
+    assert resolved not in caplog.text
 
 
 def test_role_change_preserves_pairing_credential(tmp_path):

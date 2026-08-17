@@ -325,6 +325,23 @@ never included in `/device`, `/health`, `/status`, provisioning status, normal
 logs, role state, or Android DataStore. Role changes and customer factory reset
 do not touch this file.
 
+The stored/QR value is a master secret, not a protocol key. Pi and mobile clients
+derive independent keys using HMAC-SHA256 over these exact UTF-8 labels:
+
+```text
+wifiKey        = HMAC-SHA256(masterSecret, "golfcam:v1:key:setup-wifi")
+maintenanceKey = HMAC-SHA256(masterSecret, "golfcam:v1:key:maintenance")
+setupPassword  = unpadded Base64URL(wifiKey)
+```
+
+`setupPassword` is 43 characters using only `A-Z`, `a-z`, `0-9`, `_`, and `-`,
+so it is a valid hostapd/WPA2 passphrase. It is derived in memory and is not
+stored in another file. hostapd and Android's `WifiNetworkSpecifier` receive only
+this derived setup password. Maintenance proof HMAC receives only the 32-byte
+derived maintenance key. Neither derived key crosses HTTP or enters UI, logs, or
+DataStore. The development-only password fallback remains a direct manually
+configured WPA2 password and does not participate in production pairing.
+
 The versioned, platform-neutral QR payload is a URI:
 
 ```text
@@ -399,8 +416,8 @@ to the station's storage policy after label verification.
 
 A reachable camera exposes a public, 60-second pairing challenge containing a
 random nonce, device ID, purpose, and expiry. The app sends
-`HMAC-SHA256(pairingSecret, "golfcam:v1:<purpose>:<deviceId>:<nonce>")` in a JSON
-POST body. The raw secret is never sent in a URL or request. Nonces are
+`HMAC-SHA256(maintenanceKey, "golfcam:v1:<purpose>:<deviceId>:<nonce>")` in a JSON
+POST body. The raw or derived keys are never sent in a URL or request. Nonces are
 single-use (including after an incorrect proof), expired entries are pruned, and
 the in-memory challenge set is bounded. Knowledge of the QR secret authorizes
 local `enter-setup` and `factory-reset`; ordinary LAN users can obtain a

@@ -39,6 +39,7 @@ from device_identity import (
 from pairing_security import (
     DEFAULT_ACTION_PATH,
     clear_pending_action,
+    derive_setup_wifi_password,
     load_pending_action,
 )
 
@@ -502,7 +503,8 @@ def resolve_setup_password(
     environment: Mapping[str, str] = os.environ,
 ) -> str:
     try:
-        return load_pairing_credential(pairing_path).pairingSecret
+        master_secret = load_pairing_credential(pairing_path).pairingSecret
+        return derive_setup_wifi_password(master_secret)
     except ProvisioningError as pairing_error:
         allow_development = environment.get(
             "GOLFCAM_ALLOW_DEVELOPMENT_SETUP_PASSWORD", ""

@@ -27,8 +27,17 @@ class PairingOnboardingTest {
         advanceUntilIdle()
         assertNotNull(connector.credential)
         assertEquals("GolfCam-Setup-A001", connector.ssid)
+        assertEquals(
+            "C1CS5TZSk1NB8usq6j9SNgjxoqMKg7H0qJ4DLVOS_7M",
+            connector.credential?.passphrase()
+        )
+        assertFalse(connector.credential?.passphrase() == secret)
         assertEquals(AddGolfCamStep.CHOOSE_WIFI, controller.state.value.step)
         assertFalse(controller.state.value.toString().contains(secret))
+        assertFalse(
+            controller.state.value.toString()
+                .contains("C1CS5TZSk1NB8usq6j9SNgjxoqMKg7H0qJ4DLVOS_7M")
+        )
     }
 
     @Test

@@ -6,6 +6,7 @@ HMAC-SHA256 over a short-lived, single-use challenge.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -22,13 +23,32 @@ from device_identity import PairingCredential, ProvisioningError
 DEFAULT_ACTION_PATH = Path("/var/lib/golfcam/provision-action.json")
 ALLOWED_ACTIONS = {"enter-setup", "factory-reset"}
 ACTION_VERSION = 1
+SETUP_WIFI_KEY_LABEL = b"golfcam:v1:key:setup-wifi"
+MAINTENANCE_KEY_LABEL = b"golfcam:v1:key:maintenance"
 
 
-def pairing_proof(secret: str, purpose: str, device_id: str, nonce: str) -> str:
+def _derive_domain_key(master_secret: str, label: bytes) -> bytes:
+    return hmac.new(
+        master_secret.encode("utf-8"), label, hashlib.sha256
+    ).digest()
+
+
+def derive_setup_wifi_password(master_secret: str) -> str:
+    derived = _derive_domain_key(master_secret, SETUP_WIFI_KEY_LABEL)
+    return base64.urlsafe_b64encode(derived).rstrip(b"=").decode("ascii")
+
+
+def derive_maintenance_key(master_secret: str) -> bytes:
+    return _derive_domain_key(master_secret, MAINTENANCE_KEY_LABEL)
+
+
+def pairing_proof(master_secret: str, purpose: str, device_id: str, nonce: str) -> str:
     if purpose not in ALLOWED_ACTIONS:
         raise ProvisioningError("Unsupported pairing proof purpose.")
     message = f"golfcam:v1:{purpose}:{device_id}:{nonce}".encode("utf-8")
-    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    return hmac.new(
+        derive_maintenance_key(master_secret), message, hashlib.sha256
+    ).hexdigest()
 
 
 class PairingChallengeStore:
