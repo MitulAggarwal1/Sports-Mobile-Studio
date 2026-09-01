@@ -1,6 +1,8 @@
 package com.golfcam.app.ui.screens
 
 import com.golfcam.app.domain.SwingDetectionResult
+import com.golfcam.app.domain.TwoCameraTrimPlan
+import com.golfcam.app.domain.TwoCameraTrimResult
 import java.util.Locale
 
 data class SwingBenchmarkVideo(
@@ -13,7 +15,13 @@ data class SwingDetectionBenchmarkState(
     val selectedVideoId: String? = null,
     val running: Boolean = false,
     val result: SwingDetectionResult? = null,
-    val error: String? = null
+    val error: String? = null,
+    val selectedCandidateIndex: Int? = null,
+    val planningTrim: Boolean = false,
+    val trimPlan: TwoCameraTrimPlan? = null,
+    val trimming: Boolean = false,
+    val trimResult: TwoCameraTrimResult? = null,
+    val trimError: String? = null
 )
 
 data class SwingDetectionBenchmarkPresentation(
@@ -56,6 +64,57 @@ fun swingDetectionBenchmarkLog(result: SwingDetectionResult): String = buildStri
     })
 }
 
+data class SwingTrimPlanPresentation(
+    val canonicalWindow: String,
+    val faceOnWindow: String,
+    val dtlWindow: String,
+    val synchronizationOffset: String
+)
+
+fun formatSwingTrimPlan(plan: TwoCameraTrimPlan): SwingTrimPlanPresentation =
+    SwingTrimPlanPresentation(
+        canonicalWindow = formatRange(
+            plan.canonicalWindow.absoluteStartSeconds,
+            plan.canonicalWindow.absoluteEndSeconds
+        ),
+        faceOnWindow = formatRange(
+            plan.faceOnTrim.localStartSeconds,
+            plan.faceOnTrim.localEndSeconds
+        ),
+        dtlWindow = formatRange(plan.dtlTrim.localStartSeconds, plan.dtlTrim.localEndSeconds),
+        synchronizationOffset = String.format(
+            Locale.US,
+            "%+.6f s",
+            plan.synchronizationOffsetSeconds
+        )
+    )
+
+data class SwingTrimResultPresentation(
+    val faceOnOutput: String,
+    val dtlOutput: String,
+    val faceOnDuration: String,
+    val dtlDuration: String,
+    val processingDuration: String,
+    val actualStartDifference: String
+)
+
+fun formatSwingTrimResult(result: TwoCameraTrimResult): SwingTrimResultPresentation =
+    SwingTrimResultPresentation(
+        faceOnOutput = java.io.File(result.faceOnOutput.outputPath).name,
+        dtlOutput = java.io.File(result.dtlOutput.outputPath).name,
+        faceOnDuration = formatSeconds(result.faceOnOutput.outputDurationSeconds),
+        dtlDuration = formatSeconds(result.dtlOutput.outputDurationSeconds),
+        processingDuration = formatSeconds(result.processingDurationSeconds),
+        actualStartDifference = String.format(
+            Locale.US,
+            "%+.6f s",
+            result.actualAbsoluteStartDifferenceSeconds
+        )
+    )
+
 private fun formatSeconds(value: Double): String = "${formatDecimal(value)} s"
+
+private fun formatRange(start: Double, end: Double): String =
+    String.format(Locale.US, "%.3f–%.3f s", start, end)
 
 private fun formatDecimal(value: Double): String = String.format(Locale.US, "%.3f", value)

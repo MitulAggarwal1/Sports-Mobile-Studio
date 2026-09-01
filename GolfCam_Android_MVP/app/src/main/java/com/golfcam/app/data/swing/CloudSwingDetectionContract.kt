@@ -11,7 +11,7 @@ import com.squareup.moshi.JsonClass
 data class CloudSwingAnalysisRequest(
     val sourceVideoId: String,
     val uploadReference: String,
-    val recordingStartedAtEpochMillis: Long? = null
+    val recordingStartedAtSeconds: Double? = null
 )
 
 @JsonClass(generateAdapter = false)
@@ -72,7 +72,7 @@ class CloudSwingDetectionEngine(
             backend = result.backend ?: "cloud",
             framesAnalyzed = result.framesAnalyzed ?: 0,
             sourceVideoId = video.id,
-            sourceRecordingStartedAtEpochMillis = video.recordingStartedAtEpochMillis,
+            sourceRecordingStartedAtSeconds = video.recordingStartedAtSeconds,
             sourceCameraId = video.sourceCameraId
         )
     }

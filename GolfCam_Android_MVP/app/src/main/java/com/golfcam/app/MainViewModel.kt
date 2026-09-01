@@ -9,11 +9,16 @@ import com.golfcam.app.data.settings.GolfCamSystemMembership
 import com.golfcam.app.data.settings.OperatingMode
 import com.golfcam.app.data.settings.SettingsRepository
 import com.golfcam.app.data.swing.AndroidSwingDetectionEngine
+import com.golfcam.app.data.swing.AndroidMp4MetadataReader
+import com.golfcam.app.data.swing.Mp4MetadataReader
+import com.golfcam.app.data.swing.TwoCameraTrimProcessor
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.CameraUnit
 import com.golfcam.app.domain.GolfSession
 import com.golfcam.app.domain.LocalVideo
 import com.golfcam.app.domain.SwingDetectionEngine
+import com.golfcam.app.domain.CameraRecordingTiming
+import com.golfcam.app.domain.TwoCameraSwingTrimPlanner
 import com.golfcam.app.ui.screens.CameraSetupController
 import com.golfcam.app.ui.screens.CameraSetupState
 import com.golfcam.app.ui.screens.AddGolfCamController
@@ -55,6 +60,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val capturesRoot = File(application.filesDir, "captures")
     private val localCaptureBank = LocalCaptureBank(capturesRoot)
     private val swingDetectionEngine: SwingDetectionEngine = AndroidSwingDetectionEngine()
+    private val mp4MetadataReader: Mp4MetadataReader = AndroidMp4MetadataReader()
+    private val swingTrimPlanner = TwoCameraSwingTrimPlanner()
+    private val trimProcessor = TwoCameraTrimProcessor()
     private val previewReleaseGate = PreviewReleaseGate()
     private val livePreviewSessionFactory = Media3LivePreviewSessionFactory(application)
     private val setupWifiConnector = AndroidSetupWifiConnector(application)
@@ -677,13 +685,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectSwingBenchmarkVideo(videoId: String) {
         _swingBenchmarkState.update { current ->
-            if (current.videos.none { it.id == videoId } || current.running) current
-            else current.copy(selectedVideoId = videoId, result = null, error = null)
+            if (current.videos.none { it.id == videoId } || current.running ||
+                current.planningTrim || current.trimming
+            ) current
+            else current.copy(
+                selectedVideoId = videoId,
+                result = null,
+                error = null,
+                selectedCandidateIndex = null,
+                trimPlan = null,
+                trimResult = null,
+                trimError = null
+            )
         }
     }
 
     fun benchmarkSwingDetection() {
-        val selectedId = _swingBenchmarkState.value.selectedVideoId ?: return
+        val benchmarkState = _swingBenchmarkState.value
+        if (benchmarkState.running || benchmarkState.planningTrim || benchmarkState.trimming) return
+        val selectedId = benchmarkState.selectedVideoId ?: return
         val capture = _videoBankState.value.captures.firstOrNull { it.id == selectedId }
         if (capture == null) {
             _swingBenchmarkState.update { it.copy(error = "Selected local recording is unavailable") }
@@ -701,6 +721,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     LocalVideo(
                         id = capture.id,
                         path = sourceFile.absolutePath,
+                        recordingStartedAtSeconds =
+                            capture.session.faceRecordingStartedAtSeconds,
                         sourceCameraId = latestSystemMembership.camera1
                             ?.takeIf { it.role == CameraRole.FACE }
                             ?.deviceId
@@ -712,7 +734,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onSuccess { result ->
                 GolfCamLogger.debug(swingDetectionBenchmarkLog(result))
                 _swingBenchmarkState.update {
-                    it.copy(running = false, result = result, error = null)
+                    it.copy(
+                        running = false,
+                        result = result,
+                        error = null,
+                        selectedCandidateIndex = null,
+                        trimPlan = null,
+                        trimResult = null,
+                        trimError = null
+                    )
                 }
             }.onFailure { error ->
                 GolfCamLogger.error("Swing detection benchmark failed", error)
@@ -724,6 +754,130 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    fun selectSwingCandidate(candidateIndex: Int) {
+        val state = _swingBenchmarkState.value
+        if (state.running || state.planningTrim || state.trimming) return
+        val result = state.result ?: return
+        val candidate = result.candidates.getOrNull(candidateIndex) ?: return
+        val capture = _videoBankState.value.captures
+            .firstOrNull { it.id == state.selectedVideoId }
+        if (capture == null) {
+            _swingBenchmarkState.update { it.copy(trimError = "Selected capture is unavailable") }
+            return
+        }
+        _swingBenchmarkState.update {
+            it.copy(
+                selectedCandidateIndex = candidateIndex,
+                planningTrim = true,
+                trimPlan = null,
+                trimResult = null,
+                trimError = null
+            )
+        }
+        viewModelScope.launch {
+            runCatching {
+                val faceFile = File(URI(capture.session.faceVideoUrl))
+                val dtlFile = File(URI(capture.session.dtlVideoUrl))
+                val (faceDuration, dtlDuration) = withContext(Dispatchers.IO) {
+                    mp4MetadataReader.durationSeconds(faceFile) to
+                        mp4MetadataReader.durationSeconds(dtlFile)
+                }
+                swingTrimPlanner.plan(
+                    candidate,
+                    CameraRecordingTiming(
+                        CameraRole.FACE,
+                        capture.session.faceRecordingStartedAtSeconds,
+                        faceDuration
+                    ),
+                    CameraRecordingTiming(
+                        CameraRole.DTL,
+                        capture.session.dtlRecordingStartedAtSeconds,
+                        dtlDuration
+                    )
+                )
+            }.onSuccess { plan ->
+                _swingBenchmarkState.update { current ->
+                    if (current.selectedVideoId != capture.id ||
+                        current.selectedCandidateIndex != candidateIndex
+                    ) current
+                    else current.copy(planningTrim = false, trimPlan = plan, trimError = null)
+                }
+            }.onFailure { error ->
+                _swingBenchmarkState.update { current ->
+                    if (current.selectedVideoId != capture.id ||
+                        current.selectedCandidateIndex != candidateIndex
+                    ) current
+                    else current.copy(
+                        planningTrim = false,
+                        trimPlan = null,
+                        trimError = error.message ?: "Could not plan synchronized trim"
+                    )
+                }
+            }
+        }
+    }
+
+    fun createTrimmedSwingPair() {
+        val state = _swingBenchmarkState.value
+        if (state.trimming || state.planningTrim || state.running) return
+        val plan = state.trimPlan ?: return
+        val capture = _videoBankState.value.captures
+            .firstOrNull { it.id == state.selectedVideoId }
+        if (capture == null) {
+            _swingBenchmarkState.update { it.copy(trimError = "Selected capture is unavailable") }
+            return
+        }
+        _swingBenchmarkState.update {
+            it.copy(trimming = true, trimResult = null, trimError = null)
+        }
+        viewModelScope.launch {
+            runCatching {
+                trimProcessor.createTrimmedPair(
+                    capture.id,
+                    File(URI(capture.session.faceVideoUrl)),
+                    File(URI(capture.session.dtlVideoUrl)),
+                    plan
+                )
+            }.onSuccess { trimResult ->
+                GolfCamLogger.debug(
+                    "swing_trim capture=${capture.id} " +
+                        "face_seconds=${trimResult.faceOnOutput.outputDurationSeconds} " +
+                        "dtl_seconds=${trimResult.dtlOutput.outputDurationSeconds} " +
+                        "actual_start_delta=${trimResult.actualAbsoluteStartDifferenceSeconds}"
+                )
+                _swingBenchmarkState.update {
+                    it.copy(trimming = false, trimResult = trimResult, trimError = null)
+                }
+            }.onFailure { error ->
+                GolfCamLogger.error("Synchronized swing trim failed", error)
+                _swingBenchmarkState.update {
+                    it.copy(
+                        trimming = false,
+                        trimError = error.message ?: "Synchronized trim failed"
+                    )
+                }
+            }
+        }
+    }
+
+    fun openTrimmedSwingPair() {
+        val result = _swingBenchmarkState.value.trimResult ?: return
+        _showSettings.value = false
+        reviewReturnsToBank = false
+        _state.value = AppState.Review(
+            GolfSession(
+                id = "${result.plan.canonicalWindow.candidate.startSeconds}-trimmed",
+                faceVideoUrl = File(result.faceOnOutput.outputPath).toURI().toString(),
+                dtlVideoUrl = File(result.dtlOutput.outputPath).toURI().toString(),
+                faceRecordingStartedAtSeconds =
+                    result.plan.faceOnTrim.recordingStartedAtSeconds +
+                    result.faceOnOutput.actualLocalStartSeconds,
+                dtlRecordingStartedAtSeconds = result.plan.dtlTrim.recordingStartedAtSeconds +
+                    result.dtlOutput.actualLocalStartSeconds
+            )
+        )
     }
 
     fun openBankCapture(capture: LocalCapture) {

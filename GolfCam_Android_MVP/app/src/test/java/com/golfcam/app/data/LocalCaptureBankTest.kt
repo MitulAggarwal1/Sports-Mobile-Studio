@@ -46,6 +46,21 @@ class LocalCaptureBankTest {
         assertEquals(5L, capture.dtlBytes)
     }
 
+    @Test
+    fun preservesPrecisePerCameraRecordingStartTimestamps() {
+        val root = temporaryFolder.newFolder("captures")
+        createCapture(root, "timed", modifiedAt = 1_000L)
+        saveCaptureTimingMetadata(
+            File(root, "timed"),
+            CaptureTimingMetadata(1004.3468504, 1004.3387105)
+        )
+
+        val session = LocalCaptureBank(root).listCaptures().single().session
+
+        assertEquals(1004.3468504, session.faceRecordingStartedAtSeconds!!, 0.0)
+        assertEquals(1004.3387105, session.dtlRecordingStartedAtSeconds!!, 0.0)
+    }
+
     private fun createCapture(root: File, id: String, modifiedAt: Long) {
         val directory = File(root, id).apply { mkdirs() }
         File(directory, "face.mp4").apply {

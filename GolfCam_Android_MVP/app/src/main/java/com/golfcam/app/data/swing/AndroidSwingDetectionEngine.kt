@@ -68,7 +68,7 @@ class AndroidSwingDetectionEngine private constructor(
             backend = BACKEND,
             framesAnalyzed = decoded.frames.size,
             sourceVideoId = video.id,
-            sourceRecordingStartedAtEpochMillis = video.recordingStartedAtEpochMillis,
+            sourceRecordingStartedAtSeconds = video.recordingStartedAtSeconds,
             sourceCameraId = video.sourceCameraId
         )
     }

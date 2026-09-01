@@ -62,7 +62,7 @@ milestone.
 
 Detection will run once on the canonical Face-On recording. `LocalVideo` and
 `SwingDetectionResult` retain the source video ID, source camera ID, and optional
-`recordingStartedAtEpochMillis`. A later synchronization component can convert
+`recordingStartedAtSeconds`. A later synchronization component can convert
 the selected candidate's source-relative offsets to absolute timestamps, then
 map that same window into both Face-On and DTL recordings. This milestone does
 not trim either recording and does not run independent detection on DTL.

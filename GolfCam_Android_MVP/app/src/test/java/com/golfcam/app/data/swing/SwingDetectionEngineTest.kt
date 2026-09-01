@@ -45,14 +45,14 @@ class SwingDetectionEngineTest {
         )
 
         val result = AndroidSwingDetectionEngine(decoder, parameters).analyze(
-            LocalVideo("capture-1", source.absolutePath, 1_000L, "GC-A001")
+            LocalVideo("capture-1", source.absolutePath, 1_000.123456, "GC-A001")
         )
 
         assertEquals(AndroidSwingDetectionEngine.BACKEND, result.backend)
         assertEquals(3.0, result.sourceDurationSeconds, 0.0)
         assertEquals(frames.size, result.framesAnalyzed)
         assertEquals("capture-1", result.sourceVideoId)
-        assertEquals(1_000L, result.sourceRecordingStartedAtEpochMillis)
+        assertEquals(1_000.123456, result.sourceRecordingStartedAtSeconds!!, 0.0)
         assertEquals("GC-A001", result.sourceCameraId)
         assertEquals(1, result.candidates.size)
         assertTrue(result.analysisDurationSeconds >= 0.0)

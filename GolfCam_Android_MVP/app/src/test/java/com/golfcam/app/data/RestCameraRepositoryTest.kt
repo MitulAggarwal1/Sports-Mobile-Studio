@@ -252,6 +252,37 @@ class RestCameraRepositoryTest {
     }
 
     @Test
+    fun downloadedCapturePreservesBothRecordingStartedAtValues() = runTest {
+        val root = createTempDirectory("golfcam-timed-capture").toFile()
+        fun client(role: String, startedAt: Double) = FakeClient(
+            role = role,
+            statusBlock = {
+                ApiResult(
+                    200,
+                    StatusResponse(
+                        role = role,
+                        state = "ready",
+                        latestAvailable = true,
+                        recordingStartedAt = startedAt
+                    )
+                )
+            }
+        )
+
+        val session = repository(
+            client("face", 1004.3468504),
+            client("dtl", 1004.3387105),
+            root
+        ).startRecording(10)
+        val reloaded = LocalCaptureBank(root).listCaptures().single().session
+
+        assertEquals(1004.3468504, session.faceRecordingStartedAtSeconds!!, 0.0)
+        assertEquals(1004.3387105, session.dtlRecordingStartedAtSeconds!!, 0.0)
+        assertEquals(session.faceRecordingStartedAtSeconds, reloaded.faceRecordingStartedAtSeconds)
+        assertEquals(session.dtlRecordingStartedAtSeconds, reloaded.dtlRecordingStartedAtSeconds)
+    }
+
+    @Test
     fun undersizedDownloadIsRejectedAndPartialFilesAreDeleted() = runTest {
         val root = createTempDirectory("golfcam-rest-test").toFile()
         var attempts = 0

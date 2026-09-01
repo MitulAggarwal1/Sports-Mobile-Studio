@@ -34,7 +34,10 @@ fun SettingsScreen(
     onResetOnboarding: (Boolean) -> Unit,
     onRefreshSavedStatus: () -> Unit,
     onSelectSwingBenchmarkVideo: (String) -> Unit,
-    onBenchmarkSwingDetection: () -> Unit
+    onBenchmarkSwingDetection: () -> Unit,
+    onSelectSwingCandidate: (Int) -> Unit,
+    onCreateTrimmedSwingPair: () -> Unit,
+    onOpenTrimmedSwingPair: () -> Unit
 ) {
     var draft by remember(saved) { mutableStateOf(saved) }
     var pendingDebugResetOpenAdd by remember { mutableStateOf<Boolean?>(null) }
@@ -202,18 +205,24 @@ fun SettingsScreen(
                                     RadioButton(
                                         selected = swingBenchmarkState.selectedVideoId == video.id,
                                         onClick = { onSelectSwingBenchmarkVideo(video.id) },
-                                        enabled = !swingBenchmarkState.running
+                                        enabled = !swingBenchmarkState.running &&
+                                            !swingBenchmarkState.planningTrim &&
+                                            !swingBenchmarkState.trimming
                                     )
                                     TextButton(
                                         onClick = { onSelectSwingBenchmarkVideo(video.id) },
-                                        enabled = !swingBenchmarkState.running
+                                        enabled = !swingBenchmarkState.running &&
+                                            !swingBenchmarkState.planningTrim &&
+                                            !swingBenchmarkState.trimming
                                     ) { Text(video.label) }
                                 }
                             }
                             Button(
                                 onClick = onBenchmarkSwingDetection,
                                 enabled = swingBenchmarkState.selectedVideoId != null &&
-                                    !swingBenchmarkState.running
+                                    !swingBenchmarkState.running &&
+                                    !swingBenchmarkState.planningTrim &&
+                                    !swingBenchmarkState.trimming
                             ) {
                                 Text(
                                     if (swingBenchmarkState.running) "Analyzing…"
@@ -232,10 +241,81 @@ fun SettingsScreen(
                             Text("Ratio: ${presentation.processingRatio}")
                             Text("Frames: ${presentation.framesAnalyzed}")
                             Text("Candidates:", style = MaterialTheme.typography.labelLarge)
-                            if (presentation.candidates.isEmpty()) {
+                            if (result.candidates.isEmpty()) {
                                 Text("None")
                             } else {
-                                presentation.candidates.forEach { candidate -> Text(candidate) }
+                                presentation.candidates.forEachIndexed { index, candidate ->
+                                    ElevatedCard(Modifier.fillMaxWidth()) {
+                                        Column(
+                                            Modifier.fillMaxWidth().padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text("Candidate ${index + 1}")
+                                            Text(candidate)
+                                            OutlinedButton(
+                                                onClick = { onSelectSwingCandidate(index) },
+                                                enabled = !swingBenchmarkState.planningTrim &&
+                                                    !swingBenchmarkState.trimming
+                                            ) {
+                                                Text(
+                                                    if (swingBenchmarkState.selectedCandidateIndex == index) {
+                                                        "Selected"
+                                                    } else {
+                                                        "Use this swing"
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (swingBenchmarkState.planningTrim) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            Text("Calculating synchronized trim windows\u2026")
+                        }
+                        swingBenchmarkState.trimError?.let { error ->
+                            Text(error, color = MaterialTheme.colorScheme.error)
+                        }
+                        swingBenchmarkState.trimPlan?.let { plan ->
+                            val presentation = formatSwingTrimPlan(plan)
+                            HorizontalDivider()
+                            Text("Selected candidate", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "${plan.canonicalWindow.candidate.startSeconds}\u2013" +
+                                    "${plan.canonicalWindow.candidate.endSeconds} s"
+                            )
+                            Text("Canonical: ${presentation.canonicalWindow}")
+                            Text("Face-On local: ${presentation.faceOnWindow}")
+                            Text("DTL local: ${presentation.dtlWindow}")
+                            Text("Start synchronization offset: ${presentation.synchronizationOffset}")
+                            Text(
+                                "MP4 stream-copy trimming starts at the preceding video keyframe. " +
+                                    "Actual output starts are reported after processing.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Button(
+                                onClick = onCreateTrimmedSwingPair,
+                                enabled = !swingBenchmarkState.trimming
+                            ) {
+                                Text(
+                                    if (swingBenchmarkState.trimming) "Creating trimmed pair\u2026"
+                                    else "Create Trimmed Pair"
+                                )
+                            }
+                        }
+                        swingBenchmarkState.trimResult?.let { trimResult ->
+                            val presentation = formatSwingTrimResult(trimResult)
+                            HorizontalDivider()
+                            Text("Trimmed pair created", style = MaterialTheme.typography.titleSmall)
+                            Text("Face-On: ${presentation.faceOnOutput}")
+                            Text("DTL: ${presentation.dtlOutput}")
+                            Text("Face-On duration: ${presentation.faceOnDuration}")
+                            Text("DTL duration: ${presentation.dtlDuration}")
+                            Text("Processing: ${presentation.processingDuration}")
+                            Text("Actual absolute-start difference: ${presentation.actualStartDifference}")
+                            OutlinedButton(onClick = onOpenTrimmedSwingPair) {
+                                Text("Open Trimmed Pair")
                             }
                         }
                     }

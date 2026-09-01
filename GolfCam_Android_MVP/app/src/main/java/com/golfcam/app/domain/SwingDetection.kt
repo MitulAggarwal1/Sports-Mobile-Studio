@@ -3,7 +3,7 @@ package com.golfcam.app.domain
 data class LocalVideo(
     val id: String,
     val path: String,
-    val recordingStartedAtEpochMillis: Long? = null,
+    val recordingStartedAtSeconds: Double? = null,
     val sourceCameraId: String? = null
 )
 
@@ -21,7 +21,7 @@ data class SwingDetectionResult(
     val backend: String,
     val framesAnalyzed: Int,
     val sourceVideoId: String,
-    val sourceRecordingStartedAtEpochMillis: Long? = null,
+    val sourceRecordingStartedAtSeconds: Double? = null,
     val sourceCameraId: String? = null
 ) {
     val processingRatio: Double

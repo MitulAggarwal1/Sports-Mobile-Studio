@@ -110,12 +110,13 @@ class RestCameraRepository(
                 onProgress(CaptureProgress.PREPARING)
                 val request = RecordRequest(RECORD_DURATION_MS)
                 var handoffRetry = 0
+                var completedStatuses: Map<CameraRole, StatusResponse>? = null
                 while (true) {
                     submitRecordToBoth(request)
                     logger.debug("Workflow stage: recording")
                     onProgress(CaptureProgress.RECORDING)
                     try {
-                        pollUntilReady(onProgress)
+                        completedStatuses = pollUntilReady(onProgress)
                         break
                     } catch (busy: CameraResourceBusyException) {
                         if (handoffRetry >= MAX_ASYNC_BUSY_RETRIES) {
@@ -132,7 +133,7 @@ class RestCameraRepository(
                         onProgress(CaptureProgress.PREPARING)
                     }
                 }
-                downloadBoth(onProgress)
+                downloadBoth(onProgress, checkNotNull(completedStatuses))
             }
         } catch (error: CancellationException) {
             logger.error("Workflow cancelled", error)
@@ -207,7 +208,9 @@ class RestCameraRepository(
         return checkNotNull(last)
     }
 
-    private suspend fun pollUntilReady(onProgress: (CaptureProgress) -> Unit) {
+    private suspend fun pollUntilReady(
+        onProgress: (CaptureProgress) -> Unit
+    ): Map<CameraRole, StatusResponse> =
         try {
             withTimeout(captureTimeoutMs) {
                 var iteration = 0
@@ -240,7 +243,9 @@ class RestCameraRepository(
                             it.state.equals("ready", ignoreCase = true) && it.latestAvailable
                         }) {
                         logger.debug("Polling complete: both cameras ready iteration=$iteration")
-                        return@withTimeout
+                        return@withTimeout statuses.associate { (role, response) ->
+                            role to checkNotNull(response.body)
+                        }
                     }
                     if (bodies.any { it.state.equals("processing", ignoreCase = true) }) {
                         logger.debug("Workflow stage: processing")
@@ -250,14 +255,15 @@ class RestCameraRepository(
                     }
                     delayFunction(pollIntervalMs)
                 }
+                error("Polling ended before both cameras became ready")
             }
         } catch (error: TimeoutCancellationException) {
             throw workflowError("Polling", null, "timed out after ${captureTimeoutMs}ms", error)
         }
-    }
 
     private suspend fun downloadBoth(
-        onProgress: (CaptureProgress) -> Unit
+        onProgress: (CaptureProgress) -> Unit,
+        completedStatuses: Map<CameraRole, StatusResponse>
     ): GolfSession = coroutineScope {
         logger.debug("Workflow stage: downloading")
         onProgress(CaptureProgress.DOWNLOADING)
@@ -273,12 +279,20 @@ class RestCameraRepository(
             downloads.forEach { it.await() }
             val face = finalizePart(facePart, CameraRole.FACE)
             val dtl = finalizePart(dtlPart, CameraRole.DTL)
+            val faceStartedAt = completedStatuses[CameraRole.FACE]?.recordingStartedAt
+            val dtlStartedAt = completedStatuses[CameraRole.DTL]?.recordingStartedAt
+            saveCaptureTimingMetadata(
+                directory,
+                CaptureTimingMetadata(faceStartedAt, dtlStartedAt)
+            )
             logger.debug("Workflow stage: ready")
             GolfSession(
                 id = captureId,
                 faceVideoUrl = face.toURI().toString(),
                 dtlVideoUrl = dtl.toURI().toString(),
-                fps = 30
+                fps = 30,
+                faceRecordingStartedAtSeconds = faceStartedAt,
+                dtlRecordingStartedAtSeconds = dtlStartedAt
             )
         } catch (error: Throwable) {
             directory.listFiles()?.forEach { it.delete() }

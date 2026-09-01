@@ -77,6 +77,9 @@ fun GolfCamApp(
     onRestoreDefaults: () -> Unit,
     onSelectSwingBenchmarkVideo: (String) -> Unit,
     onBenchmarkSwingDetection: () -> Unit,
+    onSelectSwingCandidate: (Int) -> Unit,
+    onCreateTrimmedSwingPair: () -> Unit,
+    onOpenTrimmedSwingPair: () -> Unit,
     onOpenCameraAlignment: () -> Unit,
     onCloseCameraAlignment: () -> Unit,
     onRefreshAlignment: () -> Unit,
@@ -172,7 +175,10 @@ fun GolfCamApp(
             onResetOnboarding = onResetGolfCamOnboarding,
             onRefreshSavedStatus = onDiscover,
             onSelectSwingBenchmarkVideo = onSelectSwingBenchmarkVideo,
-            onBenchmarkSwingDetection = onBenchmarkSwingDetection
+            onBenchmarkSwingDetection = onBenchmarkSwingDetection,
+            onSelectSwingCandidate = onSelectSwingCandidate,
+            onCreateTrimmedSwingPair = onCreateTrimmedSwingPair,
+            onOpenTrimmedSwingPair = onOpenTrimmedSwingPair
         )
         return
     }

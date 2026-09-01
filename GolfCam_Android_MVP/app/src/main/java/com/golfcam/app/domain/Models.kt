@@ -18,5 +18,7 @@ data class GolfSession(
     val id: String,
     val faceVideoUrl: String,
     val dtlVideoUrl: String,
-    val fps: Int = 30
+    val fps: Int = 30,
+    val faceRecordingStartedAtSeconds: Double? = null,
+    val dtlRecordingStartedAtSeconds: Double? = null
 )

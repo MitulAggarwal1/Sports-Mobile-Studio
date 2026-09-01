@@ -38,7 +38,9 @@ data class StatusResponse(
     val error: String? = null,
     val message: String? = null,
     val ready: Boolean = false,
-    val busy: Boolean = false
+    val busy: Boolean = false,
+    val recordingStartedAt: Double? = null,
+    val recordingFinishedAt: Double? = null
 )
 
 data class DeviceIdentityResponse(
