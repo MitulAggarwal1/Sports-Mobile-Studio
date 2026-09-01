@@ -78,6 +78,9 @@ class CameraConfigTests(unittest.TestCase):
                     "recordingFinishedAt": None,
                 }
             )
+        app_module.recording_stop_requested.clear()
+        with app_module.recording_process_lock:
+            app_module.recording_process = None
 
         self.client = app_module.app.test_client()
 
@@ -187,6 +190,57 @@ class CameraConfigTests(unittest.TestCase):
             with self.subTest(option=option):
                 option_index = command.index(option)
                 self.assertEqual(command[option_index + 1], expected_value)
+
+    def test_manual_recording_command_has_no_ten_second_limit(self):
+        command = build_rpicam_vid_command(None)
+
+        self.assertEqual(command[command.index("-t") + 1], "0")
+
+    def test_manual_start_transitions_to_recording_and_duplicate_is_409(self):
+        with mock.patch.object(app_module.threading, "Thread") as thread:
+            first = self.client.post("/record/start")
+            duplicate = self.client.post("/record/start")
+
+        self.assertEqual(first.status_code, 202)
+        self.assertEqual(first.get_json()["mode"], "manual")
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(self.client.get("/status").get_json()["state"], "recording")
+        thread.return_value.start.assert_called_once_with()
+
+    def test_stop_while_recording_requests_process_shutdown(self):
+        with app_module.state_lock:
+            app_module.camera_state["state"] = "recording"
+
+        response = self.client.post("/record/stop")
+
+        self.assertEqual(response.status_code, 202)
+        self.assertTrue(response.get_json()["accepted"])
+        self.assertTrue(app_module.recording_stop_requested.is_set())
+
+    def test_stop_while_idle_is_harmless(self):
+        response = self.client.post("/record/stop")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.get_json()["accepted"])
+        self.assertEqual(response.get_json()["state"], "ready")
+
+    def test_legacy_record_requires_explicit_duration(self):
+        response = self.client.post("/record", json={})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("durationMs is required", response.get_json()["message"])
+
+    def test_status_preserves_start_and_finish_timestamps(self):
+        with mock.patch.object(app_module.time, "time", side_effect=[1004.3468504, 1021.5]):
+            app_module.set_state("recording")
+            recording = self.client.get("/status").get_json()
+            app_module.set_state("ready")
+            ready = self.client.get("/status").get_json()
+
+        self.assertTrue(recording["busy"])
+        self.assertEqual(recording["recordingStartedAt"], 1004.3468504)
+        self.assertFalse(ready["busy"])
+        self.assertEqual(ready["recordingFinishedAt"], 1021.5)
 
     def test_config_endpoint_returns_effective_config(self):
         response = self.client.get("/config")

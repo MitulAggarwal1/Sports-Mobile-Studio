@@ -108,18 +108,16 @@ These are editable defaults, not permanent preview addresses. To test on the
 real cameras, connect the phone to the same Wi-Fi, use **Scan**, open **Align
 Cameras**, confirm both cards show **LIVE**, then choose **Ready to Record**. The
 app stops and releases both ExoPlayers, closes both RTSP sessions, and allows the
-Pi camera resources to settle before the existing `POST /record` workflow starts.
+Pi camera resources to settle before the `POST /record/start` workflow starts.
 A default MediaMTX `sourceOnDemand` RPI source remains alive for 10 seconds after
 the final RTSP reader disconnects. The alignment screen therefore shows
 **Releasing cameras...** and waits 11 seconds before returning to Capture. This
 ensures the first recording request cannot race the Pi's preview shutdown.
-A short, bounded retry is
-used only if a camera still reports HTTP 409 `camera_busy` during that handoff.
-If the Pi accepts recording but later reports a libcamera/V4L2
-`Device or resource busy` error, Android resets both camera workflows, waits for
-the preview publisher to relinquish the sensors, and retries the dual-camera
-start once. Scan also clears this exact stale error through the existing
-`POST /reset` endpoint; unrelated camera errors are never reset automatically.
+A short, bounded retry is used only if a camera still reports HTTP 409
+`camera_busy` during that handoff. If either camera cannot start, Android sends
+a best-effort stop to both cameras and reports the failure. Scan also clears an
+exact stale libcamera/V4L2 busy error through the existing `POST /reset`
+endpoint; unrelated camera errors are never reset automatically.
 
 Demo mode loops the existing sample video independently in both alignment players
 and never connects to a real RTSP camera.
@@ -136,23 +134,25 @@ Both cameras must expose:
 
 - `GET /health`
 - `GET /status`
-- `POST /record`
+- `POST /record/start`
+- `POST /record/stop`
 - `GET /latest`
 - `GET /download/latest`
 - `POST /reset`
 
 The Face-On camera must return role `face`; DTL must return `dtl`.
 
-Record sends `POST /record` concurrently to both cameras with:
+Record sends `POST /record/start` concurrently to both cameras with no fixed
+duration. Both responses must be HTTP 202 with `accepted=true`, after which the
+app confirms both cameras report `state=recording` and a start timestamp. Stop
+sends `POST /record/stop` concurrently, retries transient failures, and then
+polls both status endpoints while they finalize. A camera error or partial
+start/stop is surfaced without silently opening review. When both cameras report
+`state=ready` and `latestAvailable=true`, both MP4s download concurrently.
 
-```json
-{"durationMs": 10000}
-```
-
-Both responses must be HTTP 202 with `accepted=true`. The app then polls both
-status endpoints every 750 ms for up to 45 seconds. A camera error stops the
-flow and is shown without opening review. When both cameras report `state=ready`
-and `latestAvailable=true`, both MP4s download concurrently.
+After download, swing detection runs only against the Face-On MP4. The user can
+select a candidate for synchronized frame-accurate trimming, review the raw pair,
+or retry detection. Raw recordings are retained unchanged.
 
 Downloads use OkHttp streaming and are written to `.part` files. A transient
 failure is retried three times after 1, 2, and 4 seconds; the partial file is
@@ -191,6 +191,8 @@ An emulator often cannot route directly to the physical camera subnet.
 .\gradlew.bat :app:lintDebug
 ```
 
-Unit tests use fake REST clients and cover readiness, offline cameras, rejected
-recording, camera errors, concurrent downloads, undersized files, the fixed
-10-second request, and polling timeout. They do not require physical cameras.
+Unit tests use fake REST clients and cover synchronized manual start/stop,
+duplicate starts, partial failures and cleanup, cancellation, finalization,
+concurrent downloads, undersized files, Face-On-only detection, candidate
+selection, synchronized frame-accurate trimming, and raw-file preservation.
+They do not require physical cameras.

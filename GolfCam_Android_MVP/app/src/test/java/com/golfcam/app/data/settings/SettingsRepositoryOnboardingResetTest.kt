@@ -23,8 +23,7 @@ class SettingsRepositoryOnboardingResetTest {
         val savedSettings = GolfCamSettings(
             operatingMode = OperatingMode.REST,
             face = CameraEndpoint("http://10.0.0.11:8080", 90),
-            dtl = CameraEndpoint("http://10.0.0.12:8080", 90),
-            recordingDurationSeconds = 12
+            dtl = CameraEndpoint("http://10.0.0.12:8080", 90)
         )
         val membership = GolfCamSystemMembership(
             GolfCamSystemMember("GC-A001", CameraRole.FACE, "http://10.0.0.11:8080"),

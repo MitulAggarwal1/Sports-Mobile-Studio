@@ -40,7 +40,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.max
 
-interface Mp4MetadataReader {
+fun interface Mp4MetadataReader {
     fun durationSeconds(source: File): Double
 }
 
@@ -462,12 +462,21 @@ class AndroidKeyframeCopyMp4ClipTrimmer : Mp4ClipTrimmer {
     }
 }
 
+fun interface TwoCameraPairTrimmer {
+    suspend fun createTrimmedPair(
+        captureId: String,
+        faceOnSource: File,
+        dtlSource: File,
+        plan: TwoCameraTrimPlan
+    ): TwoCameraTrimResult
+}
+
 class TwoCameraTrimProcessor(
     private val clipTrimmer: Mp4ClipTrimmer,
     private val pairIdProvider: () -> String = { UUID.randomUUID().toString().take(8) },
     private val nanoTime: () -> Long = System::nanoTime
-) {
-    suspend fun createTrimmedPair(
+) : TwoCameraPairTrimmer {
+    override suspend fun createTrimmedPair(
         captureId: String,
         faceOnSource: File,
         dtlSource: File,

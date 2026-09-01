@@ -36,6 +36,16 @@ Run the configuration tests from the repository root with:
 python -m unittest discover -s camera/tests -v
 ```
 
+## Manual recording API
+
+`POST /record/start` begins an indefinite recording using the configured full
+capture quality. A second start while recording or processing returns HTTP 409.
+`POST /record/stop` requests finalization; calling it while idle is harmless.
+`GET /status` exposes `recording`, `processing`, `ready`, and `error` states plus
+recording start/finish timestamps. A 30-minute safety limit stops an abandoned
+manual recording. The legacy `POST /record` route remains available only for
+callers that explicitly provide `durationMs`; it has no default duration.
+
 ## Post-recording swing detector (Milestone 1)
 
 The isolated `src/swing_detection` module analyzes a downscaled, sampled copy

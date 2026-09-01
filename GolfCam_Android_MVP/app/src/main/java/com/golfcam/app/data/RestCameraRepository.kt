@@ -99,97 +99,129 @@ class RestCameraRepository(
         }
     }
 
-    override suspend fun startRecording(
-        durationSeconds: Int,
-        onProgress: (CaptureProgress) -> Unit
-    ): GolfSession {
+    override suspend fun startRecording(onProgress: (CaptureProgress) -> Unit) {
         check(captureActive.compareAndSet(false, true)) { "Capture already in progress" }
-        return try {
-            coroutineScope {
-                logger.debug("Workflow stage: preparing")
-                onProgress(CaptureProgress.PREPARING)
-                val request = RecordRequest(RECORD_DURATION_MS)
-                var handoffRetry = 0
-                var completedStatuses: Map<CameraRole, StatusResponse>? = null
-                while (true) {
-                    submitRecordToBoth(request)
-                    logger.debug("Workflow stage: recording")
-                    onProgress(CaptureProgress.RECORDING)
-                    try {
-                        completedStatuses = pollUntilReady(onProgress)
-                        break
-                    } catch (busy: CameraResourceBusyException) {
-                        if (handoffRetry >= MAX_ASYNC_BUSY_RETRIES) {
-                            throw workflowError("Polling", busy.role, busy.message.orEmpty(), busy)
-                        }
-                        handoffRetry++
-                        logger.debug(
-                            "RTSP-to-record handoff remained busy on ${busy.role.title}; " +
-                                "resetting both cameras before one bounded retry"
-                        )
-                        resetBothAfterBusy()
-                        delayFunction(ASYNC_BUSY_RESET_DELAY_MS)
-                        logger.debug("Workflow stage: preparing retry=$handoffRetry")
-                        onProgress(CaptureProgress.PREPARING)
-                    }
-                }
-                downloadBoth(onProgress, checkNotNull(completedStatuses))
-            }
+        try {
+            logger.debug("Workflow stage: preparing manual recording")
+            onProgress(CaptureProgress.PREPARING)
+            submitStartToBoth()
+            confirmBothRecording()
+            logger.debug("Workflow stage: recording")
+            onProgress(CaptureProgress.RECORDING)
         } catch (error: CancellationException) {
+            withContext(NonCancellable) { stopBothBestEffort() }
+            captureActive.set(false)
             logger.error("Workflow cancelled", error)
             throw error
         } catch (error: Throwable) {
+            stopBothBestEffort()
+            captureActive.set(false)
             logger.error("Workflow failed: ${error.message}", error)
+            throw error
+        }
+    }
+
+    override suspend fun stopRecording(
+        onProgress: (CaptureProgress) -> Unit
+    ): GolfSession {
+        check(captureActive.get()) { "No recording is active" }
+        return try {
+            logger.debug("Workflow stage: finalizing")
+            onProgress(CaptureProgress.FINALIZING)
+            submitStopToBoth()
+            val completedStatuses = pollUntilReady(onProgress)
+            downloadBoth(onProgress, completedStatuses)
+        } catch (error: CancellationException) {
+            logger.error("Stop workflow cancelled", error)
+            throw error
+        } catch (error: Throwable) {
+            logger.error("Stop workflow failed: ${error.message}", error)
             throw error
         } finally {
             captureActive.set(false)
         }
     }
 
-    private suspend fun submitRecordToBoth(request: RecordRequest) = coroutineScope {
+    private suspend fun submitStartToBoth() = coroutineScope {
         val recordResponses = listOf(
             async {
-                CameraRole.FACE to recordWithBusyRetry(CameraRole.FACE, faceClient, request)
+                CameraRole.FACE to startWithBusyRetry(CameraRole.FACE, faceClient)
             },
             async {
-                CameraRole.DTL to recordWithBusyRetry(CameraRole.DTL, dtlClient, request)
+                CameraRole.DTL to startWithBusyRetry(CameraRole.DTL, dtlClient)
             }
         ).map { it.await() }
-        recordResponses.forEach { (role, response) ->
+        val rejected = recordResponses.filter { (_, response) ->
             val body = response.body
-            if (response.code != 202 || body?.accepted != true) {
-                throw workflowError(
-                    "Preparing", role,
-                    "record rejected (HTTP ${response.code}): " +
-                        (body?.error ?: response.errorBody ?: "accepted=false")
-                )
+            response.code != 202 || body?.accepted != true
+        }
+        if (rejected.isNotEmpty()) {
+            val detail = rejected.joinToString("; ") { (role, response) ->
+                "${role.title} rejected (HTTP ${response.code}): " +
+                    (response.body?.error ?: response.body?.message ?:
+                    response.errorBody ?: "accepted=false")
             }
+            throw workflowError("Preparing", null, detail)
         }
     }
 
-    private suspend fun resetBothAfterBusy() = coroutineScope {
-        val resets = listOf(
-            async { CameraRole.FACE to faceClient.reset() },
-            async { CameraRole.DTL to dtlClient.reset() }
+    private suspend fun submitStopToBoth() = supervisorScope {
+        val outcomes = listOf(
+            async { stopOutcome(CameraRole.FACE, faceClient) },
+            async { stopOutcome(CameraRole.DTL, dtlClient) }
         ).map { it.await() }
-        resets.forEach { (role, response) ->
-            if (!response.successful) {
-                throw workflowError(
-                    "Recovering", role,
-                    "reset failed (HTTP ${response.code}): ${response.errorBody.orEmpty()}"
-                )
-            }
+        val failed = outcomes.filter { (_, outcome) ->
+            outcome.fold(
+                onSuccess = { response -> !isAcceptedStop(response) },
+                onFailure = { true }
+            )
+        }
+        if (failed.isNotEmpty()) {
+            val stopped = outcomes.map { it.first }.minus(failed.map { it.first }.toSet())
+            val detail = "partial stop; stopped=${stopped.joinToString { it.title }}; failed=" +
+                failed.joinToString { (role, outcome) ->
+                    outcome.fold(
+                        onSuccess = { response ->
+                            "${role.title} HTTP ${response.code} " +
+                                (response.body?.message ?: response.errorBody.orEmpty())
+                        },
+                        onFailure = { error -> "${role.title} ${error.message.orEmpty()}" }
+                    )
+                }
+            throw workflowError("Stopping", null, detail)
         }
     }
 
-    private suspend fun recordWithBusyRetry(
+    private suspend fun stopOutcome(
         role: CameraRole,
-        client: RestCameraClient,
-        request: RecordRequest
+        client: RestCameraClient
+    ): Pair<CameraRole, Result<ApiResult<RecordResponse>>> = try {
+        role to Result.success(stopWithRetries(role, client))
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Throwable) {
+        role to Result.failure(error)
+    }
+
+    private fun isAcceptedStop(response: ApiResult<RecordResponse>): Boolean =
+        response.successful &&
+            (response.body?.accepted == true ||
+                response.body?.state.equals("ready", ignoreCase = true) ||
+                response.body?.state.equals("processing", ignoreCase = true))
+
+    private suspend fun stopBothBestEffort() = supervisorScope {
+        listOf(faceClient, dtlClient).map { client ->
+            async { runCatching { client.recordStop() } }
+        }.forEach { it.await() }
+    }
+
+    private suspend fun startWithBusyRetry(
+        role: CameraRole,
+        client: RestCameraClient
     ): ApiResult<RecordResponse> {
         var last: ApiResult<RecordResponse>? = null
         repeat(MAX_RECORD_ATTEMPTS) { attempt ->
-            val response = client.record(request)
+            val response = client.recordStart()
             last = response
             if (response.code == 202 && response.body?.accepted == true) return response
             val errorText = listOfNotNull(response.body?.error, response.errorBody)
@@ -206,6 +238,78 @@ class RestCameraRepository(
             delayFunction(waitMs)
         }
         return checkNotNull(last)
+    }
+
+    private suspend fun stopWithRetries(
+        role: CameraRole,
+        client: RestCameraClient
+    ): ApiResult<RecordResponse> {
+        var last: ApiResult<RecordResponse>? = null
+        var lastError: Throwable? = null
+        repeat(MAX_STOP_ATTEMPTS) { attempt ->
+            val response = try {
+                client.recordStop()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                lastError = error
+                if (attempt == MAX_STOP_ATTEMPTS - 1) return@repeat
+                logger.debug(
+                    "Stopping ${role.title}: transport retry ${attempt + 2}/$MAX_STOP_ATTEMPTS"
+                )
+                delayFunction(STOP_RETRY_MS)
+                return@repeat
+            }
+            last = response
+            if (isAcceptedStop(response) || attempt == MAX_STOP_ATTEMPTS - 1) return response
+            logger.debug(
+                "Stopping ${role.title}: retry ${attempt + 2}/$MAX_STOP_ATTEMPTS"
+            )
+            delayFunction(STOP_RETRY_MS)
+        }
+        return last ?: throw checkNotNull(lastError)
+    }
+
+    private suspend fun confirmBothRecording() {
+        try {
+            withTimeout(START_CONFIRMATION_TIMEOUT_MS) {
+                while (currentCoroutineContext().isActive) {
+                    val statuses = coroutineScope {
+                        listOf(
+                            async { CameraRole.FACE to faceClient.status() },
+                            async { CameraRole.DTL to dtlClient.status() }
+                        ).map { it.await() }
+                    }
+                    statuses.forEach { (role, response) ->
+                        val body = response.body
+                        if (!response.successful || body == null) {
+                            throw workflowError(
+                                "Starting", role, "status failed (HTTP ${response.code})"
+                            )
+                        }
+                        if (body.state.equals("error", ignoreCase = true)) {
+                            throw workflowError(
+                                "Starting",
+                                role,
+                                body.error ?: body.message ?: "camera entered error state"
+                            )
+                        }
+                    }
+                    if (statuses.all { (_, response) ->
+                            response.body?.state.equals("recording", ignoreCase = true) &&
+                                response.body?.recordingStartedAt != null
+                        }) return@withTimeout
+                    delayFunction(pollIntervalMs)
+                }
+            }
+        } catch (error: TimeoutCancellationException) {
+            throw workflowError(
+                "Starting",
+                null,
+                "cameras did not both enter recording state",
+                error
+            )
+        }
     }
 
     private suspend fun pollUntilReady(
@@ -232,9 +336,6 @@ class RestCameraRepository(
                         }
                         if (body.state.equals("error", ignoreCase = true)) {
                             val detail = body.error ?: body.message ?: "camera entered error state"
-                            if (isCameraResourceBusy(detail)) {
-                                throw CameraResourceBusyException(role, detail)
-                            }
                             throw workflowError("Polling", role, detail)
                         }
                     }
@@ -366,17 +467,12 @@ class RestCameraRepository(
 
     private companion object {
         const val MINIMUM_MP4_BYTES = 100_000L
-        const val RECORD_DURATION_MS = 10_000L
         const val MAX_RECORD_ATTEMPTS = 3
         const val RECORD_BUSY_RETRY_MS = 500L
-        const val MAX_ASYNC_BUSY_RETRIES = 1
-        const val ASYNC_BUSY_RESET_DELAY_MS = 1_500L
+        const val MAX_STOP_ATTEMPTS = 3
+        const val STOP_RETRY_MS = 500L
+        const val START_CONFIRMATION_TIMEOUT_MS = 15_000L
         const val MAX_DOWNLOAD_ATTEMPTS = 4
         val DOWNLOAD_BACKOFF_MS = longArrayOf(1_000, 2_000, 4_000)
     }
 }
-
-private class CameraResourceBusyException(
-    val role: CameraRole,
-    detail: String
-) : IllegalStateException(detail)

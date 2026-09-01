@@ -31,6 +31,10 @@ fun GolfCamApp(
     swingBenchmarkState: SwingDetectionBenchmarkState,
     onDiscover: () -> Unit,
     onRecord: () -> Unit,
+    onStopRecording: () -> Unit,
+    onUsePostStopCandidate: (Int) -> Unit,
+    onRetryPostStopDetection: () -> Unit,
+    onReviewRawPostStop: () -> Unit,
     onBackToCameras: () -> Unit,
     onOpenVideoBank: () -> Unit,
     onCloseVideoBank: () -> Unit,
@@ -207,9 +211,25 @@ fun GolfCamApp(
                 },
             state.discoveryStatus
         )
-        is AppState.Recording -> RecordingScreen(state.cameras, state.secondsRemaining)
+        is AppState.Recording -> RecordingScreen(
+            state.cameras,
+            state.elapsedSeconds,
+            onStopRecording
+        )
         is AppState.Working -> RecordingScreen(
-            state.cameras, 0, preparingReview = true, title = state.title, detail = state.detail
+            state.cameras,
+            0,
+            onStopRecording,
+            preparingReview = true,
+            title = state.title,
+            detail = state.detail
+        )
+        is AppState.SwingSelection -> PostStopSwingScreen(
+            detection = state.detection,
+            error = state.error,
+            onUseCandidate = onUsePostStopCandidate,
+            onRetryDetection = onRetryPostStopDetection,
+            onReviewRaw = onReviewRawPostStop
         )
         is AppState.Review -> ReviewScreen(state.session, onBackToCameras)
         is AppState.Error -> ErrorScreen(state.message, onDiscover)

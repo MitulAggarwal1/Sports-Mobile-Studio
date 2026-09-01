@@ -20,8 +20,7 @@ data class CameraEndpoint(
 data class GolfCamSettings(
     val operatingMode: OperatingMode = OperatingMode.DEMO,
     val face: CameraEndpoint = CameraEndpoint(DEFAULT_FACE_URL),
-    val dtl: CameraEndpoint = CameraEndpoint(DEFAULT_DTL_URL),
-    val recordingDurationSeconds: Int = 10
+    val dtl: CameraEndpoint = CameraEndpoint(DEFAULT_DTL_URL)
 ) {
     companion object {
         const val DEFAULT_FACE_URL = "http://192.0.2.11:8080"

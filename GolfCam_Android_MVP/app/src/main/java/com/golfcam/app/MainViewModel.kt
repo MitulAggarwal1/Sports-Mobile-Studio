@@ -1,6 +1,7 @@
 package com.golfcam.app
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.golfcam.app.data.*
@@ -13,6 +14,7 @@ import com.golfcam.app.data.swing.AndroidFrameAccurateMp4ClipTrimmer
 import com.golfcam.app.data.swing.AndroidMp4MetadataReader
 import com.golfcam.app.data.swing.Mp4MetadataReader
 import com.golfcam.app.data.swing.TwoCameraTrimProcessor
+import com.golfcam.app.data.swing.PostStopSwingWorkflow
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.CameraUnit
 import com.golfcam.app.domain.GolfSession
@@ -20,6 +22,7 @@ import com.golfcam.app.domain.LocalVideo
 import com.golfcam.app.domain.SwingDetectionEngine
 import com.golfcam.app.domain.CameraRecordingTiming
 import com.golfcam.app.domain.TwoCameraSwingTrimPlanner
+import com.golfcam.app.domain.SwingDetectionResult
 import com.golfcam.app.ui.screens.CameraSetupController
 import com.golfcam.app.ui.screens.CameraSetupState
 import com.golfcam.app.ui.screens.AddGolfCamController
@@ -40,8 +43,14 @@ import java.net.URI
 sealed interface AppState {
     data class Discovering(val status: String) : AppState
     data class Ready(val cameras: List<CameraUnit>, val discoveryStatus: String) : AppState
-    data class Recording(val cameras: List<CameraUnit>, val secondsRemaining: Int) : AppState
+    data class Recording(val cameras: List<CameraUnit>, val elapsedSeconds: Int) : AppState
     data class Working(val cameras: List<CameraUnit>, val title: String, val detail: String) : AppState
+    data class SwingSelection(
+        val cameras: List<CameraUnit>,
+        val rawSession: GolfSession,
+        val detection: SwingDetectionResult?,
+        val error: String? = null
+    ) : AppState
     data class Review(val session: GolfSession) : AppState
     data class Error(val message: String) : AppState
 }
@@ -65,6 +74,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val swingTrimPlanner = TwoCameraSwingTrimPlanner()
     private val trimProcessor = TwoCameraTrimProcessor(
         AndroidFrameAccurateMp4ClipTrimmer(application)
+    )
+    private val postStopSwingWorkflow = PostStopSwingWorkflow(
+        swingDetectionEngine,
+        mp4MetadataReader,
+        swingTrimPlanner,
+        trimProcessor
     )
     private val previewReleaseGate = PreviewReleaseGate()
     private val livePreviewSessionFactory = Media3LivePreviewSessionFactory(application)
@@ -115,6 +130,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val testResults = _testResults.asStateFlow()
     private val captureJobLock = Any()
     private var captureJob: Job? = null
+    private var recordingTimerJob: Job? = null
+    private var activeCaptureRepository: CameraRepository? = null
     private val discoveryJobLock = Any()
     private var discoveryJob: Job? = null
 
@@ -254,7 +271,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cameras = (state.value as? AppState.Ready)?.cameras ?: return
         if (!cameras.all { it.ready }) return
         synchronized(captureJobLock) {
-            if (captureJob?.isActive == true) return
+            if (captureJob?.isActive == true || activeCaptureRepository != null) return
             reviewReturnsToBank = false
             val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
                 try {
@@ -265,22 +282,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         latestSettings
                     }
-                    val duration = if (current.operatingMode == OperatingMode.REST) 10
-                        else current.recordingDurationSeconds
-                    val session = repository(current).startRecording(duration) { progress ->
+                    val captureRepository = repository(current)
+                    activeCaptureRepository = captureRepository
+                    captureRepository.startRecording { progress ->
                         when (progress) {
                             CaptureProgress.PREPARING ->
                                 _state.value = AppState.Working(cameras, "Preparing", "Starting both cameras…")
-                            CaptureProgress.RECORDING ->
-                                _state.value = AppState.Recording(cameras, duration)
+                            CaptureProgress.RECORDING -> Unit
+                            CaptureProgress.FINALIZING -> Unit
                             CaptureProgress.PROCESSING ->
                                 _state.value = AppState.Working(cameras, "Processing", "Cameras are preparing the videos…")
                             CaptureProgress.DOWNLOADING ->
                                 _state.value = AppState.Working(cameras, "Downloading", "Downloading both videos…")
                         }
                     }
-                    _state.value = AppState.Review(session)
+                    _state.value = AppState.Recording(cameras, 0)
+                    startRecordingTimer()
                 } catch (error: Throwable) {
+                    activeCaptureRepository = null
                     GolfCamLogger.error("Capture workflow failed", error)
                     _state.value = AppState.Error(userMessage(error))
                 } finally {
@@ -294,6 +313,129 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             job.start()
         }
     }
+
+    fun stopRecording() {
+        val recording = state.value as? AppState.Recording ?: return
+        val captureRepository = activeCaptureRepository ?: return
+        synchronized(captureJobLock) {
+            if (captureJob?.isActive == true) return
+            recordingTimerJob?.cancel()
+            recordingTimerJob = null
+            val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    _state.value = AppState.Working(
+                        recording.cameras,
+                        "Finalizing cameras",
+                        "Stopping both cameras and preparing the videos…"
+                    )
+                    val session = captureRepository.stopRecording { progress ->
+                        when (progress) {
+                            CaptureProgress.FINALIZING,
+                            CaptureProgress.PROCESSING -> _state.value = AppState.Working(
+                                recording.cameras,
+                                "Finalizing cameras",
+                                "Both cameras are preparing the videos…"
+                            )
+                            CaptureProgress.DOWNLOADING -> _state.value = AppState.Working(
+                                recording.cameras,
+                                "Downloading",
+                                "Downloading both videos…"
+                            )
+                            CaptureProgress.PREPARING,
+                            CaptureProgress.RECORDING -> Unit
+                        }
+                    }
+                    activeCaptureRepository = null
+                    refreshVideoBank()
+                    detectPostStopSwing(session, recording.cameras)
+                } catch (error: Throwable) {
+                    activeCaptureRepository = null
+                    GolfCamLogger.error("Stop workflow failed", error)
+                    _state.value = AppState.Error(userMessage(error))
+                } finally {
+                    val currentJob = currentCoroutineContext()[Job]
+                    synchronized(captureJobLock) {
+                        if (captureJob === currentJob) captureJob = null
+                    }
+                }
+            }
+            captureJob = job
+            job.start()
+        }
+    }
+
+    private fun startRecordingTimer() {
+        recordingTimerJob?.cancel()
+        val startedAt = SystemClock.elapsedRealtime()
+        recordingTimerJob = viewModelScope.launch {
+            while (isActive) {
+                val elapsed = ((SystemClock.elapsedRealtime() - startedAt) / 1_000L).toInt()
+                _state.update { current ->
+                    if (current is AppState.Recording) current.copy(elapsedSeconds = elapsed)
+                    else current
+                }
+                delay(250)
+            }
+        }
+    }
+
+    private suspend fun detectPostStopSwing(
+        session: GolfSession,
+        cameras: List<CameraUnit>
+    ) {
+        _state.value = AppState.Working(cameras, "Detecting swing", "Analyzing Face-On video…")
+        runCatching {
+            postStopSwingWorkflow.detectFaceOn(session, faceCameraId())
+        }.onSuccess { detection ->
+            _state.value = AppState.SwingSelection(cameras, session, detection)
+        }.onFailure { error ->
+            GolfCamLogger.error("Post-stop swing detection failed", error)
+            _state.value = AppState.SwingSelection(cameras, session, null, userMessage(error))
+        }
+    }
+
+    fun retryPostStopDetection() {
+        val selection = state.value as? AppState.SwingSelection ?: return
+        viewModelScope.launch {
+            detectPostStopSwing(selection.rawSession, selection.cameras)
+        }
+    }
+
+    fun selectPostStopSwing(candidateIndex: Int) {
+        val selection = state.value as? AppState.SwingSelection ?: return
+        val detection = selection.detection ?: return
+        if (detection.candidates.getOrNull(candidateIndex) == null) return
+        viewModelScope.launch {
+            _state.value = AppState.Working(
+                selection.cameras,
+                "Creating trimmed pair",
+                "Frame-accurate synchronized trimming…"
+            )
+            runCatching {
+                postStopSwingWorkflow.trimCandidate(
+                    selection.rawSession,
+                    detection,
+                    candidateIndex
+                )
+            }.onSuccess { result ->
+                _state.value = AppState.Review(postStopSwingWorkflow.trimmedSession(result))
+            }.onFailure { error ->
+                GolfCamLogger.error("Post-stop swing trim failed", error)
+                _state.value = selection.copy(error = userMessage(error))
+            }
+        }
+    }
+
+    fun reviewRawPostStopCapture() {
+        val selection = state.value as? AppState.SwingSelection ?: return
+        _state.value = AppState.Review(selection.rawSession)
+    }
+
+    private fun faceCameraId(): String? = latestSystemMembership.camera1
+        ?.takeIf { it.role == CameraRole.FACE }
+        ?.deviceId
+        ?: latestSystemMembership.camera2?.takeIf { it.role == CameraRole.FACE }?.deviceId
+
 
     fun openSettings() {
         _managedCameraNavigation.value = null

@@ -29,8 +29,7 @@ class SettingsRepository private constructor(
             dtl = CameraEndpoint(
                 normalizeBaseUrl(p[Keys.DTL_URL] ?: GolfCamSettings.DEFAULT_DTL_URL),
                 normalizePreviewRotation(p[Keys.DTL_PREVIEW_ROTATION] ?: 90)
-            ),
-            recordingDurationSeconds = (p[Keys.DURATION] ?: 10).coerceIn(3, 30)
+            )
         )
     }
 
@@ -48,7 +47,6 @@ class SettingsRepository private constructor(
             p[Keys.DTL_PREVIEW_ROTATION] = normalizePreviewRotation(
                 value.dtl.previewRotationDegrees
             )
-            p[Keys.DURATION] = value.recordingDurationSeconds.coerceIn(3, 30)
         }
     }
 
@@ -107,7 +105,6 @@ class SettingsRepository private constructor(
         val MODE = stringPreferencesKey("mode_v2")
         val FACE_URL = stringPreferencesKey("face_base_url")
         val DTL_URL = stringPreferencesKey("dtl_base_url")
-        val DURATION = intPreferencesKey("duration")
         val FACE_PREVIEW_ROTATION = intPreferencesKey("face_preview_rotation")
         val DTL_PREVIEW_ROTATION = intPreferencesKey("dtl_preview_rotation")
         val CACHED_FACE_URL = stringPreferencesKey("cached_face_rest_url")

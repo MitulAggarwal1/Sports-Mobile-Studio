@@ -69,7 +69,9 @@ data class RecordRequest(val durationMs: Long)
 data class RecordResponse(
     val accepted: Boolean = false,
     val sessionId: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    val message: String? = null,
+    val state: String? = null
 )
 
 data class LatestResponse(
@@ -111,6 +113,8 @@ interface CameraApi {
     @GET("health") suspend fun health(): HealthResponse
     @GET("status") suspend fun status(): Response<StatusResponse>
     @POST("record") suspend fun record(@Body request: RecordRequest): Response<RecordResponse>
+    @POST("record/start") suspend fun recordStart(): Response<RecordResponse>
+    @POST("record/stop") suspend fun recordStop(): Response<RecordResponse>
     @GET("latest") suspend fun latest(): Response<LatestResponse>
     @POST("reset") suspend fun reset(): Response<Unit>
     @GET("config") suspend fun config(): Response<CameraConfig>
@@ -155,6 +159,10 @@ interface RestCameraClient {
     suspend fun health(): ApiResult<HealthResponse>
     suspend fun status(): ApiResult<StatusResponse>
     suspend fun record(request: RecordRequest): ApiResult<RecordResponse>
+    suspend fun recordStart(): ApiResult<RecordResponse> =
+        throw UnsupportedOperationException("Manual recording start is unavailable")
+    suspend fun recordStop(): ApiResult<RecordResponse> =
+        throw UnsupportedOperationException("Manual recording stop is unavailable")
     suspend fun latest(): ApiResult<LatestResponse>
     suspend fun downloadLatest(target: File, role: CameraRole, attempt: Int): DownloadResult
     suspend fun reset(): ApiResult<Unit>
@@ -188,6 +196,12 @@ class RetrofitCameraClient(
 
     override suspend fun record(request: RecordRequest): ApiResult<RecordResponse> =
         jsonRequest("POST", "record") { api.record(request).consume() }
+
+    override suspend fun recordStart(): ApiResult<RecordResponse> =
+        jsonRequest("POST", "record/start") { api.recordStart().consume() }
+
+    override suspend fun recordStop(): ApiResult<RecordResponse> =
+        jsonRequest("POST", "record/stop") { api.recordStop().consume() }
 
     override suspend fun latest(): ApiResult<LatestResponse> =
         jsonRequest("GET", "latest") { api.latest().consume() }

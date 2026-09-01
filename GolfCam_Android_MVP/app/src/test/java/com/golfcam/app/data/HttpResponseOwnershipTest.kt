@@ -94,7 +94,8 @@ class HttpResponseOwnershipTest {
             logger = NOOP_LOGGER
         )
 
-        repository.startRecording(10)
+        repository.startRecording()
+        repository.stopRecording()
 
         assertTrue(faceDownloads.size == 4)
         assertTrue(faceDownloads.all { it.closed })
@@ -133,6 +134,7 @@ class HttpResponseOwnershipTest {
     ): Pair<RetrofitCameraClient, MutableList<TrackingBody>> {
         val downloadBodies = mutableListOf<TrackingBody>()
         var downloadCount = 0
+        var cameraState = "ready"
         val okHttpClient = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
                 val path = chain.request().url.encodedPath
@@ -149,11 +151,17 @@ class HttpResponseOwnershipTest {
                     "/status" -> {
                         code = 200
                         body = TrackingBody(
-                            """{"role":"$role","state":"ready","latestAvailable":true}"""
+                            """{"role":"$role","state":"$cameraState","latestAvailable":${cameraState == "ready"},"recordingStartedAt":1000.0}"""
                                 .encodeToByteArray()
                         )
                     }
-                    "/record" -> {
+                    "/record/start" -> {
+                        cameraState = "recording"
+                        code = 202
+                        body = TrackingBody("""{"accepted":true}""".encodeToByteArray())
+                    }
+                    "/record/stop" -> {
+                        cameraState = "ready"
                         code = 202
                         body = TrackingBody("""{"accepted":true}""".encodeToByteArray())
                     }

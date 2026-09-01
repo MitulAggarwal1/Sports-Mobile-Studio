@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import tempfile
@@ -257,15 +258,18 @@ MP4_FILE = RECORDINGS_DIRECTORY / "latest.mp4"
 # RECORDING DURATION LIMITS
 # =============================================================================
 
-DEFAULT_DURATION_MS = 10_000
 MIN_DURATION_MS = 1_000
 MAX_DURATION_MS = 60_000
+MAX_MANUAL_DURATION_SECONDS = 30 * 60
 
 # =============================================================================
 # CAMERA STATE
 # =============================================================================
 
 state_lock = threading.Lock()
+recording_process_lock = threading.Lock()
+recording_process: subprocess.Popen[str] | None = None
+recording_stop_requested = threading.Event()
 
 camera_state: dict[str, Any] = {
     "state": "ready",
@@ -382,7 +386,7 @@ def validate_file(
 
 
 def build_rpicam_vid_command(
-    duration_ms: int,
+    duration_ms: int | None,
     config: CameraConfig | None = None,
 ) -> list[str]:
     if config is None:
@@ -394,7 +398,7 @@ def build_rpicam_vid_command(
         "rpicam-vid",
         "-n",
         "-t",
-        str(duration_ms),
+        str(duration_ms if duration_ms is not None else 0),
         "--mode",
         recording.sensorMode,
         "--width",
@@ -428,16 +432,74 @@ def build_rpicam_vid_command(
     return command
 
 
-def recording_worker(duration_ms: int) -> None:
-    try:
-        with state_lock:
-            camera_state["state"] = "recording"
-            camera_state["error"] = None
-            camera_state["recordingStartedAt"] = time.time()
-            camera_state["recordingFinishedAt"] = None
+def run_recording_process(
+    command: list[str],
+    duration_ms: int | None,
+) -> None:
+    global recording_process
 
-            with config_lock:
-                recording_config = CAMERA_CONFIG
+    timeout_seconds = (
+        (duration_ms / 1000) + 20
+        if duration_ms is not None
+        else MAX_MANUAL_DURATION_SECONDS
+    )
+    deadline = time.monotonic() + timeout_seconds
+    with tempfile.TemporaryFile(mode="w+") as error_log:
+        recording_started_at = time.time()
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.DEVNULL,
+            stderr=error_log,
+            text=True,
+        )
+        with recording_process_lock:
+            recording_process = process
+        with state_lock:
+            camera_state["recordingStartedAt"] = recording_started_at
+        try:
+            while process.poll() is None:
+                stop_requested = recording_stop_requested.wait(0.1)
+                safeguard_reached = (
+                    duration_ms is None and time.monotonic() >= deadline
+                )
+                if stop_requested or safeguard_reached:
+                    process.send_signal(signal.SIGINT)
+                    try:
+                        process.wait(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
+                    break
+                if duration_ms is not None and time.monotonic() >= deadline:
+                    process.kill()
+                    process.wait(timeout=5)
+                    raise subprocess.TimeoutExpired(command, timeout_seconds)
+
+            return_code = process.returncode
+            if return_code not in {0, -signal.SIGINT, 128 + signal.SIGINT}:
+                error_log.seek(0)
+                raise subprocess.CalledProcessError(
+                    return_code,
+                    command,
+                    stderr=error_log.read(),
+                )
+        finally:
+            with recording_process_lock:
+                if recording_process is process:
+                    recording_process = None
+
+
+def request_recording_stop() -> bool:
+    recording_stop_requested.set()
+    with recording_process_lock:
+        process = recording_process
+    return process is not None and process.poll() is None
+
+
+def recording_worker(duration_ms: int | None) -> None:
+    try:
+        with config_lock:
+            recording_config = CAMERA_CONFIG
 
         RECORDINGS_DIRECTORY.mkdir(
             parents=True,
@@ -465,10 +527,7 @@ def recording_worker(duration_ms: int) -> None:
             recording_config,
         )
 
-        run_command(
-            camera_command,
-            timeout=(duration_ms // 1000) + 20,
-        )
+        run_recording_process(camera_command, duration_ms)
 
         validate_file(
             H264_FILE,
@@ -734,29 +793,98 @@ def status():
     )
 
 
-@app.post("/record")
-def record():
+def start_recording(duration_ms: int | None):
+    with state_lock:
+        current_state = camera_state["state"]
+        if current_state in {"recording", "processing"}:
+            return jsonify(
+                {
+                    "accepted": False,
+                    "message": "The camera is currently busy.",
+                    "state": current_state,
+                }
+            ), 409
+        camera_state["state"] = "recording"
+        camera_state["error"] = None
+        camera_state["recordingStartedAt"] = None
+        camera_state["recordingFinishedAt"] = None
+
+    recording_stop_requested.clear()
+    recording_thread = threading.Thread(
+        target=recording_worker,
+        args=(duration_ms,),
+        daemon=True,
+    )
+    try:
+        recording_thread.start()
+    except Exception as error:
+        set_state("error", str(error))
+        raise
+
+    response = {
+        "accepted": True,
+        "deviceId": effective_device_id(),
+        "role": effective_role(),
+        "mode": "manual" if duration_ms is None else "timed",
+    }
+    if duration_ms is not None:
+        response["durationMs"] = duration_ms
+    return jsonify(response), 202
+
+
+@app.post("/record/start")
+def record_start():
+    return start_recording(None)
+
+
+@app.post("/record/stop")
+def record_stop():
     with state_lock:
         current_state = camera_state["state"]
 
-    if current_state in {"recording", "processing"}:
+    if current_state == "recording":
+        request_recording_stop()
+        return jsonify(
+            {
+                "accepted": True,
+                "message": "Recording stop requested.",
+                "state": "recording",
+            }
+        ), 202
+    if current_state == "processing":
+        return jsonify(
+            {
+                "accepted": True,
+                "message": "Recording is already finalizing.",
+                "state": "processing",
+            }
+        ), 200
+    return jsonify(
+        {
+            "accepted": False,
+            "message": "The camera is not recording.",
+            "state": current_state,
+        }
+    ), 200
+
+
+@app.post("/record")
+def record():
+    body = request.get_json(silent=True) or {}
+
+    if "durationMs" not in body:
         return jsonify(
             {
                 "accepted": False,
-                "message": "The camera is currently busy.",
-                "state": current_state,
+                "message": (
+                    "durationMs is required for legacy timed recording; "
+                    "use /record/start for manual recording."
+                ),
             }
-        ), 409
-
-    body = request.get_json(silent=True) or {}
+        ), 400
 
     try:
-        duration_ms = int(
-            body.get(
-                "durationMs",
-                DEFAULT_DURATION_MS,
-            )
-        )
+        duration_ms = int(body["durationMs"])
 
     except (TypeError, ValueError):
         return jsonify(
@@ -774,22 +902,7 @@ def record():
         ),
     )
 
-    recording_thread = threading.Thread(
-        target=recording_worker,
-        args=(duration_ms,),
-        daemon=True,
-    )
-
-    recording_thread.start()
-
-    return jsonify(
-        {
-            "accepted": True,
-            "deviceId": effective_device_id(),
-            "role": effective_role(),
-            "durationMs": duration_ms,
-        }
-    ), 202
+    return start_recording(duration_ms)
 
 
 @app.get("/latest")
