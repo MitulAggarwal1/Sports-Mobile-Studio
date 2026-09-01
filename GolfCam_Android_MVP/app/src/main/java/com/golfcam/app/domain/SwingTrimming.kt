@@ -2,6 +2,7 @@ package com.golfcam.app.domain
 
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.abs
 
 data class CanonicalSwingWindow(
     val absoluteStartSeconds: Double,
@@ -128,8 +129,24 @@ data class TrimmedCameraVideo(
     val requestedLocalEndSeconds: Double,
     val actualLocalStartSeconds: Double,
     val actualLocalEndSeconds: Double,
-    val outputDurationSeconds: Double
+    val outputDurationSeconds: Double,
+    val trimBackend: TrimBackend = TrimBackend.FRAME_ACCURATE,
+    val precedingKeyframeStartSeconds: Double? = null
 )
+
+enum class TrimBackend {
+    FRAME_ACCURATE,
+    KEYFRAME_COPY
+}
+
+fun isFrameAccurateStart(
+    requestedStartSeconds: Double,
+    actualStartSeconds: Double,
+    sourceFrameRate: Double
+): Boolean {
+    require(sourceFrameRate.isFinite() && sourceFrameRate > 0.0)
+    return abs(actualStartSeconds - requestedStartSeconds) <= 1.0 / sourceFrameRate + 1e-6
+}
 
 data class TwoCameraTrimResult(
     val plan: TwoCameraTrimPlan,
@@ -138,6 +155,11 @@ data class TwoCameraTrimResult(
     val dtlOutput: TrimmedCameraVideo,
     val processingDurationSeconds: Double
 ) {
+    val requestedAbsoluteStartDifferenceSeconds: Double
+        get() = (faceOnOutput.requestedLocalStartSeconds +
+            plan.faceOnTrim.recordingStartedAtSeconds) -
+            (dtlOutput.requestedLocalStartSeconds + plan.dtlTrim.recordingStartedAtSeconds)
+
     val actualAbsoluteStartDifferenceSeconds: Double
         get() = (faceOnOutput.actualLocalStartSeconds +
             plan.faceOnTrim.recordingStartedAtSeconds) -

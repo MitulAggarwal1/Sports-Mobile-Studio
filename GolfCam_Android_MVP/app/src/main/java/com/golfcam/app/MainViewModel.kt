@@ -9,6 +9,7 @@ import com.golfcam.app.data.settings.GolfCamSystemMembership
 import com.golfcam.app.data.settings.OperatingMode
 import com.golfcam.app.data.settings.SettingsRepository
 import com.golfcam.app.data.swing.AndroidSwingDetectionEngine
+import com.golfcam.app.data.swing.AndroidFrameAccurateMp4ClipTrimmer
 import com.golfcam.app.data.swing.AndroidMp4MetadataReader
 import com.golfcam.app.data.swing.Mp4MetadataReader
 import com.golfcam.app.data.swing.TwoCameraTrimProcessor
@@ -62,7 +63,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val swingDetectionEngine: SwingDetectionEngine = AndroidSwingDetectionEngine()
     private val mp4MetadataReader: Mp4MetadataReader = AndroidMp4MetadataReader()
     private val swingTrimPlanner = TwoCameraSwingTrimPlanner()
-    private val trimProcessor = TwoCameraTrimProcessor()
+    private val trimProcessor = TwoCameraTrimProcessor(
+        AndroidFrameAccurateMp4ClipTrimmer(application)
+    )
     private val previewReleaseGate = PreviewReleaseGate()
     private val livePreviewSessionFactory = Media3LivePreviewSessionFactory(application)
     private val setupWifiConnector = AndroidSetupWifiConnector(application)
@@ -845,7 +848,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "swing_trim capture=${capture.id} " +
                         "face_seconds=${trimResult.faceOnOutput.outputDurationSeconds} " +
                         "dtl_seconds=${trimResult.dtlOutput.outputDurationSeconds} " +
-                        "actual_start_delta=${trimResult.actualAbsoluteStartDifferenceSeconds}"
+                        "backend=${trimResult.faceOnOutput.trimBackend.name} " +
+                        "requested_start_delta=" +
+                        "${trimResult.requestedAbsoluteStartDifferenceSeconds} " +
+                        "actual_start_delta=${trimResult.actualAbsoluteStartDifferenceSeconds} " +
+                        "face_requested_start=" +
+                        "${trimResult.faceOnOutput.requestedLocalStartSeconds} " +
+                        "face_preceding_keyframe=" +
+                        "${trimResult.faceOnOutput.precedingKeyframeStartSeconds} " +
+                        "dtl_requested_start=${trimResult.dtlOutput.requestedLocalStartSeconds} " +
+                        "dtl_preceding_keyframe=" +
+                        "${trimResult.dtlOutput.precedingKeyframeStartSeconds}"
                 )
                 _swingBenchmarkState.update {
                     it.copy(trimming = false, trimResult = trimResult, trimError = null)

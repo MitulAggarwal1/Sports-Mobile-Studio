@@ -290,8 +290,8 @@ fun SettingsScreen(
                             Text("DTL local: ${presentation.dtlWindow}")
                             Text("Start synchronization offset: ${presentation.synchronizationOffset}")
                             Text(
-                                "MP4 stream-copy trimming starts at the preceding video keyframe. " +
-                                    "Actual output starts are reported after processing.",
+                                "Frame-accurate trimming decodes from an earlier keyframe but " +
+                                    "discards content before the requested start.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Button(
@@ -313,7 +313,23 @@ fun SettingsScreen(
                             Text("Face-On duration: ${presentation.faceOnDuration}")
                             Text("DTL duration: ${presentation.dtlDuration}")
                             Text("Processing: ${presentation.processingDuration}")
+                            Text("Requested trim: ${presentation.requestedFaceOnWindow}")
+                            Text("Actual Face-On: ${presentation.actualFaceOnWindow}")
+                            Text("Actual DTL: ${presentation.actualDtlWindow}")
+                            Text("Backend: ${presentation.backend}")
+                            Text(
+                                "Requested absolute-start difference: " +
+                                    presentation.requestedStartDifference
+                            )
                             Text("Actual absolute-start difference: ${presentation.actualStartDifference}")
+                            Text(
+                                "Face-On GOP diagnostic: ${presentation.faceOnKeyframeDiagnostic}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text(
+                                "DTL GOP diagnostic: ${presentation.dtlKeyframeDiagnostic}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
                             OutlinedButton(onClick = onOpenTrimmedSwingPair) {
                                 Text("Open Trimmed Pair")
                             }

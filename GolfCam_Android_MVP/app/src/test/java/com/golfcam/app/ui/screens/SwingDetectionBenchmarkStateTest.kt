@@ -5,6 +5,7 @@ import com.golfcam.app.domain.SwingDetectionResult
 import com.golfcam.app.domain.CameraRecordingTiming
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.TrimmedCameraVideo
+import com.golfcam.app.domain.TrimBackend
 import com.golfcam.app.domain.TwoCameraSwingTrimPlanner
 import com.golfcam.app.domain.TwoCameraTrimResult
 import org.junit.Assert.assertEquals
@@ -71,8 +72,14 @@ class SwingDetectionBenchmarkStateTest {
         val trimResult = TwoCameraTrimResult(
             plan,
             result.candidates.single(),
-            TrimmedCameraVideo(CameraRole.FACE, "/processed/face.mp4", 1.3, 4.8, 1.0, 4.79, 3.79),
-            TrimmedCameraVideo(CameraRole.DTL, "/processed/dtl.mp4", 1.308, 4.808, 1.0, 4.8, 3.8),
+            TrimmedCameraVideo(
+                CameraRole.FACE, "/processed/face.mp4", 1.3, 4.8, 1.31, 4.81, 3.5,
+                TrimBackend.FRAME_ACCURATE, 0.0
+            ),
+            TrimmedCameraVideo(
+                CameraRole.DTL, "/processed/dtl.mp4", 1.308, 4.808, 1.318, 4.818, 3.5,
+                TrimBackend.FRAME_ACCURATE, 0.0
+            ),
             0.42
         )
 
@@ -80,8 +87,12 @@ class SwingDetectionBenchmarkStateTest {
 
         assertEquals("face.mp4", presentation.faceOnOutput)
         assertEquals("dtl.mp4", presentation.dtlOutput)
-        assertEquals("3.790 s", presentation.faceOnDuration)
+        assertEquals("3.500 s", presentation.faceOnDuration)
         assertEquals("0.420 s", presentation.processingDuration)
+        assertEquals("FRAME_ACCURATE", presentation.backend)
+        assertEquals("1.300\u20134.800 s", presentation.requestedFaceOnWindow)
+        assertEquals("1.310\u20134.810 s", presentation.actualFaceOnWindow)
+        assertTrue(presentation.faceOnKeyframeDiagnostic.contains("preceding keyframe 0.000 s"))
         assertTrue(presentation.actualStartDifference.endsWith(" s"))
     }
 }

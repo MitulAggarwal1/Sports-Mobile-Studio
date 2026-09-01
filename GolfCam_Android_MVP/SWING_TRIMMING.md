@@ -10,23 +10,30 @@ New captures persist the precise timestamps returned by each Pi's `/status` in
 fail planning explicitly; the app does not assume the two local videos started
 at the same instant.
 
-## Stream-copy accuracy
+## Frame-accurate default
 
-`AndroidMp4ClipTrimmer` uses `MediaExtractor` and `MediaMuxer`. It copies the
-existing compressed audio/video samples without re-encoding, preserving their
-quality. An independently playable MP4 cannot normally begin on a predicted
-inter-frame. The trimmer therefore seeks to the preceding video sync sample
-(keyframe), preserving all requested swing content and pre-roll.
+`AndroidFrameAccurateMp4ClipTrimmer` uses AndroidX Media3 Transformer. Clipping
+is configured with `startsAtKeyFrame=false`, and a non-no-op pass-through video
+effect forces a decode/re-encode path. The export is rejected if Media3 reports
+that video was only transmuxed. Frames decoded from the preceding GOP are used
+as dependencies but content before the requested start is not written.
 
-Consequences:
+The first source video timestamp at or after the requested start is probed and
+reported as `actualStartSeconds`. It must be within one source frame of the
+request. The debug UI reports requested and actual windows for both cameras,
+requested and actual absolute-start differences, the `FRAME_ACCURATE` backend,
+and the preceding keyframe timestamp that caused the original physical issue.
 
-- The requested canonical window remains exact in the trim plan.
-- Each output's actual local start can be earlier than its requested local
-  start by as much as the source GOP/keyframe interval.
-- Face-On and DTL may have different preceding-keyframe distances. Exact
-  frame-aligned output starts would require re-encoding; the debug result
-  reports both actual starts and their absolute-time difference instead of
-  claiming frame accuracy.
+Video is encoded as AVC/H.264 at the original dimensions and frame cadence.
+Bitrate is the greater of the source bitrate and a high-quality pixel/rate
+estimate, bounded to 4–40 Mbit/s; the encoder may apply a supported fallback.
+The original display aspect and orientation are retained by Media3. Audio, when
+present, is clipped on the same timeline and encoded as AAC. Files without
+audio need no special handling.
+
+`AndroidKeyframeCopyMp4ClipTrimmer` remains available only as the explicitly
+named `KEYFRAME_COPY` diagnostic backend. It is not constructed by the swing
+trimming workflow.
 
 ## Files and failure behavior
 

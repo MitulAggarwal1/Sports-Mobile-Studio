@@ -95,7 +95,14 @@ data class SwingTrimResultPresentation(
     val faceOnDuration: String,
     val dtlDuration: String,
     val processingDuration: String,
-    val actualStartDifference: String
+    val requestedFaceOnWindow: String,
+    val actualFaceOnWindow: String,
+    val actualDtlWindow: String,
+    val backend: String,
+    val requestedStartDifference: String,
+    val actualStartDifference: String,
+    val faceOnKeyframeDiagnostic: String,
+    val dtlKeyframeDiagnostic: String
 )
 
 fun formatSwingTrimResult(result: TwoCameraTrimResult): SwingTrimResultPresentation =
@@ -105,12 +112,46 @@ fun formatSwingTrimResult(result: TwoCameraTrimResult): SwingTrimResultPresentat
         faceOnDuration = formatSeconds(result.faceOnOutput.outputDurationSeconds),
         dtlDuration = formatSeconds(result.dtlOutput.outputDurationSeconds),
         processingDuration = formatSeconds(result.processingDurationSeconds),
+        requestedFaceOnWindow = formatRange(
+            result.faceOnOutput.requestedLocalStartSeconds,
+            result.faceOnOutput.requestedLocalEndSeconds
+        ),
+        actualFaceOnWindow = formatRange(
+            result.faceOnOutput.actualLocalStartSeconds,
+            result.faceOnOutput.actualLocalEndSeconds
+        ),
+        actualDtlWindow = formatRange(
+            result.dtlOutput.actualLocalStartSeconds,
+            result.dtlOutput.actualLocalEndSeconds
+        ),
+        backend = if (result.faceOnOutput.trimBackend == result.dtlOutput.trimBackend) {
+            result.faceOnOutput.trimBackend.name
+        } else {
+            "${result.faceOnOutput.trimBackend.name} / ${result.dtlOutput.trimBackend.name}"
+        },
+        requestedStartDifference = String.format(
+            Locale.US,
+            "%+.6f s",
+            result.requestedAbsoluteStartDifferenceSeconds
+        ),
         actualStartDifference = String.format(
             Locale.US,
             "%+.6f s",
             result.actualAbsoluteStartDifferenceSeconds
-        )
+        ),
+        faceOnKeyframeDiagnostic = formatKeyframeDiagnostic(result.faceOnOutput),
+        dtlKeyframeDiagnostic = formatKeyframeDiagnostic(result.dtlOutput)
     )
+
+private fun formatKeyframeDiagnostic(video: com.golfcam.app.domain.TrimmedCameraVideo): String =
+    video.precedingKeyframeStartSeconds?.let { keyframe ->
+        String.format(
+            Locale.US,
+            "requested %.3f s; preceding keyframe %.3f s",
+            video.requestedLocalStartSeconds,
+            keyframe
+        )
+    } ?: "not available"
 
 private fun formatSeconds(value: Double): String = "${formatDecimal(value)} s"
 

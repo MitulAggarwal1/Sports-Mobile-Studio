@@ -82,9 +82,44 @@ class SwingTrimPlannerTest {
         assertFalse(first.faceOnTrim.clampedAtStart)
     }
 
+    @Test
+    fun requestedStartAfterLongGopRejectsBeginningAndAcceptsNextFrame() {
+        assertFalse(isFrameAccurateStart(7.33, 0.0, 30.0))
+        assertTrue(isFrameAccurateStart(7.33, 7.333333, 30.0))
+        assertFalse(isFrameAccurateStart(7.33, 7.37, 30.0))
+    }
+
+    @Test
+    fun actualCameraStartsRemainCanonicallyAlignedWithinOneFrame() {
+        val plan = planner.plan(candidate, face(1004.3468504), dtl(1004.3387105))
+        val result = TwoCameraTrimResult(
+            plan = plan,
+            selectedCandidate = candidate,
+            faceOnOutput = trimmed(plan.faceOnTrim, 0.004),
+            dtlOutput = trimmed(plan.dtlTrim, 0.006),
+            processingDurationSeconds = 1.0
+        )
+
+        assertEquals(0.0, result.requestedAbsoluteStartDifferenceSeconds, 1e-9)
+        assertEquals(-0.002, result.actualAbsoluteStartDifferenceSeconds, 1e-7)
+        assertTrue(isFrameAccurateStart(0.0, result.actualAbsoluteStartDifferenceSeconds, 30.0))
+    }
+
     private fun face(start: Double?, duration: Double = 9.596) =
         CameraRecordingTiming(CameraRole.FACE, start, duration)
 
     private fun dtl(start: Double?, duration: Double = 9.596) =
         CameraRecordingTiming(CameraRole.DTL, start, duration)
+
+    private fun trimmed(window: CameraTrimWindow, frameOffset: Double) = TrimmedCameraVideo(
+        camera = window.camera,
+        outputPath = "${window.camera.name}.mp4",
+        requestedLocalStartSeconds = window.localStartSeconds,
+        requestedLocalEndSeconds = window.localEndSeconds,
+        actualLocalStartSeconds = window.localStartSeconds + frameOffset,
+        actualLocalEndSeconds = window.localEndSeconds + frameOffset,
+        outputDurationSeconds = window.durationSeconds,
+        trimBackend = TrimBackend.FRAME_ACCURATE,
+        precedingKeyframeStartSeconds = 0.0
+    )
 }

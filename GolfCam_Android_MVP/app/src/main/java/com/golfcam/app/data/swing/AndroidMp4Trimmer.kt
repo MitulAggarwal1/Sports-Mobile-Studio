@@ -1,20 +1,43 @@
 package com.golfcam.app.data.swing
 
+import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.GlEffect
+import androidx.media3.effect.GlShaderProgram
+import androidx.media3.effect.PassthroughShaderProgram
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.CameraTrimWindow
+import com.golfcam.app.domain.TrimBackend
 import com.golfcam.app.domain.TrimmedCameraVideo
 import com.golfcam.app.domain.TwoCameraTrimPlan
 import com.golfcam.app.domain.TwoCameraTrimResult
+import com.golfcam.app.domain.isFrameAccurateStart
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.max
 
 interface Mp4MetadataReader {
@@ -49,19 +72,262 @@ class AndroidMp4MetadataReader : Mp4MetadataReader {
 data class Mp4TrimmedClip(
     val actualStartSeconds: Double,
     val actualEndSeconds: Double,
-    val outputDurationSeconds: Double
+    val outputDurationSeconds: Double,
+    val backend: TrimBackend = TrimBackend.FRAME_ACCURATE,
+    val precedingKeyframeStartSeconds: Double? = null
 )
 
 fun interface Mp4ClipTrimmer {
-    fun trim(source: File, output: File, requestedStartSeconds: Double, requestedEndSeconds: Double):
+    suspend fun trim(source: File, output: File, requestedStartSeconds: Double, requestedEndSeconds: Double):
         Mp4TrimmedClip
 }
 
 class Mp4TrimmingException(message: String, cause: Throwable? = null) :
     IllegalStateException(message, cause)
 
-class AndroidMp4ClipTrimmer : Mp4ClipTrimmer {
-    override fun trim(
+@OptIn(UnstableApi::class)
+class AndroidFrameAccurateMp4ClipTrimmer(context: Context) : Mp4ClipTrimmer {
+    private val applicationContext = context.applicationContext
+    private val metadataReader = AndroidMp4MetadataReader()
+
+    override suspend fun trim(
+        source: File,
+        output: File,
+        requestedStartSeconds: Double,
+        requestedEndSeconds: Double
+    ): Mp4TrimmedClip {
+        require(source.isFile) { "Source MP4 is missing: ${source.name}" }
+        require(requestedStartSeconds >= 0.0 && requestedEndSeconds > requestedStartSeconds)
+        require(!output.exists()) { "Refusing to overwrite existing output: ${output.name}" }
+
+        val probe = withContext(Dispatchers.IO) {
+            probeVideoTiming(source, requestedStartSeconds, requestedEndSeconds)
+        }
+        val bitrate = chooseVideoBitrate(probe)
+        val exportResult = try {
+            withContext(Dispatchers.Main.immediate) {
+                transcode(source, output, requestedStartSeconds, requestedEndSeconds, bitrate)
+            }
+        } catch (error: CancellationException) {
+            output.delete()
+            throw error
+        } catch (error: Throwable) {
+            output.delete()
+            if (error is Mp4TrimmingException) throw error
+            throw Mp4TrimmingException("Frame-accurate trim failed for ${source.name}", error)
+        }
+
+        if (exportResult.videoConversionProcess != ExportResult.CONVERSION_PROCESS_TRANSCODED &&
+            exportResult.videoConversionProcess !=
+            ExportResult.CONVERSION_PROCESS_TRANSMUXED_AND_TRANSCODED
+        ) {
+            output.delete()
+            throw Mp4TrimmingException("Frame-accurate backend did not transcode the video")
+        }
+
+        val outputDuration = try {
+            withContext(Dispatchers.IO) {
+                metadataReader.durationSeconds(output)
+            }
+        } catch (error: CancellationException) {
+            output.delete()
+            throw error
+        } catch (error: Throwable) {
+            output.delete()
+            throw Mp4TrimmingException("Could not validate transcoded output", error)
+        }
+        if (!isFrameAccurateStart(
+                requestedStartSeconds,
+                probe.firstFrameAtOrAfterStartSeconds,
+                probe.frameRate
+            )
+        ) {
+            output.delete()
+            throw Mp4TrimmingException("First output frame is outside frame-duration tolerance")
+        }
+        val requestedDuration = requestedEndSeconds - requestedStartSeconds
+        val durationTolerance = max(2.0 / probe.frameRate, 0.1)
+        if (kotlin.math.abs(outputDuration - requestedDuration) > durationTolerance) {
+            output.delete()
+            throw Mp4TrimmingException("Output duration is outside frame-duration tolerance")
+        }
+        return Mp4TrimmedClip(
+            actualStartSeconds = probe.firstFrameAtOrAfterStartSeconds,
+            actualEndSeconds = probe.actualEndSeconds,
+            outputDurationSeconds = outputDuration,
+            backend = TrimBackend.FRAME_ACCURATE,
+            precedingKeyframeStartSeconds = probe.precedingKeyframeSeconds
+        )
+    }
+
+    private suspend fun transcode(
+        source: File,
+        output: File,
+        requestedStartSeconds: Double,
+        requestedEndSeconds: Double,
+        bitrate: Int
+    ): ExportResult {
+        output.parentFile?.mkdirs()
+        val clipping = MediaItem.ClippingConfiguration.Builder()
+            .setStartPositionUs((requestedStartSeconds * 1_000_000.0).toLong())
+            .setEndPositionUs((requestedEndSeconds * 1_000_000.0).toLong())
+            .setStartsAtKeyFrame(false)
+            .build()
+        val mediaItem = MediaItem.Builder()
+            .setUri(Uri.fromFile(source))
+            .setClippingConfiguration(clipping)
+            .build()
+        val editedMediaItem = EditedMediaItem.Builder(mediaItem)
+            .setEffects(Effects(emptyList(), listOf(ForceVideoEncodeEffect)))
+            .build()
+        val encoderFactory = DefaultEncoderFactory.Builder(applicationContext)
+            .setRequestedVideoEncoderSettings(
+                VideoEncoderSettings.Builder()
+                    .setBitrate(bitrate)
+                    .setiFrameIntervalSeconds(1f)
+                    .build()
+            )
+            .setEnableFallback(true)
+            .build()
+
+        return suspendCancellableCoroutine { continuation ->
+            lateinit var transformer: Transformer
+            transformer = Transformer.Builder(applicationContext)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(encoderFactory)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(
+                        composition: Composition,
+                        exportResult: ExportResult
+                    ) {
+                        if (continuation.isActive) continuation.resume(exportResult)
+                    }
+
+                    override fun onError(
+                        composition: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException
+                    ) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(
+                                Mp4TrimmingException(
+                                    "Media3 export failed: ${exportException.errorCodeName}",
+                                    exportException
+                                )
+                            )
+                        }
+                    }
+                })
+                .build()
+            continuation.invokeOnCancellation {
+                transformer.cancel()
+                output.delete()
+            }
+            transformer.start(editedMediaItem, output.absolutePath)
+        }
+    }
+
+    private fun chooseVideoBitrate(probe: VideoTimingProbe): Int {
+        val sourceGuided = probe.bitrate.takeIf { it > 0 } ?: 0
+        val highQualityEstimate = (probe.width.toLong() * probe.height * probe.frameRate * 0.14)
+            .toLong()
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
+        return max(sourceGuided, highQualityEstimate)
+            .coerceIn(MIN_VIDEO_BITRATE, MAX_VIDEO_BITRATE)
+    }
+
+    private object ForceVideoEncodeEffect : GlEffect {
+        override fun toGlShaderProgram(
+            context: Context,
+            useHdr: Boolean
+        ): GlShaderProgram = PassthroughShaderProgram()
+
+        override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean = false
+    }
+
+    companion object {
+        private const val MIN_VIDEO_BITRATE = 4_000_000
+        private const val MAX_VIDEO_BITRATE = 40_000_000
+    }
+}
+
+private data class VideoTimingProbe(
+    val precedingKeyframeSeconds: Double,
+    val firstFrameAtOrAfterStartSeconds: Double,
+    val actualEndSeconds: Double,
+    val frameRate: Double,
+    val width: Int,
+    val height: Int,
+    val bitrate: Int
+)
+
+private fun probeVideoTiming(
+    source: File,
+    requestedStartSeconds: Double,
+    requestedEndSeconds: Double
+): VideoTimingProbe {
+    val extractor = MediaExtractor()
+    try {
+        extractor.setDataSource(source.absolutePath)
+        val videoTrack = (0 until extractor.trackCount).firstOrNull { track ->
+            extractor.getTrackFormat(track).getString(MediaFormat.KEY_MIME)
+                ?.startsWith("video/") == true
+        } ?: throw Mp4TrimmingException("MP4 contains no video track")
+        val format = extractor.getTrackFormat(videoTrack)
+        extractor.selectTrack(videoTrack)
+        val requestedStartUs = (requestedStartSeconds * 1_000_000.0).toLong()
+        val requestedEndUs = (requestedEndSeconds * 1_000_000.0).toLong()
+        extractor.seekTo(requestedStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        val precedingKeyframeUs = extractor.sampleTime.takeIf { it >= 0 }
+            ?: throw Mp4TrimmingException("No keyframe exists before the trim start")
+        val frameRate = if (format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+            format.getInteger(MediaFormat.KEY_FRAME_RATE).toDouble()
+        } else {
+            30.0
+        }.takeIf { it.isFinite() && it > 0.0 } ?: 30.0
+        var firstFrameUs: Long? = null
+        var lastFrameUs: Long? = null
+        while (extractor.sampleTrackIndex >= 0) {
+            val sampleTime = extractor.sampleTime
+            if (sampleTime >= requestedEndUs) break
+            if (sampleTime >= requestedStartUs) {
+                if (firstFrameUs == null) firstFrameUs = sampleTime
+                lastFrameUs = sampleTime
+            }
+            if (!extractor.advance()) break
+        }
+        val first = firstFrameUs
+            ?: throw Mp4TrimmingException("No video frame exists at the requested trim start")
+        val last = checkNotNull(lastFrameUs)
+        return VideoTimingProbe(
+            precedingKeyframeSeconds = precedingKeyframeUs / 1_000_000.0,
+            firstFrameAtOrAfterStartSeconds = first / 1_000_000.0,
+            actualEndSeconds = minOf(
+                requestedEndSeconds,
+                last / 1_000_000.0 + 1.0 / frameRate
+            ),
+            frameRate = frameRate,
+            width = format.getInteger(MediaFormat.KEY_WIDTH),
+            height = format.getInteger(MediaFormat.KEY_HEIGHT),
+            bitrate = if (format.containsKey(MediaFormat.KEY_BIT_RATE)) {
+                format.getInteger(MediaFormat.KEY_BIT_RATE)
+            } else {
+                0
+            }
+        )
+    } catch (error: Mp4TrimmingException) {
+        throw error
+    } catch (error: Exception) {
+        throw Mp4TrimmingException("Could not inspect source video timing", error)
+    } finally {
+        extractor.release()
+    }
+}
+
+class AndroidKeyframeCopyMp4ClipTrimmer : Mp4ClipTrimmer {
+    override suspend fun trim(
         source: File,
         output: File,
         requestedStartSeconds: Double,
@@ -140,7 +406,13 @@ class AndroidMp4ClipTrimmer : Mp4ClipTrimmer {
             muxerStarted = false
             val actualStart = actualStartUs / 1_000_000.0
             val actualEnd = lastWrittenTimeUs / 1_000_000.0
-            return Mp4TrimmedClip(actualStart, actualEnd, actualEnd - actualStart)
+            return Mp4TrimmedClip(
+                actualStart,
+                actualEnd,
+                actualEnd - actualStart,
+                TrimBackend.KEYFRAME_COPY,
+                actualStart
+            )
         } catch (error: Mp4TrimmingException) {
             output.delete()
             throw error
@@ -191,7 +463,7 @@ class AndroidMp4ClipTrimmer : Mp4ClipTrimmer {
 }
 
 class TwoCameraTrimProcessor(
-    private val clipTrimmer: Mp4ClipTrimmer = AndroidMp4ClipTrimmer(),
+    private val clipTrimmer: Mp4ClipTrimmer,
     private val pairIdProvider: () -> String = { UUID.randomUUID().toString().take(8) },
     private val nanoTime: () -> Long = System::nanoTime
 ) {
@@ -210,8 +482,8 @@ class TwoCameraTrimProcessor(
         val suffix = collisionSafeSuffix(outputDirectory, captureId, plan)
         val faceFinal = File(outputDirectory, "face_trimmed_$suffix.mp4")
         val dtlFinal = File(outputDirectory, "dtl_trimmed_$suffix.mp4")
-        val facePart = File(outputDirectory, ".${faceFinal.name}.part")
-        val dtlPart = File(outputDirectory, ".${dtlFinal.name}.part")
+        val facePart = File(outputDirectory, ".${faceFinal.nameWithoutExtension}.part.mp4")
+        val dtlPart = File(outputDirectory, ".${dtlFinal.nameWithoutExtension}.part.mp4")
         var faceClip: Mp4TrimmedClip? = null
         var dtlClip: Mp4TrimmedClip? = null
         try {
@@ -239,13 +511,15 @@ class TwoCameraTrimProcessor(
         )
     }
 
-    private fun trimCamera(
+    private suspend fun trimCamera(
         source: File,
         output: File,
         window: CameraTrimWindow,
         label: String
     ): Mp4TrimmedClip = try {
         clipTrimmer.trim(source, output, window.localStartSeconds, window.localEndSeconds)
+    } catch (error: CancellationException) {
+        throw error
     } catch (error: Throwable) {
         throw Mp4TrimmingException("$label trimming failed: ${error.message}", error)
     }
@@ -262,7 +536,9 @@ class TwoCameraTrimProcessor(
         window.localEndSeconds,
         clip.actualStartSeconds,
         clip.actualEndSeconds,
-        clip.outputDurationSeconds
+        clip.outputDurationSeconds,
+        clip.backend,
+        clip.precedingKeyframeStartSeconds
     )
 
     private fun collisionSafeSuffix(
