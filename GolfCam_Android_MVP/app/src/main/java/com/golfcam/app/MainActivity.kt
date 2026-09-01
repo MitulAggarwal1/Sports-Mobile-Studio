@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
                 val systemMembership by viewModel.systemMembership.collectAsStateWithLifecycle()
                 val managedCameraNavigation by viewModel.managedCameraNavigation.collectAsStateWithLifecycle()
                 val testResults by viewModel.testResults.collectAsStateWithLifecycle()
+                val swingBenchmarkState by viewModel.swingBenchmarkState.collectAsStateWithLifecycle()
                 val wifiPermissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestMultiplePermissions()
                 ) { viewModel.openAddGolfCam() }
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
                     managedCameraNavigation = managedCameraNavigation,
                     debugToolsEnabled = BuildConfig.DEBUG,
                     testResults = testResults,
+                    swingBenchmarkState = swingBenchmarkState,
                     onDiscover = viewModel::discover,
                     onRecord = viewModel::record,
                     onBackToCameras = viewModel::leaveReview,
@@ -112,6 +114,8 @@ class MainActivity : ComponentActivity() {
                     onSaveSettings = viewModel::saveSettings,
                     onTestCamera = viewModel::testCamera,
                     onRestoreDefaults = viewModel::restoreDefaults,
+                    onSelectSwingBenchmarkVideo = viewModel::selectSwingBenchmarkVideo,
+                    onBenchmarkSwingDetection = viewModel::benchmarkSwingDetection,
                     onOpenCameraAlignment = viewModel::openCameraAlignment,
                     onCloseCameraAlignment = viewModel::closeCameraAlignment,
                     onRefreshAlignment = viewModel::refreshAlignment,

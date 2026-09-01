@@ -24,6 +24,7 @@ fun SettingsScreen(
     membership: GolfCamSystemMembership,
     testResults: Map<CameraRole, String>,
     debugToolsEnabled: Boolean,
+    swingBenchmarkState: SwingDetectionBenchmarkState,
     onBack: () -> Unit,
     onSave: (GolfCamSettings) -> Unit,
     onTestCamera: (CameraRole) -> Unit,
@@ -31,7 +32,9 @@ fun SettingsScreen(
     onOpenCameraSetup: (GolfCamSettings) -> Unit,
     onManageCamera: (String) -> Unit,
     onResetOnboarding: (Boolean) -> Unit,
-    onRefreshSavedStatus: () -> Unit
+    onRefreshSavedStatus: () -> Unit,
+    onSelectSwingBenchmarkVideo: (String) -> Unit,
+    onBenchmarkSwingDetection: () -> Unit
 ) {
     var draft by remember(saved) { mutableStateOf(saved) }
     var pendingDebugResetOpenAdd by remember { mutableStateOf<Boolean?>(null) }
@@ -184,6 +187,56 @@ fun SettingsScreen(
                         }
                         OutlinedButton(onClick = onRefreshSavedStatus) {
                             Text("Refresh saved camera status")
+                        }
+                        HorizontalDivider()
+                        Text("Benchmark Swing Detection", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Runs locally against the Face-On MP4 from an existing downloaded capture.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (swingBenchmarkState.videos.isEmpty()) {
+                            Text("No downloaded GolfCam recordings are available.")
+                        } else {
+                            swingBenchmarkState.videos.forEach { video ->
+                                Row {
+                                    RadioButton(
+                                        selected = swingBenchmarkState.selectedVideoId == video.id,
+                                        onClick = { onSelectSwingBenchmarkVideo(video.id) },
+                                        enabled = !swingBenchmarkState.running
+                                    )
+                                    TextButton(
+                                        onClick = { onSelectSwingBenchmarkVideo(video.id) },
+                                        enabled = !swingBenchmarkState.running
+                                    ) { Text(video.label) }
+                                }
+                            }
+                            Button(
+                                onClick = onBenchmarkSwingDetection,
+                                enabled = swingBenchmarkState.selectedVideoId != null &&
+                                    !swingBenchmarkState.running
+                            ) {
+                                Text(
+                                    if (swingBenchmarkState.running) "Analyzing…"
+                                    else "Benchmark Swing Detection"
+                                )
+                            }
+                        }
+                        swingBenchmarkState.error?.let { error ->
+                            Text(error, color = MaterialTheme.colorScheme.error)
+                        }
+                        swingBenchmarkState.result?.let { result ->
+                            val presentation = formatSwingDetectionBenchmark(result)
+                            Text("Backend: ${presentation.backend}")
+                            Text("Video: ${presentation.videoDuration}")
+                            Text("Analysis: ${presentation.analysisDuration}")
+                            Text("Ratio: ${presentation.processingRatio}")
+                            Text("Frames: ${presentation.framesAnalyzed}")
+                            Text("Candidates:", style = MaterialTheme.typography.labelLarge)
+                            if (presentation.candidates.isEmpty()) {
+                                Text("None")
+                            } else {
+                                presentation.candidates.forEach { candidate -> Text(candidate) }
+                            }
                         }
                     }
                 }

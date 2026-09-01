@@ -8,9 +8,12 @@ import com.golfcam.app.data.settings.GolfCamSettings
 import com.golfcam.app.data.settings.GolfCamSystemMembership
 import com.golfcam.app.data.settings.OperatingMode
 import com.golfcam.app.data.settings.SettingsRepository
+import com.golfcam.app.data.swing.AndroidSwingDetectionEngine
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.CameraUnit
 import com.golfcam.app.domain.GolfSession
+import com.golfcam.app.domain.LocalVideo
+import com.golfcam.app.domain.SwingDetectionEngine
 import com.golfcam.app.ui.screens.CameraSetupController
 import com.golfcam.app.ui.screens.CameraSetupState
 import com.golfcam.app.ui.screens.AddGolfCamController
@@ -19,10 +22,14 @@ import com.golfcam.app.ui.screens.AddGolfCamStep
 import com.golfcam.app.ui.screens.ExposureMode
 import com.golfcam.app.ui.screens.CameraManagementReturnDestination
 import com.golfcam.app.ui.screens.ManagedCameraNavigation
+import com.golfcam.app.ui.screens.SwingBenchmarkVideo
+import com.golfcam.app.ui.screens.SwingDetectionBenchmarkState
+import com.golfcam.app.ui.screens.swingDetectionBenchmarkLog
 import com.golfcam.app.ui.screens.openManagedCamera
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.io.File
+import java.net.URI
 
 sealed interface AppState {
     data class Discovering(val status: String) : AppState
@@ -47,6 +54,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     private val capturesRoot = File(application.filesDir, "captures")
     private val localCaptureBank = LocalCaptureBank(capturesRoot)
+    private val swingDetectionEngine: SwingDetectionEngine = AndroidSwingDetectionEngine()
     private val previewReleaseGate = PreviewReleaseGate()
     private val livePreviewSessionFactory = Media3LivePreviewSessionFactory(application)
     private val setupWifiConnector = AndroidSetupWifiConnector(application)
@@ -89,6 +97,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var alignmentExitJob: Job? = null
     private val _videoBankState = MutableStateFlow(VideoBankState())
     val videoBankState = _videoBankState.asStateFlow()
+    private val _swingBenchmarkState = MutableStateFlow(SwingDetectionBenchmarkState())
+    val swingBenchmarkState = _swingBenchmarkState.asStateFlow()
     private var reviewReturnsToBank = false
     private val _testResults = MutableStateFlow<Map<CameraRole, String>>(emptyMap())
     val testResults = _testResults.asStateFlow()
@@ -277,6 +287,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openSettings() {
         _managedCameraNavigation.value = null
         _showSettings.value = true
+        refreshVideoBank()
     }
 
     fun manageSavedCameraFromAddGolfCam(deviceId: String) {
@@ -650,6 +661,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _videoBankState.update { it.copy(loading = true) }
             val captures = withContext(Dispatchers.IO) { localCaptureBank.listCaptures() }
             _videoBankState.value = VideoBankState(captures = captures)
+            val videos = captures.map { capture ->
+                SwingBenchmarkVideo(capture.id, "${capture.id} · Face-On")
+            }
+            _swingBenchmarkState.update { current ->
+                current.copy(
+                    videos = videos,
+                    selectedVideoId = current.selectedVideoId
+                        ?.takeIf { selected -> videos.any { it.id == selected } }
+                        ?: videos.firstOrNull()?.id
+                )
+            }
+        }
+    }
+
+    fun selectSwingBenchmarkVideo(videoId: String) {
+        _swingBenchmarkState.update { current ->
+            if (current.videos.none { it.id == videoId } || current.running) current
+            else current.copy(selectedVideoId = videoId, result = null, error = null)
+        }
+    }
+
+    fun benchmarkSwingDetection() {
+        val selectedId = _swingBenchmarkState.value.selectedVideoId ?: return
+        val capture = _videoBankState.value.captures.firstOrNull { it.id == selectedId }
+        if (capture == null) {
+            _swingBenchmarkState.update { it.copy(error = "Selected local recording is unavailable") }
+            return
+        }
+        val sourceFile = runCatching { File(URI(capture.session.faceVideoUrl)) }.getOrNull()
+        if (sourceFile == null) {
+            _swingBenchmarkState.update { it.copy(error = "Selected recording path is invalid") }
+            return
+        }
+        _swingBenchmarkState.update { it.copy(running = true, result = null, error = null) }
+        viewModelScope.launch {
+            runCatching {
+                swingDetectionEngine.analyze(
+                    LocalVideo(
+                        id = capture.id,
+                        path = sourceFile.absolutePath,
+                        sourceCameraId = latestSystemMembership.camera1
+                            ?.takeIf { it.role == CameraRole.FACE }
+                            ?.deviceId
+                            ?: latestSystemMembership.camera2
+                                ?.takeIf { it.role == CameraRole.FACE }
+                                ?.deviceId
+                    )
+                )
+            }.onSuccess { result ->
+                GolfCamLogger.debug(swingDetectionBenchmarkLog(result))
+                _swingBenchmarkState.update {
+                    it.copy(running = false, result = result, error = null)
+                }
+            }.onFailure { error ->
+                GolfCamLogger.error("Swing detection benchmark failed", error)
+                _swingBenchmarkState.update {
+                    it.copy(
+                        running = false,
+                        error = error.message ?: "Swing detection benchmark failed"
+                    )
+                }
+            }
         }
     }
 

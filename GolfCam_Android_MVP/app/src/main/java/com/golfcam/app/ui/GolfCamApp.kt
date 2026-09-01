@@ -28,6 +28,7 @@ fun GolfCamApp(
     managedCameraNavigation: ManagedCameraNavigation?,
     debugToolsEnabled: Boolean,
     testResults: Map<CameraRole, String>,
+    swingBenchmarkState: SwingDetectionBenchmarkState,
     onDiscover: () -> Unit,
     onRecord: () -> Unit,
     onBackToCameras: () -> Unit,
@@ -74,6 +75,8 @@ fun GolfCamApp(
     onSaveSettings: (GolfCamSettings) -> Unit,
     onTestCamera: (CameraRole) -> Unit,
     onRestoreDefaults: () -> Unit,
+    onSelectSwingBenchmarkVideo: (String) -> Unit,
+    onBenchmarkSwingDetection: () -> Unit,
     onOpenCameraAlignment: () -> Unit,
     onCloseCameraAlignment: () -> Unit,
     onRefreshAlignment: () -> Unit,
@@ -159,6 +162,7 @@ fun GolfCamApp(
             membership = systemMembership,
             testResults = testResults,
             debugToolsEnabled = debugToolsEnabled,
+            swingBenchmarkState = swingBenchmarkState,
             onBack = onCloseSettings,
             onSave = onSaveSettings,
             onTestCamera = onTestCamera,
@@ -166,7 +170,9 @@ fun GolfCamApp(
             onOpenCameraSetup = onOpenCameraSetup,
             onManageCamera = onManageSavedCameraFromSettings,
             onResetOnboarding = onResetGolfCamOnboarding,
-            onRefreshSavedStatus = onDiscover
+            onRefreshSavedStatus = onDiscover,
+            onSelectSwingBenchmarkVideo = onSelectSwingBenchmarkVideo,
+            onBenchmarkSwingDetection = onBenchmarkSwingDetection
         )
         return
     }
