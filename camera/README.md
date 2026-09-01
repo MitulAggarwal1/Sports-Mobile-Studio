@@ -40,14 +40,20 @@ python -m unittest discover -s camera/tests -v
 
 The isolated `src/swing_detection` module analyzes a downscaled, sampled copy
 of a completed recording in memory. It does not modify recordings or connect to
-the recording endpoint. Its only additional runtime dependency is OpenCV
-(`python3-opencv` on Raspberry Pi OS).
+the recording endpoint. FFmpeg is the default backend and performs sampling,
+scaling, and grayscale conversion before frames reach Python. OpenCV remains an
+explicit reference backend. Runtime dependencies are FFmpeg and OpenCV
+(`ffmpeg` and `python3-opencv` on Raspberry Pi OS).
 
 From the `camera/src` directory, analyze a recording and print JSON only:
 
 ```text
 python3 -m swing_detection /home/golf/recordings/latest.mp4
 ```
+
+Use `--backend opencv` explicitly to select the slower reference backend. A
+missing or failed FFmpeg executable is reported as an error; the detector never
+silently changes backend.
 
 Use `--help` for analysis resolution/rate, ROI, smoothing, pixel-change,
 motion, duration, merge-gap, score-normalization, and debug-output options.

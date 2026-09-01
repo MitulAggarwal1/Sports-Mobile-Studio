@@ -31,6 +31,7 @@ def main() -> int:
         description="Detect likely golf swings in a completed video"
     )
     parser.add_argument("video")
+    parser.add_argument("--backend", choices=("ffmpeg", "opencv"), default="ffmpeg")
     parser.add_argument("--width", type=int, default=320)
     parser.add_argument("--fps", type=float, default=10.0)
     parser.add_argument("--roi", type=_roi, default=RegionOfInterest())
@@ -41,10 +42,12 @@ def main() -> int:
     parser.add_argument("--max-seconds", type=float, default=5.0)
     parser.add_argument("--merge-gap-seconds", type=float, default=0.5)
     parser.add_argument("--score-saturation", type=float, default=0.12)
+    parser.add_argument("--ffmpeg-timeout-seconds", type=float)
     parser.add_argument("--debug-output-dir")
     args = parser.parse_args()
     try:
         config = DetectorConfig(
+            backend=args.backend,
             analysis_width=args.width,
             analysis_fps=args.fps,
             pixel_difference_threshold=args.pixel_threshold,
@@ -55,6 +58,7 @@ def main() -> int:
             merge_gap_seconds=args.merge_gap_seconds,
             score_saturation=args.score_saturation,
             roi=args.roi,
+            ffmpeg_timeout_seconds=args.ffmpeg_timeout_seconds,
         )
         result = analyze_video(args.video, config, args.debug_output_dir)
     except (SwingDetectionError, ValueError) as exc:
