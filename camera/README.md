@@ -35,3 +35,22 @@ Run the configuration tests from the repository root with:
 ```text
 python -m unittest discover -s camera/tests -v
 ```
+
+## Post-recording swing detector (Milestone 1)
+
+The isolated `src/swing_detection` module analyzes a downscaled, sampled copy
+of a completed recording in memory. It does not modify recordings or connect to
+the recording endpoint. Its only additional runtime dependency is OpenCV
+(`python3-opencv` on Raspberry Pi OS).
+
+From the `camera/src` directory, analyze a recording and print JSON only:
+
+```text
+python3 -m swing_detection /home/golf/recordings/latest.mp4
+```
+
+Use `--help` for analysis resolution/rate, ROI, smoothing, pixel-change,
+motion, duration, merge-gap, score-normalization, and debug-output options.
+`--roi 0.2,0.1,0.5,0.85` supplies normalized `x,y,width,height`. Supplying
+`--debug-output-dir DIR` writes motion score CSV/JSON and the complete analysis
+JSON; source video is always opened read-only.
