@@ -1,6 +1,8 @@
 package com.golfcam.app.ui.screens
 
+import com.golfcam.app.data.swing.SwingLabSavedCapture
 import com.golfcam.app.domain.SwingCandidate
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,5 +21,19 @@ class SwingDetectionLabSectionTest {
     fun labUsesExistingDebugOnlyDeveloperToolsGate() {
         assertTrue(developerToolsVisible(true))
         assertFalse(developerToolsVisible(false))
+    }
+
+    @Test
+    fun pairedAndFaceOnlyCaptureSummariesAreClear() {
+        fun capture(face: Boolean, dtl: Boolean) = SwingLabSavedCapture(
+            "capture", 1L, null, null, face, dtl, 10, 20
+        )
+
+        assertEquals("Face-On + DTL", swingLabCaptureAvailability(capture(true, true)))
+        assertEquals(
+            "Face-On only · DTL unavailable",
+            swingLabCaptureAvailability(capture(true, false))
+        )
+        assertEquals("Face-On unavailable", swingLabCaptureAvailability(capture(false, true)))
     }
 }

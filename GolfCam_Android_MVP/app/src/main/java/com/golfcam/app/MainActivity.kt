@@ -128,6 +128,7 @@ class MainActivity : ComponentActivity() {
                         viewModel.beginSwingLabVideoSelection()
                         swingVideoPicker.launch(arrayOf("video/*"))
                     },
+                    onRunSwingLabSavedCapture = viewModel::runSwingLabSavedCapture,
                     onRunSwingLabDetection = viewModel::runSwingLabDetection,
                     onPreviewSwingLabCandidate = viewModel::previewSwingLabCandidate,
                     onCloseSwingLabPreview = viewModel::closeSwingLabPreview,

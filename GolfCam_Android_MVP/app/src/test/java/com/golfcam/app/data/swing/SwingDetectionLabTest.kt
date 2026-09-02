@@ -40,6 +40,63 @@ class SwingDetectionLabTest {
     }
 
     @Test
+    fun savedCapturesAreNewestFirstAndRetainPairedFilesAndTiming() = runTest {
+        val directory = createTempDirectory("swing-lab-pair").toFile()
+        val face = File(directory, "face.mp4").apply { writeBytes("face-original".toByteArray()) }
+        val dtl = File(directory, "dtl.mp4").apply { writeBytes("dtl-original".toByteArray()) }
+        val faceBefore = face.readBytes()
+        val dtlBefore = dtl.readBytes()
+        var importerCalls = 0
+        var analyzed: LocalVideo? = null
+        val controller = controller(
+            importer = SwingLabVideoImporter { importerCalls++; testVideo() },
+            engine = engine { video -> analyzed = video; result().copy(sourceVideoId = video.id) }
+        )
+        val older = savedCapture("older", 100L, face, dtl)
+        val newer = savedCapture("newer", 200L, face, dtl)
+
+        controller.setSavedCaptures(listOf(older, newer))
+        controller.selectSavedCapture("newer")
+        controller.analyze()
+
+        assertEquals(listOf("newer", "older"), controller.state.value.savedCaptures.map { it.captureId })
+        assertEquals(face.absolutePath, analyzed?.path)
+        assertEquals(0, importerCalls)
+        val association = controller.state.value.selectedVideo?.savedCapture
+        assertEquals("newer", association?.captureId)
+        assertEquals(dtl.absolutePath, association?.dtlPath)
+        assertEquals(1000.125, association?.faceRecordingStartedAtSeconds!!, 0.0)
+        assertEquals(1000.1, association.dtlRecordingStartedAtSeconds!!, 0.0)
+        assertEquals(1000.125, controller.state.value.result?.sourceRecordingStartedAtSeconds!!, 0.0)
+        assertArrayEquals(faceBefore, face.readBytes())
+        assertArrayEquals(dtlBefore, dtl.readBytes())
+    }
+
+    @Test
+    fun savedCaptureWithoutFaceOnIsRejectedClearly() = runTest {
+        var detectorCalls = 0
+        val controller = controller(engine = engine { detectorCalls++; result() })
+        val missing = SwingLabSavedCapture(
+            captureId = "missing-face",
+            capturedAtMillis = 10L,
+            facePath = "/missing/face.mp4",
+            dtlPath = "/available/dtl.mp4",
+            faceAvailable = false,
+            dtlAvailable = true,
+            faceBytes = 0,
+            dtlBytes = 10
+        )
+
+        controller.setSavedCaptures(listOf(missing))
+        controller.selectSavedCapture("missing-face")
+        controller.analyze()
+
+        assertNull(controller.state.value.selectedVideo)
+        assertTrue(controller.state.value.error.orEmpty().contains("Face-On"))
+        assertEquals(0, detectorCalls)
+    }
+
+    @Test
     fun detectorReceivesImportedVideoWithoutTimestampOrSecondCamera() = runTest {
         val video = testVideo()
         var analyzed: LocalVideo? = null
@@ -163,5 +220,24 @@ class SwingDetectionLabTest {
         backend = "android-mediacodec",
         framesAnalyzed = 100,
         sourceVideoId = "video-hash"
+    )
+
+    private fun savedCapture(
+        id: String,
+        capturedAtMillis: Long,
+        face: File,
+        dtl: File
+    ) = SwingLabSavedCapture(
+        captureId = id,
+        capturedAtMillis = capturedAtMillis,
+        facePath = face.absolutePath,
+        dtlPath = dtl.absolutePath,
+        faceAvailable = true,
+        dtlAvailable = true,
+        faceBytes = face.length(),
+        dtlBytes = dtl.length(),
+        faceDurationSeconds = 12.0,
+        faceRecordingStartedAtSeconds = 1000.125,
+        dtlRecordingStartedAtSeconds = 1000.1
     )
 }

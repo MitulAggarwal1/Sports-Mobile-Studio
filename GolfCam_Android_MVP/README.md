@@ -200,11 +200,17 @@ They do not require physical cameras.
 ## Debug Swing Detection Lab
 
 Debug APKs expose **Settings → GolfCam Developer Tools → Swing Detection Lab**.
-Choose **Select Test Video** to open Android's system document picker; the video
-does not need to belong to the GolfCam capture bank. The selected document is
-copied once to a replaceable private cache file, hashed during the copy, and
-analyzed with the existing `AndroidSwingDetectionEngine`. The source document is
-opened read-only and is never changed.
+The primary list contains locally downloaded captures from the existing Video
+Bank, newest first. Each row reports Face-On/DTL availability, Face-On duration
+when readable, and paired timing metadata status. **Run Detection** reads the
+existing Face-On MP4 directly without copying it and retains the capture ID,
+DTL path, and both recording start timestamps in the selected lab source.
+
+For a video outside GolfCam, choose **External video → Import external video**
+to open Android's system document picker. The selected document is copied once
+to a replaceable private cache file, hashed during the copy, and analyzed with
+the same existing `AndroidSwingDetectionEngine`. The source document is opened
+read-only and is never changed.
 
 The lab reports duration, analysis time, processing ratio, frame count and all
 candidates. Each candidate can be previewed with 0.5 seconds of pre-roll and 0.8

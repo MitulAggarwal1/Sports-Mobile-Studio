@@ -32,16 +32,22 @@ import androidx.media3.ui.PlayerView
 import com.golfcam.app.data.swing.SwingDetectionLabState
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
 import com.golfcam.app.data.swing.SwingLabPreview
+import com.golfcam.app.data.swing.SwingLabSavedCapture
 import com.golfcam.app.data.swing.swingLabResultJson
 import com.golfcam.app.domain.SwingCandidate
 import java.io.File
 import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import kotlin.math.max
 import kotlin.math.roundToLong
 
 @Composable
 fun SwingDetectionLabSection(
     state: SwingDetectionLabState,
+    onRunSavedCapture: (String) -> Unit,
     onSelectVideo: () -> Unit,
     onRunDetection: () -> Unit,
     onPreviewCandidate: (Int) -> Unit,
@@ -60,10 +66,25 @@ fun SwingDetectionLabSection(
                 "Debug-only detector testing with an arbitrary video on this phone.",
                 style = MaterialTheme.typography.bodySmall
             )
-            Button(
+            Text("Saved GolfCam Captures", style = MaterialTheme.typography.titleSmall)
+            if (state.savedCaptures.isEmpty()) {
+                Text("No downloaded GolfCam captures are available.")
+            } else {
+                state.savedCaptures.forEach { capture ->
+                    SavedCaptureLabCard(
+                        capture = capture,
+                        selected = state.selectedVideo?.savedCapture?.captureId == capture.captureId,
+                        busy = state.running || state.importing,
+                        onRun = onRunSavedCapture
+                    )
+                }
+            }
+            HorizontalDivider()
+            Text("External video", style = MaterialTheme.typography.titleSmall)
+            OutlinedButton(
                 onClick = onSelectVideo,
                 enabled = !state.running && !state.importing && !state.pickerOpen
-            ) { Text("Select Test Video") }
+            ) { Text("Import external video") }
             if (state.pickerOpen) Text("Choose a video in the system picker…")
             if (state.importing) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -126,6 +147,47 @@ fun SwingDetectionLabSection(
         }
     }
     state.preview?.let { CandidatePreviewDialog(it, onClosePreview) }
+}
+
+@Composable
+private fun SavedCaptureLabCard(
+    capture: SwingLabSavedCapture,
+    selected: Boolean,
+    busy: Boolean,
+    onRun: (String) -> Unit
+) {
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(formatLabCaptureDate(capture.capturedAtMillis))
+            Text(
+                swingLabCaptureAvailability(capture),
+                style = MaterialTheme.typography.bodySmall
+            )
+            capture.faceDurationSeconds?.let {
+                Text("Face-On duration: ${formatLabSeconds(it)}", style = MaterialTheme.typography.bodySmall)
+            }
+            Text(
+                if (capture.faceRecordingStartedAtSeconds != null &&
+                    capture.dtlRecordingStartedAtSeconds != null
+                ) "Paired timing metadata available" else "Paired timing metadata unavailable",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Button(
+                onClick = { onRun(capture.captureId) },
+                enabled = capture.faceAvailable && !busy
+            ) { Text(if (selected) "Run Detection Again" else "Run Detection") }
+            if (!capture.faceAvailable) {
+                Text(
+                    "Detection disabled: Face-On file is missing or unreadable.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -213,3 +275,16 @@ fun swingLabCandidatePresentation(candidate: SwingCandidate): String = String.fo
 )
 
 private fun formatLabSeconds(value: Double): String = String.format(Locale.US, "%.3f s", value)
+
+private val labCaptureDateFormatter: DateTimeFormatter = DateTimeFormatter
+    .ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+    .withZone(ZoneId.systemDefault())
+
+fun formatLabCaptureDate(timestamp: Long): String =
+    labCaptureDateFormatter.format(Instant.ofEpochMilli(timestamp))
+
+fun swingLabCaptureAvailability(capture: SwingLabSavedCapture): String = when {
+    capture.faceAvailable && capture.dtlAvailable -> "Face-On + DTL"
+    capture.faceAvailable -> "Face-On only · DTL unavailable"
+    else -> "Face-On unavailable"
+}

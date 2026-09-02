@@ -33,6 +33,7 @@ fun SettingsScreen(
     onTestCamera: (CameraRole) -> Unit,
     onRestoreDefaults: () -> Unit,
     onSelectSwingLabVideo: () -> Unit,
+    onRunSwingLabSavedCapture: (String) -> Unit,
     onRunSwingLabDetection: () -> Unit,
     onPreviewSwingLabCandidate: (Int) -> Unit,
     onCloseSwingLabPreview: () -> Unit,
@@ -193,6 +194,7 @@ fun SettingsScreen(
                         Text("GolfCam Developer Tools", style = MaterialTheme.typography.titleMedium)
                         SwingDetectionLabSection(
                             state = swingDetectionLabState,
+                            onRunSavedCapture = onRunSwingLabSavedCapture,
                             onSelectVideo = onSelectSwingLabVideo,
                             onRunDetection = onRunSwingLabDetection,
                             onPreviewCandidate = onPreviewSwingLabCandidate,
