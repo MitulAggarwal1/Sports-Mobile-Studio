@@ -18,7 +18,22 @@ data class SwingLabVideo(
     val displayName: String,
     val localPath: String,
     val byteCount: Long,
-    val mimeType: String?
+    val mimeType: String?,
+    val savedCapture: SwingLabSavedCapture? = null
+)
+
+data class SwingLabSavedCapture(
+    val captureId: String,
+    val capturedAtMillis: Long,
+    val facePath: String?,
+    val dtlPath: String?,
+    val faceAvailable: Boolean,
+    val dtlAvailable: Boolean,
+    val faceBytes: Long,
+    val dtlBytes: Long,
+    val faceDurationSeconds: Double? = null,
+    val faceRecordingStartedAtSeconds: Double? = null,
+    val dtlRecordingStartedAtSeconds: Double? = null
 )
 
 enum class SwingLabDeveloperLabel(val displayName: String) {
@@ -57,6 +72,7 @@ data class SwingLabPreview(
 )
 
 data class SwingDetectionLabState(
+    val savedCaptures: List<SwingLabSavedCapture> = emptyList(),
     val pickerOpen: Boolean = false,
     val importing: Boolean = false,
     val selectedVideo: SwingLabVideo? = null,
@@ -77,6 +93,46 @@ class SwingDetectionLabController(
     private val _state = MutableStateFlow(SwingDetectionLabState())
     val state = _state.asStateFlow()
 
+    fun setSavedCaptures(captures: List<SwingLabSavedCapture>) {
+        _state.update {
+            it.copy(savedCaptures = captures.sortedByDescending(SwingLabSavedCapture::capturedAtMillis))
+        }
+    }
+
+    fun selectSavedCapture(captureId: String) {
+        val capture = _state.value.savedCaptures.firstOrNull { it.captureId == captureId } ?: return
+        if (!capture.faceAvailable || capture.facePath == null) {
+            _state.update {
+                it.copy(
+                    selectedVideo = null,
+                    result = null,
+                    labels = emptyMap(),
+                    containsUndetectedSwing = false,
+                    preview = null,
+                    error = "Face-On video is missing or unreadable for this capture"
+                )
+            }
+            return
+        }
+        _state.update {
+            it.copy(
+                selectedVideo = SwingLabVideo(
+                    id = capture.captureId,
+                    displayName = capture.captureId,
+                    localPath = capture.facePath,
+                    byteCount = capture.faceBytes,
+                    mimeType = "video/mp4",
+                    savedCapture = capture
+                ),
+                result = null,
+                error = null,
+                labels = emptyMap(),
+                containsUndetectedSwing = false,
+                preview = null
+            )
+        }
+    }
+
     fun beginVideoSelection() {
         if (!_state.value.running && !_state.value.importing) {
             _state.update { it.copy(pickerOpen = true, error = null) }
@@ -95,7 +151,19 @@ class SwingDetectionLabController(
         _state.update { it.copy(pickerOpen = false, importing = true, error = null) }
         runCatching { importer.import(sourceId) }
             .onSuccess { video ->
-                _state.value = SwingDetectionLabState(selectedVideo = video)
+                _state.update {
+                    it.copy(
+                        pickerOpen = false,
+                        importing = false,
+                        selectedVideo = video,
+                        running = false,
+                        result = null,
+                        error = null,
+                        labels = emptyMap(),
+                        containsUndetectedSwing = false,
+                        preview = null
+                    )
+                }
             }
             .onFailure { error ->
                 _state.update {
@@ -113,6 +181,13 @@ class SwingDetectionLabController(
         }
         runCatching {
             detectionEngine.analyze(LocalVideo(id = video.id, path = video.localPath))
+                .let { result ->
+                    if (video.savedCapture?.faceRecordingStartedAtSeconds == null) result
+                    else result.copy(
+                        sourceRecordingStartedAtSeconds =
+                            video.savedCapture.faceRecordingStartedAtSeconds
+                    )
+                }
         }.onSuccess { result ->
             _state.update { it.copy(running = false, result = result) }
         }.onFailure { error ->

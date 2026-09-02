@@ -19,6 +19,7 @@ import com.golfcam.app.data.swing.AndroidSwingLabLabelStore
 import com.golfcam.app.data.swing.AndroidSwingLabVideoImporter
 import com.golfcam.app.data.swing.SwingDetectionLabController
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
+import com.golfcam.app.data.swing.SwingLabSavedCapture
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.CameraUnit
 import com.golfcam.app.domain.GolfSession
@@ -825,6 +826,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { swingLabController.analyze() }
     }
 
+    fun runSwingLabSavedCapture(captureId: String) {
+        if (!BuildConfig.DEBUG) return
+        swingLabController.selectSavedCapture(captureId)
+        viewModelScope.launch { swingLabController.analyze() }
+    }
+
     fun previewSwingLabCandidate(candidateIndex: Int) {
         if (BuildConfig.DEBUG) swingLabController.previewCandidate(candidateIndex)
     }
@@ -855,8 +862,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshVideoBank() {
         viewModelScope.launch {
             _videoBankState.update { it.copy(loading = true) }
-            val captures = withContext(Dispatchers.IO) { localCaptureBank.listCaptures() }
+            val (captures, labCaptures) = withContext(Dispatchers.IO) {
+                val listed = localCaptureBank.listCaptures()
+                listed to if (BuildConfig.DEBUG) listed.map(::toSwingLabSavedCapture) else emptyList()
+            }
             _videoBankState.value = VideoBankState(captures = captures)
+            if (BuildConfig.DEBUG) swingLabController.setSavedCaptures(labCaptures)
             val videos = captures.map { capture ->
                 SwingBenchmarkVideo(capture.id, "${capture.id} · Face-On")
             }
@@ -1096,6 +1107,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun repository(value: GolfCamSettings): CameraRepository =
         if (value.operatingMode == OperatingMode.DEMO) DemoCameraRepository()
         else RestCameraRepository(capturesRoot, value, restClientFactory)
+
+    private fun toSwingLabSavedCapture(capture: LocalCapture): SwingLabSavedCapture {
+        val face = runCatching { File(URI(capture.session.faceVideoUrl)) }.getOrNull()
+        val dtl = runCatching { File(URI(capture.session.dtlVideoUrl)) }.getOrNull()
+        val faceAvailable = face?.isFile == true && face.canRead()
+        val dtlAvailable = dtl?.isFile == true && dtl.canRead()
+        return SwingLabSavedCapture(
+            captureId = capture.id,
+            capturedAtMillis = capture.capturedAtMillis,
+            facePath = face?.absolutePath,
+            dtlPath = dtl?.absolutePath,
+            faceAvailable = faceAvailable,
+            dtlAvailable = dtlAvailable,
+            faceBytes = capture.faceBytes,
+            dtlBytes = capture.dtlBytes,
+            faceDurationSeconds = face?.takeIf { faceAvailable }
+                ?.let { runCatching { mp4MetadataReader.durationSeconds(it) }.getOrNull() },
+            faceRecordingStartedAtSeconds = capture.session.faceRecordingStartedAtSeconds,
+            dtlRecordingStartedAtSeconds = capture.session.dtlRecordingStartedAtSeconds
+        )
+    }
 
     private fun userMessage(error: Throwable): String =
         generateSequence(error) { it.cause }.last().message
