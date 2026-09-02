@@ -389,6 +389,97 @@ class SwingDetectionLabTest {
         assertTrue("capture" in controller.state.value.missedSwingCaptureIds)
     }
 
+    @Test
+    fun nextAndPreviousChangePlaybackSourceAndStableIdentity() = runTest {
+        val controller = twoCaptureReviewController()
+        controller.startReview(unlabeledOnly = false)
+
+        val first = swingLabReviewPreview(controller.state.value.reviewSession!!.current!!) { true }
+        controller.skipReviewItem()
+        val second = swingLabReviewPreview(controller.state.value.reviewSession!!.current!!) { true }
+        controller.previousReviewItem()
+        val previous = swingLabReviewPreview(controller.state.value.reviewSession!!.current!!) { true }
+
+        assertEquals("/videos/A-face.mp4", first.localPath)
+        assertEquals("/videos/B-face.mp4", second.localPath)
+        assertTrue(first.stableId != second.stableId)
+        assertEquals(first.stableId, previous.stableId)
+        assertEquals(first.localPath, previous.localPath)
+    }
+
+    @Test
+    fun labelAutoAdvanceLoadsNextCapturePlayback() = runTest {
+        val controller = twoCaptureReviewController()
+        controller.startReview(unlabeledOnly = false)
+        val firstId = controller.state.value.reviewSession!!.current!!.stableId
+
+        controller.labelCurrentReviewItem(SwingLabDeveloperLabel.REAL_SWING)
+
+        val current = controller.state.value.reviewSession!!.current!!
+        assertEquals("B", current.captureId)
+        assertEquals("/videos/B-face.mp4", swingLabReviewPreview(current) { true }.localPath)
+        assertTrue(firstId != current.stableId)
+    }
+
+    @Test
+    fun candidatesInSameCaptureHaveDistinctRangesAndPlayerKeys() = runTest {
+        val controller = controller(
+            engine = engine {
+                result().copy(candidates = listOf(
+                    SwingCandidate(0.2, 1.0, 0.5, 0.7),
+                    SwingCandidate(8.5, 9.8, 9.0, 0.8)
+                ))
+            },
+            batchStore = RecordingBatchStore()
+        )
+        controller.setSavedCaptures(listOf(savedCapture("A", 200L)))
+        controller.analyzeAllSavedCaptures()
+        controller.startReview(unlabeledOnly = false)
+        val first = swingLabReviewPreview(controller.state.value.reviewSession!!.current!!) { true }
+        controller.skipReviewItem()
+        val second = swingLabReviewPreview(controller.state.value.reviewSession!!.current!!) { true }
+
+        assertEquals(0.0, first.startSeconds, 0.0)
+        assertEquals(1.8, first.endSeconds, 0.0)
+        assertEquals(8.0, second.startSeconds, 0.0)
+        assertEquals(10.0, second.endSeconds, 0.0)
+        assertTrue(first.stableId != second.stableId)
+    }
+
+    @Test
+    fun missingCurrentSourceIsUnavailableAndNeverFallsBackToPriorVideo() = runTest {
+        val controller = twoCaptureReviewController()
+        controller.startReview(unlabeledOnly = false)
+        val first = swingLabReviewPreview(controller.state.value.reviewSession!!.current!!) { true }
+        controller.skipReviewItem()
+        val second = swingLabReviewPreview(controller.state.value.reviewSession!!.current!!) {
+            it != "/videos/B-face.mp4"
+        }
+
+        assertTrue(first.available)
+        assertFalse(second.available)
+        assertEquals("/videos/B-face.mp4", second.localPath)
+        assertTrue(second.localPath != first.localPath)
+    }
+
+    @Test
+    fun continueAndReviewFiltersOpenPlaybackForCorrectUnlabeledSource() = runTest {
+        val controller = twoCaptureReviewController()
+        controller.startReview(unlabeledOnly = false)
+        controller.labelCurrentReviewItem(SwingLabDeveloperLabel.NOT_A_SWING)
+        controller.closeReview()
+
+        controller.continueReview()
+        val continued = controller.state.value.reviewSession!!.current!!
+        assertEquals("B", continued.captureId)
+        assertEquals("/videos/B-face.mp4", swingLabReviewPreview(continued) { true }.localPath)
+
+        controller.startReview(unlabeledOnly = false)
+        assertEquals("A", controller.state.value.reviewSession!!.current!!.captureId)
+        controller.startReview(unlabeledOnly = true)
+        assertEquals("B", controller.state.value.reviewSession!!.current!!.captureId)
+    }
+
     private fun controller(
         importer: SwingLabVideoImporter = SwingLabVideoImporter { testVideo() },
         engine: SwingDetectionEngine = engine { result() },
@@ -458,6 +549,24 @@ class SwingDetectionLabTest {
         faceVideoIdentity = "$id-face-identity",
         dtlVideoIdentity = "$id-dtl-identity"
     )
+
+    private suspend fun twoCaptureReviewController(): SwingDetectionLabController {
+        val controller = controller(
+            engine = engine { video ->
+                result().copy(
+                    candidates = listOf(SwingCandidate(2.0, 4.0, 3.0, 0.8)),
+                    sourceVideoId = video.id
+                )
+            },
+            batchStore = RecordingBatchStore()
+        )
+        controller.setSavedCaptures(listOf(
+            savedCapture("B", 100L),
+            savedCapture("A", 200L)
+        ))
+        controller.analyzeAllSavedCaptures()
+        return controller
+    }
 
     private class RecordingBatchStore(
         initial: SwingLabBatchDataset = SwingLabBatchDataset()

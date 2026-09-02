@@ -117,7 +117,17 @@ data class SwingLabReviewItem(
     val detectorConfiguration: String,
     val sourceDurationSeconds: Double,
     val label: SwingLabDeveloperLabel? = null
-)
+) {
+    val stableId: String
+        get() = listOf(
+            captureId,
+            faceVideoIdentity,
+            detectorVersion,
+            candidateIndex.toString(),
+            candidate.startSeconds.toString(),
+            candidate.endSeconds.toString()
+        ).joinToString("|")
+}
 
 data class SwingLabReviewSession(
     val items: List<SwingLabReviewItem>,
@@ -167,7 +177,9 @@ data class SwingLabPreview(
     val candidateIndex: Int,
     val localPath: String,
     val startSeconds: Double,
-    val endSeconds: Double
+    val endSeconds: Double,
+    val stableId: String = "$localPath|$candidateIndex|$startSeconds|$endSeconds",
+    val available: Boolean = true
 )
 
 data class SwingDetectionLabState(
@@ -729,6 +741,21 @@ fun swingLabPreviewBounds(
     val start = (candidate.startSeconds - preRollSeconds).coerceAtLeast(0.0)
     val end = (candidate.endSeconds + postRollSeconds).coerceAtMost(sourceDurationSeconds)
     return start.coerceAtMost(end) to end
+}
+
+fun swingLabReviewPreview(
+    item: SwingLabReviewItem,
+    isReadable: (String) -> Boolean = { path -> File(path).isFile && File(path).canRead() }
+): SwingLabPreview {
+    val bounds = swingLabPreviewBounds(item.candidate, item.sourceDurationSeconds)
+    return SwingLabPreview(
+        candidateIndex = item.candidateIndex,
+        localPath = item.facePath,
+        startSeconds = bounds.first,
+        endSeconds = bounds.second,
+        stableId = item.stableId,
+        available = isReadable(item.facePath)
+    )
 }
 
 class SwingLabImportCache(private val cacheDirectory: File) {

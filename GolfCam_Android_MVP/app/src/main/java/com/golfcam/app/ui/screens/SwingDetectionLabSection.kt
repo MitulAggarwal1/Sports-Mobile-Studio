@@ -1,6 +1,7 @@
 package com.golfcam.app.ui.screens
 
 import android.net.Uri
+import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,10 +18,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -33,8 +36,7 @@ import com.golfcam.app.data.swing.SwingDetectionLabState
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
 import com.golfcam.app.data.swing.SwingLabPreview
 import com.golfcam.app.data.swing.SwingLabSavedCapture
-import com.golfcam.app.data.swing.SwingLabReviewItem
-import com.golfcam.app.data.swing.swingLabPreviewBounds
+import com.golfcam.app.data.swing.swingLabReviewPreview
 import com.golfcam.app.data.swing.swingLabResultJson
 import com.golfcam.app.domain.SwingCandidate
 import java.io.File
@@ -45,6 +47,9 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import kotlin.math.max
 import kotlin.math.roundToLong
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 @Composable
 fun SwingDetectionLabSection(
@@ -272,15 +277,10 @@ private fun SwingLabReviewPanel(
     onMarkMissed: (String) -> Unit
 ) {
     val item = review.current ?: return
-    val bounds = swingLabPreviewBounds(item.candidate, item.sourceDurationSeconds)
+    val preview = swingLabReviewPreview(item)
     Text("Swing Review", style = MaterialTheme.typography.headlineSmall)
     Text("${review.currentIndex + 1} of ${review.items.size}")
-    CandidateVideoPlayer(SwingLabPreview(
-        item.candidateIndex,
-        item.facePath,
-        bounds.first,
-        bounds.second
-    ))
+    key(item.stableId) { CandidateVideoPlayer(preview) }
     Text("Capture: ${formatLabCaptureDate(item.capturedAtMillis)} · ${item.captureId}")
     Text(swingLabCandidatePresentation(item.candidate))
     item.label?.let { Text("Current label: ${it.displayName}") }
@@ -353,8 +353,13 @@ private fun CandidatePreviewDialog(preview: SwingLabPreview, onDismiss: () -> Un
 
 @Composable
 private fun CandidateVideoPlayer(preview: SwingLabPreview) {
+    if (!preview.available) {
+        Text("Video unavailable", color = MaterialTheme.colorScheme.error)
+        return
+    }
     val context = LocalContext.current
-    val player = remember(preview) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val player = remember(preview.stableId) {
         ExoPlayer.Builder(context).build().apply {
             val startMs = (preview.startSeconds * 1_000.0).roundToLong()
             val endMs = max(startMs + 1L, (preview.endSeconds * 1_000.0).roundToLong())
@@ -373,10 +378,35 @@ private fun CandidateVideoPlayer(preview: SwingLabPreview) {
             playWhenReady = true
         }
     }
-    DisposableEffect(player) { onDispose { player.release() } }
+    LaunchedEffect(preview.stableId) {
+        Log.d(
+            "GolfCamSwingLab",
+            "Swing review item changed: capture/candidate=${preview.stableId.substringBefore('|')}" +
+                "/${preview.candidateIndex}, source=${File(preview.localPath).name}, " +
+                "preview=${preview.startSeconds}-${preview.endSeconds}"
+        )
+    }
+    DisposableEffect(player, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> player.play()
+                Lifecycle.Event.ON_PAUSE -> player.pause()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            player.stop()
+            player.release()
+        }
+    }
     AndroidView(
         modifier = Modifier.fillMaxWidth().height(360.dp),
-        factory = { PlayerView(it).apply { this.player = player } }
+        factory = { PlayerView(it).apply { this.player = player } },
+        update = { view ->
+            if (view.player !== player) view.player = player
+        }
     )
 }
 
