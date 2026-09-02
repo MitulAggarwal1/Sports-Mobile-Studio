@@ -9,9 +9,12 @@ import java.io.InputStream
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class SwingLabVideo(
     val id: String,
@@ -33,14 +36,110 @@ data class SwingLabSavedCapture(
     val dtlBytes: Long,
     val faceDurationSeconds: Double? = null,
     val faceRecordingStartedAtSeconds: Double? = null,
-    val dtlRecordingStartedAtSeconds: Double? = null
+    val dtlRecordingStartedAtSeconds: Double? = null,
+    val faceVideoIdentity: String? = null,
+    val dtlVideoIdentity: String? = null
 )
 
 enum class SwingLabDeveloperLabel(val displayName: String) {
     REAL_SWING("Real swing"),
     PRACTICE_SWING("Practice swing"),
+    PARTIAL_SWING("Partial / half swing"),
     NOT_A_SWING("Not a swing"),
+    BAD_DETECTION("Bad detection"),
     CONTAINS_UNDETECTED_SWING("No swing detected, but video contains a swing")
+}
+
+data class SwingLabCachedAnalysis(
+    val captureId: String,
+    val capturedAtMillis: Long,
+    val faceVideoIdentity: String,
+    val dtlVideoIdentity: String?,
+    val facePath: String,
+    val dtlPath: String?,
+    val faceRecordingStartedAtSeconds: Double?,
+    val dtlRecordingStartedAtSeconds: Double?,
+    val detectorVersion: String,
+    val detectorConfiguration: String,
+    val sourceDurationSeconds: Double,
+    val candidates: List<SwingCandidate>,
+    val analysisTimestamp: String,
+    val analysisDurationSeconds: Double,
+    val backend: String,
+    val framesAnalyzed: Int
+)
+
+data class SwingLabReviewDecision(
+    val captureId: String,
+    val faceVideoIdentity: String,
+    val candidateIndex: Int,
+    val candidateStartSeconds: Double,
+    val candidateEndSeconds: Double,
+    val peakMotionSeconds: Double,
+    val score: Double,
+    val label: String,
+    val detectorVersion: String,
+    val detectorConfiguration: String,
+    val labeledAt: String
+)
+
+data class SwingLabMissedSwing(
+    val captureId: String,
+    val faceVideoIdentity: String,
+    val detectorVersion: String,
+    val detectorConfiguration: String,
+    val missedSwing: Boolean,
+    val labeledAt: String
+)
+
+data class SwingLabBatchDataset(
+    val analyses: List<SwingLabCachedAnalysis> = emptyList(),
+    val decisions: List<SwingLabReviewDecision> = emptyList(),
+    val missedSwings: List<SwingLabMissedSwing> = emptyList()
+)
+
+interface SwingLabBatchStore {
+    suspend fun load(): SwingLabBatchDataset
+    suspend fun save(dataset: SwingLabBatchDataset)
+}
+
+data class SwingLabReviewItem(
+    val captureId: String,
+    val capturedAtMillis: Long,
+    val candidateIndex: Int,
+    val candidate: SwingCandidate,
+    val faceVideoIdentity: String,
+    val facePath: String,
+    val dtlPath: String?,
+    val faceRecordingStartedAtSeconds: Double?,
+    val dtlRecordingStartedAtSeconds: Double?,
+    val detectorVersion: String,
+    val detectorConfiguration: String,
+    val sourceDurationSeconds: Double,
+    val label: SwingLabDeveloperLabel? = null
+)
+
+data class SwingLabReviewSession(
+    val items: List<SwingLabReviewItem>,
+    val currentIndex: Int
+) {
+    val current: SwingLabReviewItem? get() = items.getOrNull(currentIndex)
+}
+
+data class SwingLabBatchProgress(
+    val processed: Int,
+    val total: Int,
+    val currentCaptureId: String?,
+    val candidatesFound: Int,
+    val cancelled: Boolean = false
+)
+
+data class SwingLabProgressCounts(
+    val analyzedCaptures: Int = 0,
+    val detectedCandidates: Int = 0,
+    val reviewed: Int = 0
+) {
+    val remaining: Int get() = (detectedCandidates - reviewed).coerceAtLeast(0)
 }
 
 data class SwingLabLabelRecord(
@@ -81,21 +180,230 @@ data class SwingDetectionLabState(
     val error: String? = null,
     val labels: Map<Int, SwingLabDeveloperLabel> = emptyMap(),
     val containsUndetectedSwing: Boolean = false,
-    val preview: SwingLabPreview? = null
+    val preview: SwingLabPreview? = null,
+    val batchRunning: Boolean = false,
+    val batchProgress: SwingLabBatchProgress? = null,
+    val progressCounts: SwingLabProgressCounts = SwingLabProgressCounts(),
+    val analyzedCaptureIds: Set<String> = emptySet(),
+    val missedSwingCaptureIds: Set<String> = emptySet(),
+    val reviewSession: SwingLabReviewSession? = null,
+    val persistenceError: String? = null
 )
 
 class SwingDetectionLabController(
     private val importer: SwingLabVideoImporter,
     private val detectionEngine: SwingDetectionEngine,
     private val labelStore: SwingLabLabelStore,
+    private val batchStore: SwingLabBatchStore = InMemorySwingLabBatchStore(),
     private val now: () -> String = { Instant.now().toString() }
 ) {
     private val _state = MutableStateFlow(SwingDetectionLabState())
     val state = _state.asStateFlow()
+    private val datasetMutex = Mutex()
+    private var dataset = SwingLabBatchDataset()
+    private var datasetLoaded = false
+
+    suspend fun loadPersistedData() = datasetMutex.withLock {
+        if (!datasetLoaded) {
+            dataset = batchStore.load()
+            datasetLoaded = true
+            publishDatasetState()
+        }
+    }
 
     fun setSavedCaptures(captures: List<SwingLabSavedCapture>) {
         _state.update {
             it.copy(savedCaptures = captures.sortedByDescending(SwingLabSavedCapture::capturedAtMillis))
+        }
+    }
+
+    suspend fun analyzeAllSavedCaptures() {
+        loadPersistedData()
+        val captures = _state.value.savedCaptures
+        if (_state.value.batchRunning || captures.isEmpty()) return
+        _state.update {
+            it.copy(
+                batchRunning = true,
+                batchProgress = SwingLabBatchProgress(0, captures.size, null, 0),
+                error = null,
+                persistenceError = null
+            )
+        }
+        var processed = 0
+        var found = 0
+        try {
+            captures.forEach { capture ->
+                _state.update {
+                    it.copy(batchProgress = SwingLabBatchProgress(
+                        processed,
+                        captures.size,
+                        capture.captureId,
+                        found
+                    ))
+                }
+                if (capture.faceAvailable && capture.facePath != null &&
+                    capture.faceVideoIdentity != null
+                ) {
+                    val cached = dataset.analyses.firstOrNull { it.matches(capture) }
+                    val analysis = cached ?: analyzeSavedCapture(capture)
+                    found += analysis.candidates.size
+                    if (cached == null) {
+                        datasetMutex.withLock {
+                            dataset = dataset.copy(
+                                analyses = dataset.analyses
+                                    .filterNot { it.captureId == capture.captureId } + analysis
+                            )
+                            batchStore.save(dataset)
+                            publishDatasetState()
+                        }
+                    }
+                }
+                processed++
+                _state.update {
+                    it.copy(batchProgress = SwingLabBatchProgress(
+                        processed,
+                        captures.size,
+                        capture.captureId,
+                        found
+                    ))
+                }
+            }
+            _state.update { it.copy(batchRunning = false) }
+        } catch (cancelled: CancellationException) {
+            _state.update {
+                it.copy(
+                    batchRunning = false,
+                    batchProgress = SwingLabBatchProgress(
+                        processed,
+                        captures.size,
+                        null,
+                        found,
+                        cancelled = true
+                    )
+                )
+            }
+            throw cancelled
+        } catch (error: Throwable) {
+            _state.update {
+                it.copy(batchRunning = false, error = error.message ?: "Batch analysis failed")
+            }
+        }
+    }
+
+    suspend fun startReview(unlabeledOnly: Boolean) {
+        loadPersistedData()
+        val items = reviewItems()
+        val startIndex = if (unlabeledOnly) items.indexOfFirst { it.label == null } else 0
+        _state.update {
+            it.copy(
+                reviewSession = if (items.isEmpty() || startIndex < 0) null
+                    else SwingLabReviewSession(items, startIndex),
+                persistenceError = null
+            )
+        }
+    }
+
+    suspend fun continueReview() = startReview(unlabeledOnly = true)
+
+    fun closeReview() {
+        _state.update { it.copy(reviewSession = null, persistenceError = null) }
+    }
+
+    fun previousReviewItem() {
+        _state.update { current ->
+            val review = current.reviewSession ?: return@update current
+            current.copy(reviewSession = review.copy(
+                currentIndex = (review.currentIndex - 1).coerceAtLeast(0)
+            ))
+        }
+    }
+
+    fun skipReviewItem() {
+        _state.update { current ->
+            val review = current.reviewSession ?: return@update current
+            val next = (review.currentIndex + 1).takeIf { it < review.items.size }
+            current.copy(reviewSession = next?.let { review.copy(currentIndex = it) })
+        }
+    }
+
+    suspend fun labelCurrentReviewItem(label: SwingLabDeveloperLabel) {
+        require(label != SwingLabDeveloperLabel.CONTAINS_UNDETECTED_SWING)
+        loadPersistedData()
+        val review = _state.value.reviewSession ?: return
+        val item = review.current ?: return
+        val decision = SwingLabReviewDecision(
+            item.captureId,
+            item.faceVideoIdentity,
+            item.candidateIndex,
+            item.candidate.startSeconds,
+            item.candidate.endSeconds,
+            item.candidate.peakMotionSeconds,
+            item.candidate.score,
+            label.name,
+            item.detectorVersion,
+            item.detectorConfiguration,
+            now()
+        )
+        datasetMutex.withLock {
+            val updated = dataset.copy(
+                decisions = dataset.decisions.filterNot {
+                    it.captureId == item.captureId &&
+                        it.faceVideoIdentity == item.faceVideoIdentity &&
+                        it.candidateIndex == item.candidateIndex &&
+                        it.detectorVersion == item.detectorVersion &&
+                        it.detectorConfiguration == item.detectorConfiguration
+                } + decision
+            )
+            try {
+                batchStore.save(updated)
+            } catch (error: Throwable) {
+                _state.update {
+                    it.copy(persistenceError = error.message ?: "Could not save label")
+                }
+                return
+            }
+            dataset = updated
+            publishDatasetState()
+        }
+        val updatedItems = review.items.mapIndexed { index, existing ->
+            if (index == review.currentIndex) existing.copy(label = label) else existing
+        }
+        val next = updatedItems.indices.firstOrNull { index ->
+            index > review.currentIndex && updatedItems[index].label == null
+        } ?: updatedItems.indices.firstOrNull { index -> updatedItems[index].label == null }
+        _state.update {
+            it.copy(
+                reviewSession = next?.let { SwingLabReviewSession(updatedItems, it) },
+                persistenceError = null
+            )
+        }
+    }
+
+    suspend fun markMissedSwing(captureId: String) {
+        loadPersistedData()
+        val analysis = dataset.analyses.firstOrNull { it.captureId == captureId } ?: return
+        val marker = SwingLabMissedSwing(
+            captureId,
+            analysis.faceVideoIdentity,
+            analysis.detectorVersion,
+            analysis.detectorConfiguration,
+            true,
+            now()
+        )
+        datasetMutex.withLock {
+            val updated = dataset.copy(
+                missedSwings = dataset.missedSwings.filterNot { it.captureId == captureId } + marker
+            )
+            try {
+                batchStore.save(updated)
+            } catch (error: Throwable) {
+                _state.update {
+                    it.copy(persistenceError = error.message ?: "Could not save missed-swing label")
+                }
+                return
+            }
+            dataset = updated
+            publishDatasetState()
         }
     }
 
@@ -263,6 +571,117 @@ class SwingDetectionLabController(
         return swingLabResultJson(video, result, current.labels, current.containsUndetectedSwing)
     }
 
+    private suspend fun analyzeSavedCapture(capture: SwingLabSavedCapture): SwingLabCachedAnalysis {
+        val facePath = requireNotNull(capture.facePath)
+        val identity = requireNotNull(capture.faceVideoIdentity)
+        val result = detectionEngine.analyze(
+            LocalVideo(
+                id = capture.captureId,
+                path = facePath,
+                recordingStartedAtSeconds = capture.faceRecordingStartedAtSeconds
+            )
+        )
+        return SwingLabCachedAnalysis(
+            captureId = capture.captureId,
+            capturedAtMillis = capture.capturedAtMillis,
+            faceVideoIdentity = identity,
+            dtlVideoIdentity = capture.dtlVideoIdentity,
+            facePath = facePath,
+            dtlPath = capture.dtlPath,
+            faceRecordingStartedAtSeconds = capture.faceRecordingStartedAtSeconds,
+            dtlRecordingStartedAtSeconds = capture.dtlRecordingStartedAtSeconds,
+            detectorVersion = SWING_LAB_DETECTOR_VERSION,
+            detectorConfiguration = SWING_LAB_DETECTOR_CONFIGURATION,
+            sourceDurationSeconds = result.sourceDurationSeconds,
+            candidates = result.candidates,
+            analysisTimestamp = now(),
+            analysisDurationSeconds = result.analysisDurationSeconds,
+            backend = result.backend,
+            framesAnalyzed = result.framesAnalyzed
+        )
+    }
+
+    private fun SwingLabCachedAnalysis.matches(capture: SwingLabSavedCapture): Boolean =
+        captureId == capture.captureId &&
+            faceVideoIdentity == capture.faceVideoIdentity &&
+            detectorVersion == SWING_LAB_DETECTOR_VERSION &&
+            detectorConfiguration == SWING_LAB_DETECTOR_CONFIGURATION
+
+    private fun reviewItems(): List<SwingLabReviewItem> = currentAnalyses()
+        .sortedByDescending(SwingLabCachedAnalysis::capturedAtMillis)
+        .flatMap { analysis ->
+            analysis.candidates.mapIndexed { index, candidate ->
+                val decision = dataset.decisions.lastOrNull {
+                    it.captureId == analysis.captureId &&
+                        it.faceVideoIdentity == analysis.faceVideoIdentity &&
+                        it.candidateIndex == index &&
+                        it.detectorVersion == analysis.detectorVersion &&
+                        it.detectorConfiguration == analysis.detectorConfiguration
+                }
+                SwingLabReviewItem(
+                    captureId = analysis.captureId,
+                    capturedAtMillis = analysis.capturedAtMillis,
+                    candidateIndex = index,
+                    candidate = candidate,
+                    faceVideoIdentity = analysis.faceVideoIdentity,
+                    facePath = analysis.facePath,
+                    dtlPath = analysis.dtlPath,
+                    faceRecordingStartedAtSeconds = analysis.faceRecordingStartedAtSeconds,
+                    dtlRecordingStartedAtSeconds = analysis.dtlRecordingStartedAtSeconds,
+                    detectorVersion = analysis.detectorVersion,
+                    detectorConfiguration = analysis.detectorConfiguration,
+                    sourceDurationSeconds = analysis.sourceDurationSeconds,
+                    label = decision?.label?.let {
+                        runCatching { SwingLabDeveloperLabel.valueOf(it) }.getOrNull()
+                    }
+                )
+            }
+        }
+
+    private fun currentAnalyses() = dataset.analyses.filter {
+        it.detectorVersion == SWING_LAB_DETECTOR_VERSION &&
+            it.detectorConfiguration == SWING_LAB_DETECTOR_CONFIGURATION
+    }
+
+    private fun publishDatasetState() {
+        val analyses = currentAnalyses()
+        val candidateCount = analyses.sumOf { it.candidates.size }
+        val validKeys = analyses.flatMap { analysis ->
+            analysis.candidates.indices.map { index ->
+                SwingLabReviewKey(
+                    analysis.captureId,
+                    analysis.faceVideoIdentity,
+                    index,
+                    analysis.detectorVersion,
+                    analysis.detectorConfiguration
+                )
+            }
+        }.toSet()
+        val reviewed = dataset.decisions.map {
+            SwingLabReviewKey(
+                it.captureId,
+                it.faceVideoIdentity,
+                it.candidateIndex,
+                it.detectorVersion,
+                it.detectorConfiguration
+            )
+        }.toSet().count { it in validKeys }
+        _state.update {
+            it.copy(
+                progressCounts = SwingLabProgressCounts(analyses.size, candidateCount, reviewed),
+                analyzedCaptureIds = analyses.mapTo(linkedSetOf()) { it.captureId },
+                missedSwingCaptureIds = dataset.missedSwings
+                    .filter { missed -> analyses.any {
+                        it.captureId == missed.captureId &&
+                            it.faceVideoIdentity == missed.faceVideoIdentity &&
+                            it.detectorVersion == missed.detectorVersion &&
+                            it.detectorConfiguration == missed.detectorConfiguration
+                    } }
+                    .mapTo(linkedSetOf()) { it.captureId }
+            )
+        }
+    }
+
     private fun labelRecord(
         video: SwingLabVideo,
         result: SwingDetectionResult,
@@ -281,6 +700,24 @@ class SwingDetectionLabController(
         createdAt = now()
     )
 }
+
+class InMemorySwingLabBatchStore(
+    initial: SwingLabBatchDataset = SwingLabBatchDataset()
+) : SwingLabBatchStore {
+    private var dataset = initial
+    override suspend fun load(): SwingLabBatchDataset = dataset
+    override suspend fun save(dataset: SwingLabBatchDataset) {
+        this.dataset = dataset
+    }
+}
+
+private data class SwingLabReviewKey(
+    val captureId: String,
+    val faceVideoIdentity: String,
+    val candidateIndex: Int,
+    val detectorVersion: String,
+    val detectorConfiguration: String
+)
 
 fun swingLabPreviewBounds(
     candidate: SwingCandidate,

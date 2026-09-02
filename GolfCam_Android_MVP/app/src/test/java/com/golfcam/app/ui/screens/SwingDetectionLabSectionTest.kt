@@ -1,6 +1,7 @@
 package com.golfcam.app.ui.screens
 
 import com.golfcam.app.data.swing.SwingLabSavedCapture
+import com.golfcam.app.data.swing.SwingLabDeveloperLabel
 import com.golfcam.app.domain.SwingCandidate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,5 +36,20 @@ class SwingDetectionLabSectionTest {
             swingLabCaptureAvailability(capture(true, false))
         )
         assertEquals("Face-On unavailable", swingLabCaptureAvailability(capture(false, true)))
+    }
+
+    @Test
+    fun reviewHasFiveOneTapLabelsAndNoSaveAction() {
+        assertEquals(
+            listOf(
+                SwingLabDeveloperLabel.REAL_SWING,
+                SwingLabDeveloperLabel.PRACTICE_SWING,
+                SwingLabDeveloperLabel.PARTIAL_SWING,
+                SwingLabDeveloperLabel.NOT_A_SWING,
+                SwingLabDeveloperLabel.BAD_DETECTION
+            ),
+            swingLabCandidateLabels()
+        )
+        assertTrue(swingLabCandidateLabels().none { it.displayName.contains("save", true) })
     }
 }

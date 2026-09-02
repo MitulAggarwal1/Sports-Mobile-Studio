@@ -128,6 +128,18 @@ class MainActivity : ComponentActivity() {
                         viewModel.beginSwingLabVideoSelection()
                         swingVideoPicker.launch(arrayOf("video/*"))
                     },
+                    onAnalyzeAllSwingLabCaptures = viewModel::analyzeAllSwingLabCaptures,
+                    onCancelSwingLabBatch = viewModel::cancelSwingLabBatch,
+                    onContinueSwingLabReview = viewModel::continueSwingLabReview,
+                    onReviewAllSwingLabCandidates = viewModel::reviewAllSwingLabCandidates,
+                    onReviewUnlabeledSwingLabCandidates =
+                        viewModel::reviewUnlabeledSwingLabCandidates,
+                    onPreviousSwingLabReviewItem = viewModel::previousSwingLabReviewItem,
+                    onSkipSwingLabReviewItem = viewModel::skipSwingLabReviewItem,
+                    onCloseSwingLabReview = viewModel::closeSwingLabReview,
+                    onLabelCurrentSwingLabReviewItem =
+                        viewModel::labelCurrentSwingLabReviewItem,
+                    onMarkSwingLabMissedSwing = viewModel::markSwingLabMissedSwing,
                     onRunSwingLabSavedCapture = viewModel::runSwingLabSavedCapture,
                     onRunSwingLabDetection = viewModel::runSwingLabDetection,
                     onPreviewSwingLabCandidate = viewModel::previewSwingLabCandidate,

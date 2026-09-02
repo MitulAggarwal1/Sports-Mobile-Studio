@@ -33,6 +33,8 @@ import com.golfcam.app.data.swing.SwingDetectionLabState
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
 import com.golfcam.app.data.swing.SwingLabPreview
 import com.golfcam.app.data.swing.SwingLabSavedCapture
+import com.golfcam.app.data.swing.SwingLabReviewItem
+import com.golfcam.app.data.swing.swingLabPreviewBounds
 import com.golfcam.app.data.swing.swingLabResultJson
 import com.golfcam.app.domain.SwingCandidate
 import java.io.File
@@ -47,6 +49,16 @@ import kotlin.math.roundToLong
 @Composable
 fun SwingDetectionLabSection(
     state: SwingDetectionLabState,
+    onAnalyzeAll: () -> Unit,
+    onCancelBatch: () -> Unit,
+    onContinueReview: () -> Unit,
+    onReviewAll: () -> Unit,
+    onReviewUnlabeled: () -> Unit,
+    onPreviousReview: () -> Unit,
+    onSkipReview: () -> Unit,
+    onCloseReview: () -> Unit,
+    onLabelReviewItem: (SwingLabDeveloperLabel) -> Unit,
+    onMarkCaptureMissedSwing: (String) -> Unit,
     onRunSavedCapture: (String) -> Unit,
     onSelectVideo: () -> Unit,
     onRunDetection: () -> Unit,
@@ -63,9 +75,51 @@ fun SwingDetectionLabSection(
         ) {
             Text("Swing Detection Lab", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Debug-only detector testing with an arbitrary video on this phone.",
+                "Debug-only batch analysis and validation dataset review.",
                 style = MaterialTheme.typography.bodySmall
             )
+            state.reviewSession?.let { review ->
+                SwingLabReviewPanel(
+                    review = review,
+                    persistenceError = state.persistenceError,
+                    onPrevious = onPreviousReview,
+                    onSkip = onSkipReview,
+                    onClose = onCloseReview,
+                    onLabel = onLabelReviewItem,
+                    onMarkMissed = onMarkCaptureMissedSwing
+                )
+                return@Column
+            }
+            val counts = state.progressCounts
+            Text("Analyzed captures: ${counts.analyzedCaptures}")
+            Text("Detected candidates: ${counts.detectedCandidates}")
+            Text("Reviewed: ${counts.reviewed}")
+            Text("Remaining: ${counts.remaining}")
+            Button(
+                onClick = onAnalyzeAll,
+                enabled = state.savedCaptures.isNotEmpty() && !state.batchRunning
+            ) { Text("Analyze All Saved Captures") }
+            state.batchProgress?.let { progress ->
+                Text("Analyzing ${progress.processed} / ${progress.total}")
+                progress.currentCaptureId?.let { Text("Current capture: $it") }
+                Text("Candidates found: ${progress.candidatesFound}")
+                if (progress.cancelled) Text("Batch analysis cancelled")
+            }
+            if (state.batchRunning) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                OutlinedButton(onClick = onCancelBatch) { Text("Cancel Analysis") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onContinueReview, enabled = counts.remaining > 0) {
+                    Text("Continue Review")
+                }
+                OutlinedButton(onClick = onReviewAll, enabled = counts.detectedCandidates > 0) {
+                    Text("Review All")
+                }
+            }
+            OutlinedButton(onClick = onReviewUnlabeled, enabled = counts.remaining > 0) {
+                Text("Review Unlabeled")
+            }
             Text("Saved GolfCam Captures", style = MaterialTheme.typography.titleSmall)
             if (state.savedCaptures.isEmpty()) {
                 Text("No downloaded GolfCam captures are available.")
@@ -75,6 +129,9 @@ fun SwingDetectionLabSection(
                         capture = capture,
                         selected = state.selectedVideo?.savedCapture?.captureId == capture.captureId,
                         busy = state.running || state.importing,
+                        analyzed = capture.captureId in state.analyzedCaptureIds,
+                        missedSwing = capture.captureId in state.missedSwingCaptureIds,
+                        onMarkMissed = onMarkCaptureMissedSwing,
                         onRun = onRunSavedCapture
                     )
                 }
@@ -154,6 +211,9 @@ private fun SavedCaptureLabCard(
     capture: SwingLabSavedCapture,
     selected: Boolean,
     busy: Boolean,
+    analyzed: Boolean,
+    missedSwing: Boolean,
+    onMarkMissed: (String) -> Unit,
     onRun: (String) -> Unit
 ) {
     ElevatedCard(Modifier.fillMaxWidth()) {
@@ -186,7 +246,59 @@ private fun SavedCaptureLabCard(
                     style = MaterialTheme.typography.bodySmall
                 )
             }
+            if (analyzed) {
+                OutlinedButton(
+                    onClick = { onMarkMissed(capture.captureId) },
+                    enabled = !missedSwing
+                ) {
+                    Text(
+                        if (missedSwing) "Missed real swing recorded"
+                        else "Detector missed a real swing in this video"
+                    )
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun SwingLabReviewPanel(
+    review: com.golfcam.app.data.swing.SwingLabReviewSession,
+    persistenceError: String?,
+    onPrevious: () -> Unit,
+    onSkip: () -> Unit,
+    onClose: () -> Unit,
+    onLabel: (SwingLabDeveloperLabel) -> Unit,
+    onMarkMissed: (String) -> Unit
+) {
+    val item = review.current ?: return
+    val bounds = swingLabPreviewBounds(item.candidate, item.sourceDurationSeconds)
+    Text("Swing Review", style = MaterialTheme.typography.headlineSmall)
+    Text("${review.currentIndex + 1} of ${review.items.size}")
+    CandidateVideoPlayer(SwingLabPreview(
+        item.candidateIndex,
+        item.facePath,
+        bounds.first,
+        bounds.second
+    ))
+    Text("Capture: ${formatLabCaptureDate(item.capturedAtMillis)} · ${item.captureId}")
+    Text(swingLabCandidatePresentation(item.candidate))
+    item.label?.let { Text("Current label: ${it.displayName}") }
+    persistenceError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    swingLabCandidateLabels().forEach { label ->
+            Button(onClick = { onLabel(label) }, modifier = Modifier.fillMaxWidth()) {
+                Text(label.displayName)
+            }
+        }
+    OutlinedButton(onClick = { onMarkMissed(item.captureId) }) {
+        Text("Detector missed a real swing in this video")
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = onPrevious, enabled = review.currentIndex > 0) {
+            Text("Previous")
+        }
+        OutlinedButton(onClick = onSkip) { Text("Next / Skip") }
+        OutlinedButton(onClick = onClose) { Text("Close Review") }
     }
 }
 
@@ -208,9 +320,7 @@ private fun CandidateLabCard(
             OutlinedButton(onClick = { onPreviewCandidate(index) }) {
                 Text("Preview Candidate")
             }
-            SwingLabDeveloperLabel.entries
-                .filter { it != SwingLabDeveloperLabel.CONTAINS_UNDETECTED_SWING }
-                .forEach { label ->
+            swingLabCandidateLabels().forEach { label ->
                     OutlinedButton(
                         onClick = { onLabelCandidate(index, label) },
                         enabled = selectedLabel != label
@@ -224,6 +334,25 @@ private fun CandidateLabCard(
 
 @Composable
 private fun CandidatePreviewDialog(preview: SwingLabPreview, onDismiss: () -> Unit) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        ElevatedCard(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    "Candidate ${preview.candidateIndex + 1}: " +
+                        "${formatLabSeconds(preview.startSeconds)}–${formatLabSeconds(preview.endSeconds)}"
+                )
+                CandidateVideoPlayer(preview)
+                Button(onClick = onDismiss) { Text("Close Preview") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CandidateVideoPlayer(preview: SwingLabPreview) {
     val context = LocalContext.current
     val player = remember(preview) {
         ExoPlayer.Builder(context).build().apply {
@@ -245,24 +374,10 @@ private fun CandidatePreviewDialog(preview: SwingLabPreview, onDismiss: () -> Un
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        ElevatedCard(Modifier.fillMaxWidth()) {
-            Column(
-                Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    "Candidate ${preview.candidateIndex + 1}: " +
-                        "${formatLabSeconds(preview.startSeconds)}–${formatLabSeconds(preview.endSeconds)}"
-                )
-                AndroidView(
-                    modifier = Modifier.fillMaxWidth().height(360.dp),
-                    factory = { PlayerView(it).apply { this.player = player } }
-                )
-                Button(onClick = onDismiss) { Text("Close Preview") }
-            }
-        }
-    }
+    AndroidView(
+        modifier = Modifier.fillMaxWidth().height(360.dp),
+        factory = { PlayerView(it).apply { this.player = player } }
+    )
 }
 
 fun swingLabCandidatePresentation(candidate: SwingCandidate): String = String.format(
@@ -288,3 +403,8 @@ fun swingLabCaptureAvailability(capture: SwingLabSavedCapture): String = when {
     capture.faceAvailable -> "Face-On only · DTL unavailable"
     else -> "Face-On unavailable"
 }
+
+fun swingLabCandidateLabels(): List<SwingLabDeveloperLabel> =
+    SwingLabDeveloperLabel.entries.filter {
+        it != SwingLabDeveloperLabel.CONTAINS_UNDETECTED_SWING
+    }

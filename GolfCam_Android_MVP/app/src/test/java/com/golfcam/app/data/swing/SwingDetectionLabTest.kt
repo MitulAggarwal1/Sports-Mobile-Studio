@@ -8,6 +8,8 @@ import com.golfcam.app.domain.SwingDetectionResult
 import java.io.File
 import kotlin.io.path.createTempDirectory
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -193,11 +195,211 @@ class SwingDetectionLabTest {
         assertNull(controller.state.value.result)
     }
 
+    @Test
+    fun analyzeAllRunsNewestFirstSequentiallyAndBuildsOneItemPerCandidate() = runTest {
+        val order = mutableListOf<String>()
+        var active = 0
+        var maximumActive = 0
+        val store = RecordingBatchStore()
+        val controller = controller(
+            engine = engine { video ->
+                active++
+                maximumActive = maxOf(maximumActive, active)
+                order += video.id
+                active--
+                result().copy(
+                    candidates = if (video.id == "newer") listOf(
+                        SwingCandidate(1.0, 2.0, 1.5, 0.7),
+                        SwingCandidate(3.0, 4.0, 3.5, 0.8)
+                    ) else listOf(SwingCandidate(5.0, 6.0, 5.5, 0.9)),
+                    sourceVideoId = video.id
+                )
+            },
+            batchStore = store
+        )
+        controller.setSavedCaptures(listOf(
+            savedCapture("older", 100L),
+            savedCapture("newer", 200L)
+        ))
+
+        controller.analyzeAllSavedCaptures()
+        controller.startReview(unlabeledOnly = false)
+
+        assertEquals(listOf("newer", "older"), order)
+        assertEquals(1, maximumActive)
+        assertEquals(2, controller.state.value.progressCounts.analyzedCaptures)
+        assertEquals(3, controller.state.value.progressCounts.detectedCandidates)
+        assertEquals(3, controller.state.value.reviewSession?.items?.size)
+        assertEquals(listOf(0, 1), controller.state.value.reviewSession?.items
+            ?.filter { it.captureId == "newer" }?.map { it.candidateIndex })
+        assertEquals("/videos/newer-dtl.mp4", store.dataset.analyses
+            .first { it.captureId == "newer" }.dtlPath)
+    }
+
+    @Test
+    fun completedAnalysisIsCachedButStaleDetectorMetadataForcesReanalysis() = runTest {
+        var calls = 0
+        val store = RecordingBatchStore()
+        val controller = controller(
+            engine = engine { video -> calls++; result().copy(sourceVideoId = video.id) },
+            batchStore = store
+        )
+        val capture = savedCapture("capture", 100L)
+        controller.setSavedCaptures(listOf(capture))
+
+        controller.analyzeAllSavedCaptures()
+        controller.analyzeAllSavedCaptures()
+        controller.startReview(unlabeledOnly = false)
+        controller.labelCurrentReviewItem(SwingLabDeveloperLabel.REAL_SWING)
+
+        assertEquals(1, calls)
+        assertEquals(1, store.dataset.analyses.size)
+
+        val staleStore = RecordingBatchStore(
+            store.dataset.copy(
+                analyses = store.dataset.analyses.map { it.copy(detectorVersion = "old-version") },
+                decisions = store.dataset.decisions.map { it.copy(detectorVersion = "old-version") }
+            )
+        )
+        val staleController = controller(
+            engine = engine { video -> calls++; result().copy(sourceVideoId = video.id) },
+            batchStore = staleStore
+        )
+        staleController.setSavedCaptures(listOf(capture))
+        staleController.analyzeAllSavedCaptures()
+        staleController.startReview(unlabeledOnly = false)
+
+        assertEquals(2, calls)
+        assertEquals(SWING_LAB_DETECTOR_VERSION, staleStore.dataset.analyses.single().detectorVersion)
+        assertNull(staleController.state.value.reviewSession?.current?.label)
+        assertEquals(0, staleController.state.value.progressCounts.reviewed)
+    }
+
+    @Test
+    fun batchCancellationStopsBeforeNextCaptureAndKeepsProgress() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var calls = 0
+        val controller = controller(
+            engine = engine {
+                calls++
+                entered.complete(Unit)
+                release.await()
+                result()
+            },
+            batchStore = RecordingBatchStore()
+        )
+        controller.setSavedCaptures(listOf(
+            savedCapture("newer", 200L),
+            savedCapture("older", 100L)
+        ))
+        val job = async { controller.analyzeAllSavedCaptures() }
+        entered.await()
+
+        job.cancel()
+        runCatching { job.await() }
+
+        assertEquals(1, calls)
+        assertFalse(controller.state.value.batchRunning)
+        assertTrue(controller.state.value.batchProgress?.cancelled == true)
+    }
+
+    @Test
+    fun labelTapAutoSavesAdvancesAndPreviousAllowsRelabeling() = runTest {
+        val store = RecordingBatchStore()
+        val controller = controller(
+            engine = engine {
+                result().copy(candidates = listOf(
+                    SwingCandidate(1.0, 2.0, 1.5, 0.7),
+                    SwingCandidate(3.0, 4.0, 3.5, 0.8),
+                    SwingCandidate(5.0, 6.0, 5.5, 0.9)
+                ))
+            },
+            batchStore = store
+        )
+        controller.setSavedCaptures(listOf(savedCapture("capture", 100L)))
+        controller.analyzeAllSavedCaptures()
+        controller.startReview(unlabeledOnly = false)
+        val savesBeforeLabel = store.saveCount
+
+        controller.labelCurrentReviewItem(SwingLabDeveloperLabel.REAL_SWING)
+
+        assertEquals(savesBeforeLabel + 1, store.saveCount)
+        assertEquals(1, controller.state.value.reviewSession?.currentIndex)
+        assertEquals(1, controller.state.value.progressCounts.reviewed)
+
+        controller.previousReviewItem()
+        assertEquals(SwingLabDeveloperLabel.REAL_SWING,
+            controller.state.value.reviewSession?.current?.label)
+        controller.labelCurrentReviewItem(SwingLabDeveloperLabel.PRACTICE_SWING)
+
+        assertEquals(1, store.dataset.decisions.size)
+        assertEquals("PRACTICE_SWING", store.dataset.decisions.single().label)
+        assertEquals(1, controller.state.value.reviewSession?.currentIndex)
+        controller.skipReviewItem()
+        assertEquals(2, controller.state.value.reviewSession?.currentIndex)
+    }
+
+    @Test
+    fun continueReviewResumesFirstUnlabeledAndProgressCountsRemainAccurate() = runTest {
+        val store = RecordingBatchStore()
+        val controller = controller(batchStore = store)
+        controller.setSavedCaptures(listOf(savedCapture("capture", 100L)))
+        controller.analyzeAllSavedCaptures()
+        controller.startReview(unlabeledOnly = false)
+        controller.labelCurrentReviewItem(SwingLabDeveloperLabel.BAD_DETECTION)
+        controller.closeReview()
+
+        controller.continueReview()
+
+        assertEquals(1, controller.state.value.progressCounts.detectedCandidates)
+        assertEquals(1, controller.state.value.progressCounts.reviewed)
+        assertEquals(0, controller.state.value.progressCounts.remaining)
+        assertNull(controller.state.value.reviewSession)
+    }
+
+    @Test
+    fun persistenceFailureDoesNotAdvanceReview() = runTest {
+        val store = RecordingBatchStore()
+        val controller = controller(batchStore = store)
+        controller.setSavedCaptures(listOf(savedCapture("capture", 100L)))
+        controller.analyzeAllSavedCaptures()
+        controller.startReview(unlabeledOnly = false)
+        store.failSaves = true
+
+        controller.labelCurrentReviewItem(SwingLabDeveloperLabel.NOT_A_SWING)
+
+        assertEquals(0, controller.state.value.reviewSession?.currentIndex)
+        assertEquals(0, controller.state.value.progressCounts.reviewed)
+        assertTrue(controller.state.value.persistenceError.orEmpty().contains("disk full"))
+    }
+
+    @Test
+    fun missedSwingFlagPersistsAtVideoLevel() = runTest {
+        val store = RecordingBatchStore()
+        val controller = controller(batchStore = store)
+        controller.setSavedCaptures(listOf(savedCapture("capture", 100L)))
+        controller.analyzeAllSavedCaptures()
+
+        controller.markMissedSwing("capture")
+
+        assertEquals(1, store.dataset.missedSwings.size)
+        assertTrue(store.dataset.missedSwings.single().missedSwing)
+        assertEquals("capture", store.dataset.missedSwings.single().captureId)
+        assertTrue("capture" in controller.state.value.missedSwingCaptureIds)
+    }
+
     private fun controller(
         importer: SwingLabVideoImporter = SwingLabVideoImporter { testVideo() },
         engine: SwingDetectionEngine = engine { result() },
-        store: SwingLabLabelStore = SwingLabLabelStore { }
-    ) = SwingDetectionLabController(importer, engine, store) { "2026-09-02T12:00:00Z" }
+        store: SwingLabLabelStore = SwingLabLabelStore { },
+        batchStore: SwingLabBatchStore = InMemorySwingLabBatchStore()
+    ) = SwingDetectionLabController(
+        importer,
+        engine,
+        store,
+        batchStore
+    ) { "2026-09-02T12:00:00Z" }
 
     private fun engine(block: suspend (LocalVideo) -> SwingDetectionResult) =
         object : SwingDetectionEngine {
@@ -240,4 +442,34 @@ class SwingDetectionLabTest {
         faceRecordingStartedAtSeconds = 1000.125,
         dtlRecordingStartedAtSeconds = 1000.1
     )
+
+    private fun savedCapture(id: String, capturedAtMillis: Long) = SwingLabSavedCapture(
+        captureId = id,
+        capturedAtMillis = capturedAtMillis,
+        facePath = "/videos/$id-face.mp4",
+        dtlPath = "/videos/$id-dtl.mp4",
+        faceAvailable = true,
+        dtlAvailable = true,
+        faceBytes = 100,
+        dtlBytes = 110,
+        faceDurationSeconds = 12.0,
+        faceRecordingStartedAtSeconds = 1000.125,
+        dtlRecordingStartedAtSeconds = 1000.1,
+        faceVideoIdentity = "$id-face-identity",
+        dtlVideoIdentity = "$id-dtl-identity"
+    )
+
+    private class RecordingBatchStore(
+        initial: SwingLabBatchDataset = SwingLabBatchDataset()
+    ) : SwingLabBatchStore {
+        var dataset = initial
+        var saveCount = 0
+        var failSaves = false
+        override suspend fun load() = dataset
+        override suspend fun save(dataset: SwingLabBatchDataset) {
+            if (failSaves) error("disk full")
+            this.dataset = dataset
+            saveCount++
+        }
+    }
 }

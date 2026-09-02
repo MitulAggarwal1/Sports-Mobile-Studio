@@ -206,18 +206,33 @@ when readable, and paired timing metadata status. **Run Detection** reads the
 existing Face-On MP4 directly without copying it and retains the capture ID,
 DTL path, and both recording start timestamps in the selected lab source.
 
+**Analyze All Saved Captures** processes the list sequentially so only one
+MediaCodec decoder is active at a time. Progress reports the current capture,
+completed count, and accumulated candidates; cancellation retains every result
+already committed. Analyses are stored atomically after each capture and reused
+when the stable file identity and detector version/configuration match. A source
+or detector change invalidates that cache entry and triggers re-analysis.
+
+Every candidate becomes a sequential review item. **Continue Review** resumes at
+the first unlabeled item, while **Review All** and **Review Unlabeled** provide
+explicit queue views. The current candidate plays automatically with 0.5 seconds
+of pre-roll and 0.8 seconds of post-roll. Tapping Real swing, Practice swing,
+Partial / half swing, Not a swing, or Bad detection atomically saves the decision
+and advances to the next unlabeled item. Previous supports relabeling and Next /
+Skip advances without adding a decision. A separate per-video action records a
+missed real swing.
+
 For a video outside GolfCam, choose **External video → Import external video**
 to open Android's system document picker. The selected document is copied once
 to a replaceable private cache file, hashed during the copy, and analyzed with
 the same existing `AndroidSwingDetectionEngine`. The source document is opened
 read-only and is never changed.
 
-The lab reports duration, analysis time, processing ratio, frame count and all
-candidates. Each candidate can be previewed with 0.5 seconds of pre-roll and 0.8
-seconds of post-roll, clamped to the video bounds, then labeled as a real swing,
-practice swing, or not a swing. Missed detections can also be labeled. Compact
-JSONL label records are stored under the app's private `files/debug` directory;
-they contain the source hash, candidate data, label, and detector configuration,
-but no duplicate source video. Result JSON can be viewed and copied in the lab.
+The persistent batch dataset is stored at
+`files/debug/swing-detection-dataset.json`. It contains capture and stable video
+identities, paired paths/timing, detector metadata, analysis metrics, candidates,
+labels, and missed-swing flags, but no video bytes. Individual-video result JSON
+remains viewable in the lab, and legacy individual labels remain JSONL under the
+same debug directory.
 The cached test video is replaced on the next import and removed when the lab's
 ViewModel is cleared. Release builds do not show the developer-tools section.

@@ -16,6 +16,7 @@ import com.golfcam.app.data.swing.Mp4MetadataReader
 import com.golfcam.app.data.swing.TwoCameraTrimProcessor
 import com.golfcam.app.data.swing.PostStopSwingWorkflow
 import com.golfcam.app.data.swing.AndroidSwingLabLabelStore
+import com.golfcam.app.data.swing.AndroidSwingLabBatchStore
 import com.golfcam.app.data.swing.AndroidSwingLabVideoImporter
 import com.golfcam.app.data.swing.SwingDetectionLabController
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
@@ -90,7 +91,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val swingLabController = SwingDetectionLabController(
         swingLabVideoImporter,
         swingDetectionEngine,
-        AndroidSwingLabLabelStore(application)
+        AndroidSwingLabLabelStore(application),
+        AndroidSwingLabBatchStore(application)
     )
     private val previewReleaseGate = PreviewReleaseGate()
     private val livePreviewSessionFactory = Media3LivePreviewSessionFactory(application)
@@ -144,6 +146,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var captureJob: Job? = null
     private var recordingTimerJob: Job? = null
     private var activeCaptureRepository: CameraRepository? = null
+    private var swingLabBatchJob: Job? = null
     private val discoveryJobLock = Any()
     private var discoveryJob: Job? = null
 
@@ -158,6 +161,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             latestSettings = settingsRepository.settings.first()
             activeRestSettings = latestSettings
             discover()
+        }
+        if (BuildConfig.DEBUG) {
+            viewModelScope.launch { swingLabController.loadPersistedData() }
         }
     }
 
@@ -832,6 +838,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { swingLabController.analyze() }
     }
 
+    fun analyzeAllSwingLabCaptures() {
+        if (!BuildConfig.DEBUG || swingLabBatchJob?.isActive == true) return
+        swingLabBatchJob = viewModelScope.launch {
+            swingLabController.analyzeAllSavedCaptures()
+        }
+    }
+
+    fun cancelSwingLabBatch() {
+        if (BuildConfig.DEBUG) swingLabBatchJob?.cancel()
+    }
+
+    fun continueSwingLabReview() {
+        if (BuildConfig.DEBUG) viewModelScope.launch { swingLabController.continueReview() }
+    }
+
+    fun reviewAllSwingLabCandidates() {
+        if (BuildConfig.DEBUG) viewModelScope.launch {
+            swingLabController.startReview(unlabeledOnly = false)
+        }
+    }
+
+    fun reviewUnlabeledSwingLabCandidates() {
+        if (BuildConfig.DEBUG) viewModelScope.launch {
+            swingLabController.startReview(unlabeledOnly = true)
+        }
+    }
+
+    fun previousSwingLabReviewItem() {
+        if (BuildConfig.DEBUG) swingLabController.previousReviewItem()
+    }
+
+    fun skipSwingLabReviewItem() {
+        if (BuildConfig.DEBUG) swingLabController.skipReviewItem()
+    }
+
+    fun closeSwingLabReview() {
+        if (BuildConfig.DEBUG) swingLabController.closeReview()
+    }
+
+    fun labelCurrentSwingLabReviewItem(label: SwingLabDeveloperLabel) {
+        if (!BuildConfig.DEBUG) return
+        viewModelScope.launch { swingLabController.labelCurrentReviewItem(label) }
+    }
+
+    fun markSwingLabMissedSwing(captureId: String) {
+        if (!BuildConfig.DEBUG) return
+        viewModelScope.launch { swingLabController.markMissedSwing(captureId) }
+    }
+
     fun previewSwingLabCandidate(candidateIndex: Int) {
         if (BuildConfig.DEBUG) swingLabController.previewCandidate(candidateIndex)
     }
@@ -1125,9 +1180,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             faceDurationSeconds = face?.takeIf { faceAvailable }
                 ?.let { runCatching { mp4MetadataReader.durationSeconds(it) }.getOrNull() },
             faceRecordingStartedAtSeconds = capture.session.faceRecordingStartedAtSeconds,
-            dtlRecordingStartedAtSeconds = capture.session.dtlRecordingStartedAtSeconds
+            dtlRecordingStartedAtSeconds = capture.session.dtlRecordingStartedAtSeconds,
+            faceVideoIdentity = face?.takeIf { faceAvailable }?.let(::stableLabFileIdentity),
+            dtlVideoIdentity = dtl?.takeIf { dtlAvailable }?.let(::stableLabFileIdentity)
         )
     }
+
+    private fun stableLabFileIdentity(file: File): String =
+        "${file.absolutePath}|${file.length()}|${file.lastModified()}"
 
     private fun userMessage(error: Throwable): String =
         generateSequence(error) { it.cause }.last().message

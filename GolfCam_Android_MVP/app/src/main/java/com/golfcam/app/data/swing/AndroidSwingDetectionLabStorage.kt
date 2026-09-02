@@ -5,6 +5,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.golfcam.app.data.golfCamMoshi
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -48,6 +50,40 @@ class AndroidSwingLabLabelStore(context: Context) : SwingLabLabelStore {
         withContext(Dispatchers.IO) {
             output.parentFile?.mkdirs()
             output.appendText(adapter.toJson(record) + "\n", Charsets.UTF_8)
+        }
+    }
+}
+
+class AndroidSwingLabBatchStore(context: Context) : SwingLabBatchStore {
+    private val output = File(context.filesDir, "debug/swing-detection-dataset.json")
+    private val adapter = golfCamMoshi.adapter(SwingLabBatchDataset::class.java)
+
+    override suspend fun load(): SwingLabBatchDataset = withContext(Dispatchers.IO) {
+        if (!output.isFile) SwingLabBatchDataset()
+        else adapter.fromJson(output.readText(Charsets.UTF_8)) ?: SwingLabBatchDataset()
+    }
+
+    override suspend fun save(dataset: SwingLabBatchDataset) {
+        withContext(Dispatchers.IO) {
+            output.parentFile?.mkdirs()
+            val temporary = File(output.parentFile, "${output.name}.part")
+            temporary.writeText(adapter.toJson(dataset), Charsets.UTF_8)
+            try {
+                Files.move(
+                    temporary.toPath(),
+                    output.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: Exception) {
+                Files.move(
+                    temporary.toPath(),
+                    output.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } finally {
+                temporary.delete()
+            }
         }
     }
 }
