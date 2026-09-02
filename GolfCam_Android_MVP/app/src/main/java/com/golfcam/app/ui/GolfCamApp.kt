@@ -8,6 +8,8 @@ import com.golfcam.app.data.LocalCapture
 import com.golfcam.app.data.ProvisioningNetwork
 import com.golfcam.app.data.settings.GolfCamSettings
 import com.golfcam.app.data.settings.GolfCamSystemMembership
+import com.golfcam.app.data.swing.SwingDetectionLabState
+import com.golfcam.app.data.swing.SwingLabDeveloperLabel
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.ui.screens.*
 
@@ -29,6 +31,7 @@ fun GolfCamApp(
     debugToolsEnabled: Boolean,
     testResults: Map<CameraRole, String>,
     swingBenchmarkState: SwingDetectionBenchmarkState,
+    swingDetectionLabState: SwingDetectionLabState,
     onDiscover: () -> Unit,
     onRecord: () -> Unit,
     onStopRecording: () -> Unit,
@@ -79,6 +82,12 @@ fun GolfCamApp(
     onSaveSettings: (GolfCamSettings) -> Unit,
     onTestCamera: (CameraRole) -> Unit,
     onRestoreDefaults: () -> Unit,
+    onSelectSwingLabVideo: () -> Unit,
+    onRunSwingLabDetection: () -> Unit,
+    onPreviewSwingLabCandidate: (Int) -> Unit,
+    onCloseSwingLabPreview: () -> Unit,
+    onLabelSwingLabCandidate: (Int, SwingLabDeveloperLabel) -> Unit,
+    onMarkSwingLabUndetectedSwing: () -> Unit,
     onSelectSwingBenchmarkVideo: (String) -> Unit,
     onBenchmarkSwingDetection: () -> Unit,
     onSelectSwingCandidate: (Int) -> Unit,
@@ -170,10 +179,17 @@ fun GolfCamApp(
             testResults = testResults,
             debugToolsEnabled = debugToolsEnabled,
             swingBenchmarkState = swingBenchmarkState,
+            swingDetectionLabState = swingDetectionLabState,
             onBack = onCloseSettings,
             onSave = onSaveSettings,
             onTestCamera = onTestCamera,
             onRestoreDefaults = onRestoreDefaults,
+            onSelectSwingLabVideo = onSelectSwingLabVideo,
+            onRunSwingLabDetection = onRunSwingLabDetection,
+            onPreviewSwingLabCandidate = onPreviewSwingLabCandidate,
+            onCloseSwingLabPreview = onCloseSwingLabPreview,
+            onLabelSwingLabCandidate = onLabelSwingLabCandidate,
+            onMarkSwingLabUndetectedSwing = onMarkSwingLabUndetectedSwing,
             onOpenCameraSetup = onOpenCameraSetup,
             onManageCamera = onManageSavedCameraFromSettings,
             onResetOnboarding = onResetGolfCamOnboarding,

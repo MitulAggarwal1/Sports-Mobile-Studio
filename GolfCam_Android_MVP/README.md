@@ -196,3 +196,22 @@ duplicate starts, partial failures and cleanup, cancellation, finalization,
 concurrent downloads, undersized files, Face-On-only detection, candidate
 selection, synchronized frame-accurate trimming, and raw-file preservation.
 They do not require physical cameras.
+
+## Debug Swing Detection Lab
+
+Debug APKs expose **Settings → GolfCam Developer Tools → Swing Detection Lab**.
+Choose **Select Test Video** to open Android's system document picker; the video
+does not need to belong to the GolfCam capture bank. The selected document is
+copied once to a replaceable private cache file, hashed during the copy, and
+analyzed with the existing `AndroidSwingDetectionEngine`. The source document is
+opened read-only and is never changed.
+
+The lab reports duration, analysis time, processing ratio, frame count and all
+candidates. Each candidate can be previewed with 0.5 seconds of pre-roll and 0.8
+seconds of post-roll, clamped to the video bounds, then labeled as a real swing,
+practice swing, or not a swing. Missed detections can also be labeled. Compact
+JSONL label records are stored under the app's private `files/debug` directory;
+they contain the source hash, candidate data, label, and detector configuration,
+but no duplicate source video. Result JSON can be viewed and copied in the lab.
+The cached test video is replaced on the next import and removed when the lab's
+ViewModel is cleared. Release builds do not show the developer-tools section.

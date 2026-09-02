@@ -15,6 +15,8 @@ import com.golfcam.app.data.settings.CameraEndpoint
 import com.golfcam.app.data.settings.GolfCamSettings
 import com.golfcam.app.data.settings.GolfCamSystemMembership
 import com.golfcam.app.data.settings.OperatingMode
+import com.golfcam.app.data.swing.SwingDetectionLabState
+import com.golfcam.app.data.swing.SwingLabDeveloperLabel
 import com.golfcam.app.domain.CameraRole
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -25,10 +27,17 @@ fun SettingsScreen(
     testResults: Map<CameraRole, String>,
     debugToolsEnabled: Boolean,
     swingBenchmarkState: SwingDetectionBenchmarkState,
+    swingDetectionLabState: SwingDetectionLabState,
     onBack: () -> Unit,
     onSave: (GolfCamSettings) -> Unit,
     onTestCamera: (CameraRole) -> Unit,
     onRestoreDefaults: () -> Unit,
+    onSelectSwingLabVideo: () -> Unit,
+    onRunSwingLabDetection: () -> Unit,
+    onPreviewSwingLabCandidate: (Int) -> Unit,
+    onCloseSwingLabPreview: () -> Unit,
+    onLabelSwingLabCandidate: (Int, SwingLabDeveloperLabel) -> Unit,
+    onMarkSwingLabUndetectedSwing: () -> Unit,
     onOpenCameraSetup: (GolfCamSettings) -> Unit,
     onManageCamera: (String) -> Unit,
     onResetOnboarding: (Boolean) -> Unit,
@@ -182,6 +191,15 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text("GolfCam Developer Tools", style = MaterialTheme.typography.titleMedium)
+                        SwingDetectionLabSection(
+                            state = swingDetectionLabState,
+                            onSelectVideo = onSelectSwingLabVideo,
+                            onRunDetection = onRunSwingLabDetection,
+                            onPreviewCandidate = onPreviewSwingLabCandidate,
+                            onLabelCandidate = onLabelSwingLabCandidate,
+                            onMarkUndetectedSwing = onMarkSwingLabUndetectedSwing,
+                            onClosePreview = onCloseSwingLabPreview
+                        )
                         Button(onClick = { pendingDebugResetOpenAdd = false }) {
                             Text("Reset GolfCam onboarding data")
                         }

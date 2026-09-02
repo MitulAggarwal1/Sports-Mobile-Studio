@@ -15,6 +15,10 @@ import com.golfcam.app.data.swing.AndroidMp4MetadataReader
 import com.golfcam.app.data.swing.Mp4MetadataReader
 import com.golfcam.app.data.swing.TwoCameraTrimProcessor
 import com.golfcam.app.data.swing.PostStopSwingWorkflow
+import com.golfcam.app.data.swing.AndroidSwingLabLabelStore
+import com.golfcam.app.data.swing.AndroidSwingLabVideoImporter
+import com.golfcam.app.data.swing.SwingDetectionLabController
+import com.golfcam.app.data.swing.SwingLabDeveloperLabel
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.CameraUnit
 import com.golfcam.app.domain.GolfSession
@@ -81,6 +85,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         swingTrimPlanner,
         trimProcessor
     )
+    private val swingLabVideoImporter = AndroidSwingLabVideoImporter(application)
+    private val swingLabController = SwingDetectionLabController(
+        swingLabVideoImporter,
+        swingDetectionEngine,
+        AndroidSwingLabLabelStore(application)
+    )
     private val previewReleaseGate = PreviewReleaseGate()
     private val livePreviewSessionFactory = Media3LivePreviewSessionFactory(application)
     private val setupWifiConnector = AndroidSetupWifiConnector(application)
@@ -125,6 +135,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val videoBankState = _videoBankState.asStateFlow()
     private val _swingBenchmarkState = MutableStateFlow(SwingDetectionBenchmarkState())
     val swingBenchmarkState = _swingBenchmarkState.asStateFlow()
+    val swingDetectionLabState = swingLabController.state
     private var reviewReturnsToBank = false
     private val _testResults = MutableStateFlow<Map<CameraRole, String>>(emptyMap())
     val testResults = _testResults.asStateFlow()
@@ -800,6 +811,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepository.restoreDefaults() }
     }
 
+    fun beginSwingLabVideoSelection() {
+        if (BuildConfig.DEBUG) swingLabController.beginVideoSelection()
+    }
+
+    fun acceptSwingLabVideo(sourceUri: String?) {
+        if (!BuildConfig.DEBUG) return
+        viewModelScope.launch { swingLabController.acceptVideo(sourceUri) }
+    }
+
+    fun runSwingLabDetection() {
+        if (!BuildConfig.DEBUG) return
+        viewModelScope.launch { swingLabController.analyze() }
+    }
+
+    fun previewSwingLabCandidate(candidateIndex: Int) {
+        if (BuildConfig.DEBUG) swingLabController.previewCandidate(candidateIndex)
+    }
+
+    fun closeSwingLabPreview() {
+        if (BuildConfig.DEBUG) swingLabController.closePreview()
+    }
+
+    fun labelSwingLabCandidate(candidateIndex: Int, label: SwingLabDeveloperLabel) {
+        if (!BuildConfig.DEBUG) return
+        viewModelScope.launch { swingLabController.labelCandidate(candidateIndex, label) }
+    }
+
+    fun markSwingLabUndetectedSwing() {
+        if (!BuildConfig.DEBUG) return
+        viewModelScope.launch { swingLabController.labelUndetectedSwing() }
+    }
+
     fun openVideoBank() {
         _showVideoBank.value = true
         refreshVideoBank()
@@ -1058,4 +1101,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         generateSequence(error) { it.cause }.last().message
             ?: error.message
             ?: "GolfCam operation failed."
+
+    override fun onCleared() {
+        swingLabVideoImporter.clear()
+        super.onCleared()
+    }
 }

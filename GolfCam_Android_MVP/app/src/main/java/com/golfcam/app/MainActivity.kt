@@ -36,6 +36,8 @@ class MainActivity : ComponentActivity() {
                 val managedCameraNavigation by viewModel.managedCameraNavigation.collectAsStateWithLifecycle()
                 val testResults by viewModel.testResults.collectAsStateWithLifecycle()
                 val swingBenchmarkState by viewModel.swingBenchmarkState.collectAsStateWithLifecycle()
+                val swingDetectionLabState by
+                    viewModel.swingDetectionLabState.collectAsStateWithLifecycle()
                 val wifiPermissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestMultiplePermissions()
                 ) { viewModel.openAddGolfCam() }
@@ -50,6 +52,9 @@ class MainActivity : ComponentActivity() {
                     }
                     wifiPermissionLauncher.launch(permissions)
                 }
+                val swingVideoPicker = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocument()
+                ) { uri -> viewModel.acceptSwingLabVideo(uri?.toString()) }
                 GolfCamApp(
                     state = state,
                     showSettings = showSettings,
@@ -67,6 +72,7 @@ class MainActivity : ComponentActivity() {
                     debugToolsEnabled = BuildConfig.DEBUG,
                     testResults = testResults,
                     swingBenchmarkState = swingBenchmarkState,
+                    swingDetectionLabState = swingDetectionLabState,
                     onDiscover = viewModel::discover,
                     onRecord = viewModel::record,
                     onStopRecording = viewModel::stopRecording,
@@ -118,6 +124,15 @@ class MainActivity : ComponentActivity() {
                     onSaveSettings = viewModel::saveSettings,
                     onTestCamera = viewModel::testCamera,
                     onRestoreDefaults = viewModel::restoreDefaults,
+                    onSelectSwingLabVideo = {
+                        viewModel.beginSwingLabVideoSelection()
+                        swingVideoPicker.launch(arrayOf("video/*"))
+                    },
+                    onRunSwingLabDetection = viewModel::runSwingLabDetection,
+                    onPreviewSwingLabCandidate = viewModel::previewSwingLabCandidate,
+                    onCloseSwingLabPreview = viewModel::closeSwingLabPreview,
+                    onLabelSwingLabCandidate = viewModel::labelSwingLabCandidate,
+                    onMarkSwingLabUndetectedSwing = viewModel::markSwingLabUndetectedSwing,
                     onSelectSwingBenchmarkVideo = viewModel::selectSwingBenchmarkVideo,
                     onBenchmarkSwingDetection = viewModel::benchmarkSwingDetection,
                     onSelectSwingCandidate = viewModel::selectSwingCandidate,
