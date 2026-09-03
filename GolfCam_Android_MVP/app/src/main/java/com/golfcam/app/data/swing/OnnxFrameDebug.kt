@@ -7,6 +7,7 @@ data class OnnxFrameDebugReport(
     val ignoreRoi: Boolean,
     val sourceWidth: Int,
     val sourceHeight: Int,
+    val searchRoiPixels: PixelRoi,
     val transform: YoloLetterboxTransform,
     val tensorShape: LongArray,
     val tensorMinimum: Float,
@@ -18,6 +19,10 @@ data class OnnxFrameDebugReport(
     val topThresholdPredictions: List<YoloRawPrediction>,
     val boxesBeforeNms: Int,
     val boxesAfterNms: Int,
+    val fullFrameDetections: List<GolfBallDetection>,
+    val insideRoiDetections: List<GolfBallDetection>,
+    val retainedDetections: List<GolfBallDetection>,
+    val selectedDetection: GolfBallDetection?,
     val model: GolfBallModelMetadata,
     val timing: GolfBallFrameTiming,
     val savedFrameDirectory: String

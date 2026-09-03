@@ -47,19 +47,23 @@ class AndroidBallStateValidator(private val context: Context) :
             val decodeWidth = if (configuration.backend == GolfBallDetectorBackend.ONNX_YOLO) {
                 sourceWidth
             } else configuration.analysisWidth
+            val extractionStart = System.nanoTime()
             val pre = windows.preSampleSeconds.mapNotNull {
                 decodeBitmap(retriever, it, decodeWidth, sourceWidth, sourceHeight, rotation)
             }
             val post = windows.postSampleSeconds.mapNotNull {
                 decodeBitmap(retriever, it, decodeWidth, sourceWidth, sourceHeight, rotation)
             }
+            val extractionMilliseconds = elapsedMilliseconds(extractionStart)
             if (pre.isEmpty() || post.isEmpty()) {
                 recycle(pre + post)
                 throw SwingDetectionException("Ball validator could not decode evaluation frames")
             }
             try {
                 when (configuration.backend) {
-                    GolfBallDetectorBackend.ONNX_YOLO -> validateOnnx(pre, post, configuration, started)
+                    GolfBallDetectorBackend.ONNX_YOLO -> validateOnnx(
+                        pre, post, configuration, started, extractionMilliseconds
+                    )
                     GolfBallDetectorBackend.LEGACY_BRIGHT_BLOB -> validateLegacy(pre, post, configuration, started)
                 }
             } finally { recycle(pre + post) }
@@ -94,21 +98,27 @@ class AndroidBallStateValidator(private val context: Context) :
             val frame = decodeBitmap(retriever, timestampSeconds, width, width, height, rotation)
                 ?: throw SwingDetectionException("Could not decode representative ONNX debug frame")
             try {
-                val selectedRoi = if (ignoreRoi) null else configuration.roi
-                val inference = detector(configuration).debugInference(frame, selectedRoi)
+                val inferenceRoi = if (ignoreRoi) null else configuration.roi
+                val inference = detector(configuration).debugInference(frame, inferenceRoi)
                 val directory = saveDebugFrames(
                     frame, inference.preparedInput, video.id,
-                    if (ignoreRoi) "full" else "roi"
+                    if (ignoreRoi) "full" else "roi", configuration.roi
                 )
                 val decode = inference.decode
+                val roiPixels = roiBounds(configuration.roi, frame.width, frame.height)
+                val insideRoi = filterGolfBallDetectionsByCenter(
+                    inference.allDetections, configuration.roi
+                )
                 OnnxFrameDebugReport(
                     timestampSeconds, ignoreRoi, frame.width, frame.height,
-                    inference.preparedInput.transform, inference.preparedInput.shape,
+                    roiPixels, inference.preparedInput.transform, inference.preparedInput.shape,
                     inference.preparedInput.minimum, inference.preparedInput.maximum,
                     inference.preparedInput.mean, inference.outputShape,
                     decode.maximumRawConfidence, decode.topRawPredictions,
                     decode.topThresholdPredictions, decode.boxesBeforeNms,
-                    decode.detections.size, inference.model, inference.timing,
+                    inference.allDetections.size,
+                    inference.allDetections, insideRoi, inference.roiDetections,
+                    inference.roiDetections.firstOrNull(), inference.model, inference.timing,
                     directory.absolutePath
                 )
             } finally { frame.recycle() }
@@ -123,7 +133,8 @@ class AndroidBallStateValidator(private val context: Context) :
         frame: Bitmap,
         input: YoloInput,
         videoId: String,
-        mode: String
+        mode: String,
+        searchRoi: NormalizedRoi
     ): File {
         val root = requireNotNull(context.getExternalFilesDir(null)) { "External debug storage unavailable" }
         val safeId = videoId.replace(Regex("[^A-Za-z0-9_.-]"), "_").take(80)
@@ -133,7 +144,11 @@ class AndroidBallStateValidator(private val context: Context) :
         }
         savePng(frame, File(directory, "original_frame.png"))
         val t = input.transform
-        val crop = Bitmap.createBitmap(frame, t.cropLeft, t.cropTop, t.cropWidth, t.cropHeight)
+        val cropBounds = roiBounds(searchRoi, frame.width, frame.height)
+        val crop = Bitmap.createBitmap(
+            frame, cropBounds.left, cropBounds.top,
+            cropBounds.right - cropBounds.left, cropBounds.bottom - cropBounds.top
+        )
         try { savePng(crop, File(directory, "roi_crop.png")) } finally { crop.recycle() }
         val letterbox = Bitmap.createBitmap(t.inputSize, t.inputSize, Bitmap.Config.ARGB_8888)
         letterbox.setPixels(input.letterboxedPixels, 0, t.inputSize, 0, 0, t.inputSize, t.inputSize)
@@ -149,24 +164,56 @@ class AndroidBallStateValidator(private val context: Context) :
     }
 
     private suspend fun validateOnnx(
-        pre: List<Bitmap>, post: List<Bitmap>, configuration: BallValidatorConfiguration, started: Long
+        pre: List<Bitmap>,
+        post: List<Bitmap>,
+        configuration: BallValidatorConfiguration,
+        started: Long,
+        extractionMilliseconds: Double
     ): BallStateValidationResult {
         val detector = detector(configuration)
         val timings = mutableListOf<GolfBallFrameTiming>()
-        suspend fun observe(bitmap: Bitmap): BallObservation {
-            val detection = detector.detect(bitmap, configuration.roi).firstOrNull()
-            detector.lastTiming?.let(timings::add)
-            return detection?.let {
+        suspend fun inference(bitmap: Bitmap): OnnxFrameDebugInference {
+            val inference = detector.debugInference(bitmap, configuration.roi)
+            timings += inference.timing
+            return inference
+        }
+        val preInferences = pre.map { inference(it) }
+        val postInferences = post.map { inference(it) }
+        val preDetections = preInferences.map { it.roiDetections }
+        val postDetections = postInferences.map { it.roiDetections }
+        val temporalStart = System.nanoTime()
+        val preSelected = selectTemporallyConsistentDetections(
+            preDetections, pre.first().width, pre.first().height,
+            configuration.maximumPositionJitterPixels
+        )
+        val postSelected = selectTemporallyConsistentDetections(
+            postDetections, post.first().width, post.first().height,
+            configuration.maximumPositionJitterPixels
+        )
+        fun observe(detection: GolfBallDetection?, bitmap: Bitmap): BallObservation =
+            detection?.let {
                 BallObservation(
                     true, it.confidence, it.centerX * bitmap.width, it.centerY * bitmap.height,
                     (it.boundingBox.right - it.boundingBox.left) * bitmap.width,
                     it.boundingBox, GolfBallDetectorBackend.ONNX_YOLO
                 )
             } ?: BallObservation(false, 0f, backend = GolfBallDetectorBackend.ONNX_YOLO)
-        }
-        val result = LumaBallStateAnalyzer(configuration).validateObservations(
-            pre.map { observe(it) }, post.map { observe(it) }, elapsedSeconds(started),
+        val analyzed = LumaBallStateAnalyzer(configuration).validateObservations(
+            preSelected.mapIndexed { index, detection -> observe(detection, pre[index]) },
+            postSelected.mapIndexed { index, detection -> observe(detection, post[index]) },
+            0.0,
             GolfBallDetectorBackend.ONNX_YOLO, timings
+        )
+        val temporalMilliseconds = elapsedMilliseconds(temporalStart)
+        val representativeIndex = preInferences.size / 2
+        val representative = preInferences[representativeIndex]
+        val result = analyzed.copy(
+            processingDurationSeconds = elapsedSeconds(started),
+            extractionMilliseconds = extractionMilliseconds,
+            temporalAggregationMilliseconds = temporalMilliseconds,
+            representativeFullFrameDetections = representative.allDetections,
+            representativeInsideRoiDetections = representative.roiDetections,
+            representativeSelectedDetection = preSelected[representativeIndex]
         )
         Log.d(
             "GolfCamBallDetector",
@@ -174,6 +221,8 @@ class AndroidBallStateValidator(private val context: Context) :
                 "preprocessMs=${timings.sumOf { it.preprocessMilliseconds }} " +
                 "inferenceMs=${timings.sumOf { it.inferenceMilliseconds }} " +
                 "postprocessMs=${timings.sumOf { it.postprocessMilliseconds }} " +
+                "roiFilterMs=${timings.sumOf { it.roiFilteringMilliseconds }} " +
+                "extractionMs=$extractionMilliseconds temporalMs=$temporalMilliseconds " +
                 "viewTotalMs=${result.processingDurationSeconds * 1000.0}"
         )
         return result
@@ -241,6 +290,7 @@ class AndroidBallStateValidator(private val context: Context) :
 
     private fun recycle(bitmaps: List<Bitmap>) = bitmaps.forEach { if (!it.isRecycled) it.recycle() }
     private fun elapsedSeconds(started: Long) = (System.nanoTime() - started) / 1_000_000_000.0
+    private fun elapsedMilliseconds(started: Long) = (System.nanoTime() - started) / 1_000_000.0
 
     @Synchronized override fun close() {
         onnxDetector?.close()

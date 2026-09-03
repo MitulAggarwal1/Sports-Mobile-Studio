@@ -35,7 +35,12 @@ data class BallStateValidationResult(
     val processingDurationSeconds: Double,
     val reason: String,
     val backend: GolfBallDetectorBackend = GolfBallDetectorBackend.LEGACY_BRIGHT_BLOB,
-    val frameTimings: List<GolfBallFrameTiming> = emptyList()
+    val frameTimings: List<GolfBallFrameTiming> = emptyList(),
+    val extractionMilliseconds: Double = 0.0,
+    val temporalAggregationMilliseconds: Double = 0.0,
+    val representativeFullFrameDetections: List<GolfBallDetection> = emptyList(),
+    val representativeInsideRoiDetections: List<GolfBallDetection> = emptyList(),
+    val representativeSelectedDetection: GolfBallDetection? = null
 )
 
 data class CombinedBallStateValidationResult(
@@ -491,4 +496,4 @@ fun roiBounds(roi: NormalizedRoi, width: Int, height: Int): PixelRoi {
     return PixelRoi(left, top, right, bottom)
 }
 
-const val BALL_VALIDATOR_VERSION = "android-ball-state-onnx-v1.1-parity"
+const val BALL_VALIDATOR_VERSION = "android-ball-state-onnx-v1.2-full-frame-roi-filter"

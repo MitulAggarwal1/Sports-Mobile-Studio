@@ -5,6 +5,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 const val GOLF_BALL_MODEL_INPUT_SIZE = 640
 const val GOLF_BALL_MODEL_PREDICTIONS = 8400
@@ -44,7 +45,8 @@ data class GolfBallFrameTiming(
     val preprocessMilliseconds: Double,
     val inferenceMilliseconds: Double,
     val postprocessMilliseconds: Double,
-    val totalMilliseconds: Double
+    val totalMilliseconds: Double,
+    val roiFilteringMilliseconds: Double = 0.0
 )
 
 data class ArgbImage(val width: Int, val height: Int, val pixels: IntArray) {
@@ -166,6 +168,72 @@ fun preprocessGolfBallYolo(
     return YoloInput(tensor, YoloLetterboxTransform(
         image.width, image.height, left, top, cropWidth, cropHeight, scale, padX, padY, inputSize
     ), longArrayOf(1, 3, inputSize.toLong(), inputSize.toLong()), letterboxed)
+}
+
+/** ONNX always receives the complete oriented frame; ROI is deliberately ignored here. */
+fun preprocessGolfBallOnnxFullFrame(image: ArgbImage, @Suppress("UNUSED_PARAMETER") roi: NormalizedRoi?): YoloInput =
+    preprocessGolfBallYolo(image, null)
+
+fun filterGolfBallDetectionsByCenter(
+    detections: List<GolfBallDetection>,
+    roi: NormalizedRoi?
+): List<GolfBallDetection> {
+    if (roi == null) return detections
+    val right = roi.x + roi.width
+    val bottom = roi.y + roi.height
+    return detections.filter {
+        it.centerX.toDouble() in roi.x..right && it.centerY.toDouble() in roi.y..bottom
+    }
+}
+
+fun selectTemporallyConsistentDetections(
+    frames: List<List<GolfBallDetection>>,
+    sourceWidth: Int,
+    sourceHeight: Int,
+    maximumJitterPixels: Double
+): List<GolfBallDetection?> {
+    require(sourceWidth > 0 && sourceHeight > 0 && maximumJitterPixels >= 0.0)
+    if (frames.isEmpty() || frames.all { it.isEmpty() }) return List(frames.size) { null }
+    data class Track(
+        val matches: List<GolfBallDetection?>,
+        val count: Int,
+        val jitter: Double,
+        val sizeVariation: Double,
+        val meanConfidence: Double
+    )
+    fun distance(a: GolfBallDetection, b: GolfBallDetection): Double {
+        val dx = (a.centerX - b.centerX) * sourceWidth
+        val dy = (a.centerY - b.centerY) * sourceHeight
+        return sqrt((dx * dx + dy * dy).toDouble())
+    }
+    val tracks = frames.flatten().map { anchor ->
+        val matches = frames.map { detections ->
+            detections.minByOrNull { distance(anchor, it) }
+                ?.takeIf { distance(anchor, it) <= maximumJitterPixels }
+        }
+        val present = matches.filterNotNull()
+        val meanX = present.map { it.centerX }.average()
+        val meanY = present.map { it.centerY }.average()
+        val jitter = present.map {
+            val dx = (it.centerX - meanX) * sourceWidth
+            val dy = (it.centerY - meanY) * sourceHeight
+            sqrt(dx * dx + dy * dy)
+        }.average()
+        val sizes = present.map {
+            (it.boundingBox.right - it.boundingBox.left) * sourceWidth *
+                (it.boundingBox.bottom - it.boundingBox.top) * sourceHeight
+        }
+        val meanSize = sizes.average()
+        val sizeVariation = if (meanSize <= 0.0) Double.POSITIVE_INFINITY
+            else sizes.map { kotlin.math.abs(it - meanSize) / meanSize }.average()
+        Track(matches, present.size, jitter, sizeVariation, present.map { it.confidence }.average())
+    }
+    return tracks.sortedWith(
+        compareByDescending<Track> { it.count }
+            .thenBy { it.jitter }
+            .thenBy { it.sizeVariation }
+            .thenByDescending { it.meanConfidence }
+    ).first().matches
 }
 
 private fun bilinearArgb(c00: Int, c10: Int, c01: Int, c11: Int, wx: Float, wy: Float): Int {

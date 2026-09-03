@@ -40,6 +40,8 @@ data class OnnxFrameDebugInference(
     val preparedInput: YoloInput,
     val outputShape: LongArray,
     val decode: YoloDecodeDiagnostics,
+    val allDetections: List<GolfBallDetection>,
+    val roiDetections: List<GolfBallDetection>,
     val timing: GolfBallFrameTiming,
     val model: GolfBallModelMetadata
 )
@@ -116,7 +118,7 @@ class OnnxGolfBallDetector(
     override suspend fun detect(frame: Bitmap, roi: NormalizedRoi?): List<GolfBallDetection> {
         val inference = debugInference(frame, roi)
         val timing = inference.timing
-        return inference.decode.detections.map {
+        return inference.roiDetections.map {
             it.copy(
                 preprocessMilliseconds = timing.preprocessMilliseconds,
                 inferenceMilliseconds = timing.inferenceMilliseconds,
@@ -131,7 +133,9 @@ class OnnxGolfBallDetector(
         val preprocessStart = totalStart
         val pixels = IntArray(frame.width * frame.height)
         frame.getPixels(pixels, 0, frame.width, 0, 0, frame.width, frame.height)
-        val prepared = preprocessGolfBallYolo(ArgbImage(frame.width, frame.height, pixels), roi)
+        val prepared = preprocessGolfBallOnnxFullFrame(
+            ArgbImage(frame.width, frame.height, pixels), roi
+        )
         val preprocessMs = elapsedMilliseconds(preprocessStart)
         val inferenceStart = System.nanoTime()
         val raw: FloatArray
@@ -164,11 +168,15 @@ class OnnxGolfBallDetector(
             throw GolfBallModelException("Golf ball model output could not be decoded", error)
         }
         val postMs = elapsedMilliseconds(postStart)
+        val roiStart = System.nanoTime()
+        val roiDetections = filterGolfBallDetectionsByCenter(decoded.detections, roi)
+        val roiMs = elapsedMilliseconds(roiStart)
         val totalMs = elapsedMilliseconds(totalStart)
-        val timing = GolfBallFrameTiming(preprocessMs, inferenceMs, postMs, totalMs)
+        val timing = GolfBallFrameTiming(preprocessMs, inferenceMs, postMs, totalMs, roiMs)
         lastTiming = timing
         return OnnxFrameDebugInference(
-            prepared, longArrayOf(1, 5, 8400), decoded, timing, modelMetadata
+            prepared, longArrayOf(1, 5, 8400), decoded,
+            decoded.detections, roiDetections, timing, modelMetadata
         )
     }
 

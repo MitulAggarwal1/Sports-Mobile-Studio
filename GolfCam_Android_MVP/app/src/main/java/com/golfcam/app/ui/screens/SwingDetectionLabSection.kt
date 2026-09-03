@@ -60,6 +60,8 @@ import com.golfcam.app.data.swing.synchronizedCandidateForDtl
 import com.golfcam.app.data.swing.NormalizedRoi
 import com.golfcam.app.data.swing.BallCameraView
 import com.golfcam.app.data.swing.GolfBallDetectorBackend
+import com.golfcam.app.data.swing.GolfBallDetection
+import com.golfcam.app.data.swing.filterGolfBallDetectionsByCenter
 import com.golfcam.app.data.swing.OnnxFrameDebugReport
 import com.golfcam.app.data.swing.YoloRawPrediction
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
@@ -174,7 +176,7 @@ fun SwingDetectionLabSection(
                 onChange = { onBallConfigurationChange(BallCameraView.FACE_ON, it) }
             )
             BallRoiEditor(
-                "Face-On ROI",
+                "Face-On ball search region",
                 state.ballValidatorConfiguration.roi,
                 onChange = { onBallConfigurationChange(
                     BallCameraView.FACE_ON, state.ballValidatorConfiguration.copy(roi = it)
@@ -185,7 +187,7 @@ fun SwingDetectionLabSection(
                 onChange = { onBallConfigurationChange(BallCameraView.DTL, it) }
             )
             BallRoiEditor(
-                "DTL ROI",
+                "DTL ball search region",
                 state.dtlBallValidatorConfiguration.roi,
                 onChange = { onBallConfigurationChange(
                     BallCameraView.DTL, state.dtlBallValidatorConfiguration.copy(roi = it)
@@ -453,7 +455,10 @@ private fun SwingLabReviewPanel(
     Text("Swing Review", style = MaterialTheme.typography.headlineSmall)
     Text("${review.currentIndex + 1} of ${review.items.size}")
     key(item.stableId) { CandidateVideoPlayer(preview) }
-    DualViewRoiPreview(item, faceConfiguration, dtlConfiguration, onBallConfigurationChange)
+    DualViewRoiPreview(
+        item, faceConfiguration, dtlConfiguration, onBallConfigurationChange,
+        onnxDebugView, onnxDebugReport
+    )
     Text("Capture: ${formatLabCaptureDate(item.capturedAtMillis)} · ${item.captureId}")
     Text(swingLabCandidatePresentation(item.candidate))
     item.label?.let { Text("Current label: ${it.displayName}") }
@@ -501,13 +506,15 @@ private fun OnnxDebugReport(report: OnnxFrameDebugReport) {
     ElevatedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("Raw ONNX frame report", style = MaterialTheme.typography.titleSmall)
-            Text("Mode: ${if (report.ignoreRoi) "FULL FRAME (ROI ignored)" else "ROI crop"}")
+            Text("Model input: FULL FRAME")
+            Text("Filter mode: ${if (report.ignoreRoi) "ROI ignored" else "center inside ROI"}")
             Text("Timestamp: ${String.format(Locale.US, "%.3f s", report.timestampSeconds)}")
             Text("Source: ${report.sourceWidth} × ${report.sourceHeight}")
             Text(
-                "ROI px: ${transform.cropLeft},${transform.cropTop} to " +
-                    "${transform.cropLeft + transform.cropWidth},${transform.cropTop + transform.cropHeight} " +
-                    "(${transform.cropWidth} × ${transform.cropHeight})"
+                "ROI px: ${report.searchRoiPixels.left},${report.searchRoiPixels.top} to " +
+                    "${report.searchRoiPixels.right},${report.searchRoiPixels.bottom} " +
+                    "(${report.searchRoiPixels.right - report.searchRoiPixels.left} x " +
+                    "${report.searchRoiPixels.bottom - report.searchRoiPixels.top})"
             )
             Text(
                 String.format(
@@ -537,6 +544,14 @@ private fun OnnxDebugReport(report: OnnxFrameDebugReport) {
                 String.format(Locale.US, "Maximum raw confidence: %.8f", report.maximumRawConfidence)
             )
             Text("Boxes before/after NMS: ${report.boxesBeforeNms}/${report.boxesAfterNms}")
+            Text("Full-frame detections: ${report.fullFrameDetections.size}")
+            Text("Inside ROI: ${report.insideRoiDetections.size}")
+            Text("Retained by this mode: ${report.retainedDetections.size}")
+            Text(
+                report.selectedDetection?.let {
+                    "Selected ball: confidence ${String.format(Locale.US, "%.6f", it.confidence)}"
+                } ?: "Selected ball: none"
+            )
             Text("Top 10 raw predictions", style = MaterialTheme.typography.labelLarge)
             report.topRawPredictions.forEach { Text(rawPredictionPresentation(it)) }
             Text("Top predictions after threshold", style = MaterialTheme.typography.labelLarge)
@@ -544,9 +559,10 @@ private fun OnnxDebugReport(report: OnnxFrameDebugReport) {
             report.topThresholdPredictions.forEach { Text(rawPredictionPresentation(it)) }
             Text(
                 String.format(
-                    Locale.US, "Timing P/I/Post/Total: %.1f / %.1f / %.1f / %.1f ms",
+                    Locale.US, "Timing P/I/Post/ROI/Total: %.1f / %.1f / %.1f / %.3f / %.1f ms",
                     report.timing.preprocessMilliseconds, report.timing.inferenceMilliseconds,
-                    report.timing.postprocessMilliseconds, report.timing.totalMilliseconds
+                    report.timing.postprocessMilliseconds, report.timing.roiFilteringMilliseconds,
+                    report.timing.totalMilliseconds
                 )
             )
             Text("Saved: ${report.savedFrameDirectory}")
@@ -564,7 +580,9 @@ private fun DualViewRoiPreview(
     item: com.golfcam.app.data.swing.SwingLabReviewItem,
     faceConfiguration: BallValidatorConfiguration,
     dtlConfiguration: BallValidatorConfiguration,
-    onBallConfigurationChange: (BallCameraView, BallValidatorConfiguration) -> Unit
+    onBallConfigurationChange: (BallCameraView, BallValidatorConfiguration) -> Unit,
+    onnxDebugView: BallCameraView?,
+    onnxDebugReport: OnnxFrameDebugReport?
 ) {
     val faceTimestamp = (item.candidate.startSeconds - 0.5)
         .coerceIn(0.0, item.sourceDurationSeconds)
@@ -573,10 +591,18 @@ private fun DualViewRoiPreview(
         onBallConfigurationChange(BallCameraView.FACE_ON, it)
     }
     BallRoiEditor(
-        "Face-On ROI",
+        "Face-On ball search region",
         faceConfiguration.roi,
         { onBallConfigurationChange(BallCameraView.FACE_ON, faceConfiguration.copy(roi = it)) }
-    ) { draft -> VideoRoiFrame(item.facePath, faceTimestamp, draft, item.ballValidation?.result?.ballBefore) }
+    ) { draft ->
+        val report = onnxDebugReport.takeIf { onnxDebugView == BallCameraView.FACE_ON }
+        val validation = item.ballValidation?.result
+        VideoRoiFrame(
+            item.facePath, faceTimestamp, draft, item.ballValidation?.result?.ballBefore,
+            report?.fullFrameDetections ?: validation?.representativeFullFrameDetections.orEmpty(),
+            report?.selectedDetection ?: validation?.representativeSelectedDetection
+        )
+    }
     Text("DTL representative synchronized PRE frame", style = MaterialTheme.typography.labelLarge)
     BallDetectorControls("DTL detector", dtlConfiguration) {
         onBallConfigurationChange(BallCameraView.DTL, it)
@@ -587,7 +613,7 @@ private fun DualViewRoiPreview(
         item.dtlRecordingStartedAtSeconds
     )
     BallRoiEditor(
-        "DTL ROI",
+        "DTL ball search region",
         dtlConfiguration.roi,
         { onBallConfigurationChange(BallCameraView.DTL, dtlConfiguration.copy(roi = it)) }
     ) { draft ->
@@ -599,7 +625,13 @@ private fun DualViewRoiPreview(
                 item.dtlPath,
                 (dtlCandidate.startSeconds - 0.5).coerceIn(0.0, item.dtlDurationSeconds),
                 draft,
-                item.ballValidation?.dtlResult?.ballBefore
+                item.ballValidation?.dtlResult?.ballBefore,
+                onnxDebugReport.takeIf { onnxDebugView == BallCameraView.DTL }
+                    ?.fullFrameDetections
+                    ?: item.ballValidation?.dtlResult?.representativeFullFrameDetections.orEmpty(),
+                onnxDebugReport.takeIf { onnxDebugView == BallCameraView.DTL }
+                    ?.selectedDetection
+                    ?: item.ballValidation?.dtlResult?.representativeSelectedDetection
             )
         }
     }
@@ -610,7 +642,9 @@ private fun VideoRoiFrame(
     path: String,
     timestampSeconds: Double,
     roi: NormalizedRoi,
-    observation: BallObservation? = null
+    observation: BallObservation? = null,
+    allDetections: List<GolfBallDetection> = emptyList(),
+    selectedDetection: GolfBallDetection? = null
 ) {
     val bitmap by produceState<Bitmap?>(null, path, timestampSeconds) {
         value = withContext(Dispatchers.IO) { loadRepresentativeFrame(path, timestampSeconds) }
@@ -642,6 +676,22 @@ private fun VideoRoiFrame(
                 size = androidx.compose.ui.geometry.Size(mapped.width, mapped.height),
                 style = Stroke(width = 3.dp.toPx())
             )
+            allDetections.forEach { value ->
+                val box = value.boundingBox
+                val detection = mapNormalizedRoiToFittedContent(
+                    NormalizedRoi(
+                        box.left.toDouble(), box.top.toDouble(),
+                        (box.right - box.left).toDouble(), (box.bottom - box.top).toDouble()
+                    ), frame.width, frame.height, size.width, size.height
+                )
+                val selected = value == selectedDetection
+                drawRect(
+                    color = if (selected) Color.Green else Color.Yellow,
+                    topLeft = androidx.compose.ui.geometry.Offset(detection.left, detection.top),
+                    size = androidx.compose.ui.geometry.Size(detection.width, detection.height),
+                    style = Stroke(width = (if (selected) 4 else 2).dp.toPx())
+                )
+            }
             observation?.boundingBox?.let { box ->
                 val detection = mapNormalizedRoiToFittedContent(
                     NormalizedRoi(
@@ -675,6 +725,16 @@ private fun VideoRoiFrame(
         Text(
             if (it.visible) "Golfball ${String.format(Locale.US, "%.2f", it.confidence)} · ${it.backend}"
             else "No confident Golfball · ${it.backend}",
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
+    if (allDetections.isNotEmpty() || selectedDetection != null) {
+        val inside = filterGolfBallDetectionsByCenter(allDetections, roi)
+        Text(
+            "Full-frame detections: ${allDetections.size} · Inside ROI: ${inside.size} · " +
+                "Selected ball: ${selectedDetection?.let {
+                    String.format(Locale.US, "%.3f", it.confidence)
+                } ?: "none"}",
             style = MaterialTheme.typography.bodySmall
         )
     }
@@ -754,24 +814,33 @@ private fun CameraBallValidationEvidence(result: BallStateValidationResult) {
     if (result.frameTimings.isNotEmpty()) {
         Text(
             String.format(
-                Locale.US, "Total preprocess / inference / postprocess: %.1f / %.1f / %.1f ms",
+                Locale.US, "Total preprocess / inference / postprocess / ROI: %.1f / %.1f / %.1f / %.3f ms",
                 result.frameTimings.sumOf { it.preprocessMilliseconds },
                 result.frameTimings.sumOf { it.inferenceMilliseconds },
-                result.frameTimings.sumOf { it.postprocessMilliseconds }
+                result.frameTimings.sumOf { it.postprocessMilliseconds },
+                result.frameTimings.sumOf { it.roiFilteringMilliseconds }
             ),
             style = MaterialTheme.typography.bodySmall
         )
         result.frameTimings.forEachIndexed { index, timing ->
             Text(
                 String.format(
-                    Locale.US, "Frame %d: %.1f / %.1f / %.1f / %.1f ms",
+                    Locale.US, "Frame %d P/I/Post/ROI/Total: %.1f / %.1f / %.1f / %.3f / %.1f ms",
                     index + 1, timing.preprocessMilliseconds, timing.inferenceMilliseconds,
-                    timing.postprocessMilliseconds, timing.totalMilliseconds
+                    timing.postprocessMilliseconds, timing.roiFilteringMilliseconds,
+                    timing.totalMilliseconds
                 ),
                 style = MaterialTheme.typography.labelSmall
             )
         }
     }
+    Text(
+        String.format(
+            Locale.US, "Extraction / temporal aggregation: %.1f / %.1f ms",
+            result.extractionMilliseconds, result.temporalAggregationMilliseconds
+        ),
+        style = MaterialTheme.typography.bodySmall
+    )
 }
 
 @Composable

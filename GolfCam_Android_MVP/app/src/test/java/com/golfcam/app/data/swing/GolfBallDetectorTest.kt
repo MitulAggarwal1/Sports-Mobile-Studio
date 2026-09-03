@@ -65,6 +65,18 @@ class GolfBallDetectorTest {
         assertEquals(60, cropped.cropHeight)
     }
 
+    @Test fun roiNeverChangesOnnxInputTensor() {
+        val pixels = IntArray(200 * 100) { index -> 0xff000000.toInt() or index }
+        val image = ArgbImage(200, 100, pixels)
+        val roi = NormalizedRoi(0.25, 0.2, 0.5, 0.6)
+        val normal = preprocessGolfBallOnnxFullFrame(image, roi)
+        val ignored = preprocessGolfBallOnnxFullFrame(image, null)
+        assertTrue(normal.tensor.contentEquals(ignored.tensor))
+        assertTrue(normal.letterboxedPixels.contentEquals(ignored.letterboxedPixels))
+        assertEquals(0, normal.transform.cropLeft)
+        assertEquals(200, normal.transform.cropWidth)
+    }
+
     @Test fun roiCropIsRemappedToWholeSourceCoordinates() {
         val input = preprocessGolfBallYolo(
             ArgbImage(200, 100, IntArray(20_000)), NormalizedRoi(0.25, 0.25, 0.5, 0.5)
@@ -116,6 +128,61 @@ class GolfBallDetectorTest {
         assertEquals(1, debug.detections.size)
     }
 
+    @Test fun roiFilteringOccursAfterSourceCoordinateRemapping() {
+        val output = FloatArray(5 * 8400)
+        prediction(output, 0, 160f, 320f, 20f, 20f, 0.8f)
+        prediction(output, 1, 480f, 320f, 20f, 20f, 0.7f)
+        val decoded = decodeGolfBallYolo(
+            output, longArrayOf(1, 5, 8400), transform(), 0.15f, 0.45f
+        )
+        val leftRoi = NormalizedRoi(0.0, 0.0, 0.5, 1.0)
+        val filtered = filterGolfBallDetectionsByCenter(decoded, leftRoi)
+        assertEquals(2, decoded.size)
+        assertEquals(1, filtered.size)
+        assertEquals(0.25f, filtered.single().centerX, 0.0001f)
+    }
+
+    @Test fun faceOnAndDtlRoisFilterIndependentlyWithoutChangingRawDetections() {
+        val detections = listOf(detection(0.2f, 0.7f, 0.6f), detection(0.8f, 0.7f, 0.5f))
+        val face = filterGolfBallDetectionsByCenter(
+            detections, NormalizedRoi(0.0, 0.5, 0.4, 0.5)
+        )
+        val dtl = filterGolfBallDetectionsByCenter(
+            detections, NormalizedRoi(0.6, 0.5, 0.4, 0.5)
+        )
+        assertEquals(0.2f, face.single().centerX, 0.0001f)
+        assertEquals(0.8f, dtl.single().centerX, 0.0001f)
+        assertEquals(2, detections.size)
+    }
+
+    @Test fun temporalConsistencyBeatsOneFrameHigherConfidenceFalsePositives() {
+        val stable = listOf(0.300f, 0.302f, 0.299f, 0.301f).map { detection(it, 0.7f, 0.55f) }
+        val frames = stable.mapIndexed { index, ball ->
+            listOf(ball, detection(0.65f + index * 0.08f, 0.3f, 0.98f))
+        }
+        val selected = selectTemporallyConsistentDetections(frames, 1000, 500, 8.0)
+        assertEquals(4, selected.filterNotNull().size)
+        selected.filterNotNull().forEach { assertTrue(it.centerX in 0.295f..0.305f) }
+    }
+
+    @Test fun normalAndIgnoreRoiShareRawOutputAndDifferOnlyInRetainedBoxes() {
+        val output = FloatArray(5 * 8400)
+        prediction(output, 0, 160f, 320f, 20f, 20f, 0.8f)
+        prediction(output, 1, 480f, 320f, 20f, 20f, 0.7f)
+        val rawNormal = inspectGolfBallYoloOutput(
+            output, longArrayOf(1, 5, 8400), transform(), 0.15f, 0.45f
+        )
+        val rawIgnored = inspectGolfBallYoloOutput(
+            output, longArrayOf(1, 5, 8400), transform(), 0.15f, 0.45f
+        )
+        assertEquals(rawNormal.maximumRawConfidence, rawIgnored.maximumRawConfidence, 0f)
+        assertEquals(rawNormal.topRawPredictions, rawIgnored.topRawPredictions)
+        assertEquals(1, filterGolfBallDetectionsByCenter(
+            rawNormal.detections, NormalizedRoi(0.0, 0.0, 0.5, 1.0)
+        ).size)
+        assertEquals(2, filterGolfBallDetectionsByCenter(rawIgnored.detections, null).size)
+    }
+
     @Test fun defaultConfigurationUsesOnnxAndThresholdsAffectCacheIdentity() {
         val original = BallValidatorConfiguration()
         assertEquals(GolfBallDetectorBackend.ONNX_YOLO, original.backend)
@@ -151,6 +218,12 @@ class GolfBallDetectorTest {
     }
 
     private fun transform() = YoloLetterboxTransform(100, 100, 0, 0, 100, 100, 6.4f, 0f, 0f)
+
+    private fun detection(x: Float, y: Float, confidence: Float): GolfBallDetection =
+        GolfBallDetection(
+            NormalizedBoundingBox(x - 0.01f, y - 0.01f, x + 0.01f, y + 0.01f),
+            confidence
+        )
 
     private fun prediction(
         output: FloatArray, index: Int, x: Float, y: Float, width: Float, height: Float, confidence: Float
