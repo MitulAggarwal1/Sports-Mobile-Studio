@@ -19,6 +19,7 @@ import com.golfcam.app.data.swing.SwingDetectionLabState
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
 import com.golfcam.app.data.swing.NormalizedRoi
 import com.golfcam.app.data.swing.BallCameraView
+import com.golfcam.app.data.swing.BallValidatorConfiguration
 import com.golfcam.app.domain.CameraRole
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -46,7 +47,7 @@ fun SettingsScreen(
     onLabelCurrentSwingLabReviewItem: (SwingLabDeveloperLabel) -> Unit,
     onValidateCurrentSwingLabBallState: () -> Unit,
     onEvaluateSwingLabBallValidator: () -> Unit,
-    onSwingLabBallRoiChange: (BallCameraView, NormalizedRoi) -> Unit,
+    onSwingLabBallConfigurationChange: (BallCameraView, BallValidatorConfiguration) -> Unit,
     onMarkSwingLabMissedSwing: (String) -> Unit,
     onRunSwingLabSavedCapture: (String) -> Unit,
     onRunSwingLabDetection: () -> Unit,
@@ -220,7 +221,7 @@ fun SettingsScreen(
                             onLabelReviewItem = onLabelCurrentSwingLabReviewItem,
                             onValidateReviewItemBallState = onValidateCurrentSwingLabBallState,
                             onEvaluateBallValidator = onEvaluateSwingLabBallValidator,
-                            onBallRoiChange = onSwingLabBallRoiChange,
+                            onBallConfigurationChange = onSwingLabBallConfigurationChange,
                             onMarkCaptureMissedSwing = onMarkSwingLabMissedSwing,
                             onRunSavedCapture = onRunSwingLabSavedCapture,
                             onSelectVideo = onSelectSwingLabVideo,

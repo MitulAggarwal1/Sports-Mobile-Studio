@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
                     onValidateCurrentSwingLabBallState =
                         viewModel::validateCurrentSwingLabBallState,
                     onEvaluateSwingLabBallValidator = viewModel::evaluateSwingLabBallValidator,
-                    onSwingLabBallRoiChange = viewModel::setSwingLabBallRoi,
+                    onSwingLabBallConfigurationChange = viewModel::setSwingLabBallConfiguration,
                     onMarkSwingLabMissedSwing = viewModel::markSwingLabMissedSwing,
                     onRunSwingLabSavedCapture = viewModel::runSwingLabSavedCapture,
                     onRunSwingLabDetection = viewModel::runSwingLabDetection,

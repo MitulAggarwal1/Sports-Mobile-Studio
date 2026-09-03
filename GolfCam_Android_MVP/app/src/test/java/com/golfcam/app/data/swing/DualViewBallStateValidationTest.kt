@@ -134,6 +134,32 @@ class DualViewBallStateValidationTest {
     }
 
     @Test
+    fun confidenceAndNmsChangesInvalidateOnlyConfiguredView() = runTest {
+        val face = temporaryVideo("face-threshold")
+        val dtl = temporaryVideo("dtl-threshold")
+        val store = Store(dataset(face, dtl, timing = true))
+        val validator = RecordingValidator()
+        val controller = controller(store, validator)
+        controller.startReview(false)
+        controller.validateCurrentReviewItem()
+
+        validator.paths.clear()
+        val changed = controller.state.value.dtlBallValidatorConfiguration.copy(
+            minimumDetectionConfidence = 0.22f,
+            nmsIouThreshold = 0.55f
+        )
+        controller.setBallConfiguration(BallCameraView.DTL, changed)
+        controller.validateCurrentReviewItem()
+
+        assertEquals(listOf(dtl.absolutePath), validator.paths)
+        assertEquals(0.22f, store.dataset.dtlBallValidatorConfiguration.minimumDetectionConfidence)
+        assertEquals(0.55f, store.dataset.dtlBallValidatorConfiguration.nmsIouThreshold)
+        assertEquals(0.15f, store.dataset.faceBallValidatorConfiguration.minimumDetectionConfidence)
+        face.delete()
+        dtl.delete()
+    }
+
+    @Test
     fun missingDtlFallsBackToFaceWithoutCrash() = runTest {
         val face = temporaryVideo("face-only")
         val store = Store(dataset(face, null, timing = true))

@@ -59,6 +59,7 @@ import com.golfcam.app.data.swing.mapNormalizedRoiToFittedContent
 import com.golfcam.app.data.swing.synchronizedCandidateForDtl
 import com.golfcam.app.data.swing.NormalizedRoi
 import com.golfcam.app.data.swing.BallCameraView
+import com.golfcam.app.data.swing.GolfBallDetectorBackend
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
 import com.golfcam.app.data.swing.SwingLabPreview
 import com.golfcam.app.data.swing.SwingLabSavedCapture
@@ -94,7 +95,7 @@ fun SwingDetectionLabSection(
     onLabelReviewItem: (SwingLabDeveloperLabel) -> Unit,
     onValidateReviewItemBallState: () -> Unit,
     onEvaluateBallValidator: () -> Unit,
-    onBallRoiChange: (BallCameraView, NormalizedRoi) -> Unit,
+    onBallConfigurationChange: (BallCameraView, BallValidatorConfiguration) -> Unit,
     onMarkCaptureMissedSwing: (String) -> Unit,
     onRunSavedCapture: (String) -> Unit,
     onSelectVideo: () -> Unit,
@@ -126,7 +127,7 @@ fun SwingDetectionLabSection(
                     onClose = onCloseReview,
                     onLabel = onLabelReviewItem,
                     onValidateBallState = onValidateReviewItemBallState,
-                    onBallRoiChange = onBallRoiChange,
+                    onBallConfigurationChange = onBallConfigurationChange,
                     onMarkMissed = onMarkCaptureMissedSwing
                 )
                 return@Column
@@ -161,15 +162,27 @@ fun SwingDetectionLabSection(
             OutlinedButton(onClick = onReviewUnlabeled, enabled = counts.remaining > 0) {
                 Text("Review Unlabeled")
             }
+            BallDetectorControls(
+                "Face-On detector", state.ballValidatorConfiguration,
+                onChange = { onBallConfigurationChange(BallCameraView.FACE_ON, it) }
+            )
             BallRoiEditor(
                 "Face-On ROI",
                 state.ballValidatorConfiguration.roi,
-                onChange = { onBallRoiChange(BallCameraView.FACE_ON, it) }
+                onChange = { onBallConfigurationChange(
+                    BallCameraView.FACE_ON, state.ballValidatorConfiguration.copy(roi = it)
+                ) }
+            )
+            BallDetectorControls(
+                "DTL detector", state.dtlBallValidatorConfiguration,
+                onChange = { onBallConfigurationChange(BallCameraView.DTL, it) }
             )
             BallRoiEditor(
                 "DTL ROI",
                 state.dtlBallValidatorConfiguration.roi,
-                onChange = { onBallRoiChange(BallCameraView.DTL, it) }
+                onChange = { onBallConfigurationChange(
+                    BallCameraView.DTL, state.dtlBallValidatorConfiguration.copy(roi = it)
+                ) }
             )
             Button(
                 onClick = onEvaluateBallValidator,
@@ -320,6 +333,42 @@ private fun BallRoiEditor(
 }
 
 @Composable
+private fun BallDetectorControls(
+    title: String,
+    configuration: BallValidatorConfiguration,
+    onChange: (BallValidatorConfiguration) -> Unit
+) {
+    var confidence by remember(configuration.minimumDetectionConfidence) {
+        mutableStateOf(configuration.minimumDetectionConfidence)
+    }
+    var nms by remember(configuration.nmsIouThreshold) { mutableStateOf(configuration.nmsIouThreshold) }
+    Text(title, style = MaterialTheme.typography.titleSmall)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        GolfBallDetectorBackend.entries.forEach { backend ->
+            val selected = configuration.backend == backend
+            OutlinedButton(
+                onClick = { onChange(configuration.copy(backend = backend)) },
+                enabled = !selected
+            ) { Text(if (backend == GolfBallDetectorBackend.ONNX_YOLO) "ONNX YOLO" else "Legacy blob") }
+        }
+    }
+    Text("Minimum confidence: ${String.format(Locale.US, "%.2f", confidence)}")
+    Slider(
+        value = confidence,
+        onValueChange = { confidence = it },
+        onValueChangeFinished = { onChange(configuration.copy(minimumDetectionConfidence = confidence)) },
+        valueRange = 0.01f..0.90f
+    )
+    Text("NMS IoU: ${String.format(Locale.US, "%.2f", nms)}")
+    Slider(
+        value = nms,
+        onValueChange = { nms = it },
+        onValueChangeFinished = { onChange(configuration.copy(nmsIouThreshold = nms)) },
+        valueRange = 0.10f..0.90f
+    )
+}
+
+@Composable
 private fun SavedCaptureLabCard(
     capture: SwingLabSavedCapture,
     selected: Boolean,
@@ -385,7 +434,7 @@ private fun SwingLabReviewPanel(
     onClose: () -> Unit,
     onLabel: (SwingLabDeveloperLabel) -> Unit,
     onValidateBallState: () -> Unit,
-    onBallRoiChange: (BallCameraView, NormalizedRoi) -> Unit,
+    onBallConfigurationChange: (BallCameraView, BallValidatorConfiguration) -> Unit,
     onMarkMissed: (String) -> Unit
 ) {
     val item = review.current ?: return
@@ -393,7 +442,7 @@ private fun SwingLabReviewPanel(
     Text("Swing Review", style = MaterialTheme.typography.headlineSmall)
     Text("${review.currentIndex + 1} of ${review.items.size}")
     key(item.stableId) { CandidateVideoPlayer(preview) }
-    DualViewRoiPreview(item, faceConfiguration, dtlConfiguration, onBallRoiChange)
+    DualViewRoiPreview(item, faceConfiguration, dtlConfiguration, onBallConfigurationChange)
     Text("Capture: ${formatLabCaptureDate(item.capturedAtMillis)} · ${item.captureId}")
     Text(swingLabCandidatePresentation(item.candidate))
     item.label?.let { Text("Current label: ${it.displayName}") }
@@ -422,17 +471,23 @@ private fun DualViewRoiPreview(
     item: com.golfcam.app.data.swing.SwingLabReviewItem,
     faceConfiguration: BallValidatorConfiguration,
     dtlConfiguration: BallValidatorConfiguration,
-    onBallRoiChange: (BallCameraView, NormalizedRoi) -> Unit
+    onBallConfigurationChange: (BallCameraView, BallValidatorConfiguration) -> Unit
 ) {
     val faceTimestamp = (item.candidate.startSeconds - 0.5)
         .coerceIn(0.0, item.sourceDurationSeconds)
     Text("FACE-ON representative PRE frame", style = MaterialTheme.typography.labelLarge)
+    BallDetectorControls("Face-On detector", faceConfiguration) {
+        onBallConfigurationChange(BallCameraView.FACE_ON, it)
+    }
     BallRoiEditor(
         "Face-On ROI",
         faceConfiguration.roi,
-        { onBallRoiChange(BallCameraView.FACE_ON, it) }
-    ) { draft -> VideoRoiFrame(item.facePath, faceTimestamp, draft) }
+        { onBallConfigurationChange(BallCameraView.FACE_ON, faceConfiguration.copy(roi = it)) }
+    ) { draft -> VideoRoiFrame(item.facePath, faceTimestamp, draft, item.ballValidation?.result?.ballBefore) }
     Text("DTL representative synchronized PRE frame", style = MaterialTheme.typography.labelLarge)
+    BallDetectorControls("DTL detector", dtlConfiguration) {
+        onBallConfigurationChange(BallCameraView.DTL, it)
+    }
     val dtlCandidate = synchronizedCandidateForDtl(
         item.candidate,
         item.faceRecordingStartedAtSeconds,
@@ -441,7 +496,7 @@ private fun DualViewRoiPreview(
     BallRoiEditor(
         "DTL ROI",
         dtlConfiguration.roi,
-        { onBallRoiChange(BallCameraView.DTL, it) }
+        { onBallConfigurationChange(BallCameraView.DTL, dtlConfiguration.copy(roi = it)) }
     ) { draft ->
         when {
             item.dtlPath == null -> Text("DTL video unavailable")
@@ -450,14 +505,20 @@ private fun DualViewRoiPreview(
             else -> VideoRoiFrame(
                 item.dtlPath,
                 (dtlCandidate.startSeconds - 0.5).coerceIn(0.0, item.dtlDurationSeconds),
-                draft
+                draft,
+                item.ballValidation?.dtlResult?.ballBefore
             )
         }
     }
 }
 
 @Composable
-private fun VideoRoiFrame(path: String, timestampSeconds: Double, roi: NormalizedRoi) {
+private fun VideoRoiFrame(
+    path: String,
+    timestampSeconds: Double,
+    roi: NormalizedRoi,
+    observation: BallObservation? = null
+) {
     val bitmap by produceState<Bitmap?>(null, path, timestampSeconds) {
         value = withContext(Dispatchers.IO) { loadRepresentativeFrame(path, timestampSeconds) }
     }
@@ -488,6 +549,28 @@ private fun VideoRoiFrame(path: String, timestampSeconds: Double, roi: Normalize
                 size = androidx.compose.ui.geometry.Size(mapped.width, mapped.height),
                 style = Stroke(width = 3.dp.toPx())
             )
+            observation?.boundingBox?.let { box ->
+                val detection = mapNormalizedRoiToFittedContent(
+                    NormalizedRoi(
+                        box.left.toDouble(), box.top.toDouble(),
+                        (box.right - box.left).toDouble(), (box.bottom - box.top).toDouble()
+                    ), frame.width, frame.height, size.width, size.height
+                )
+                drawRect(
+                    color = Color.Green,
+                    topLeft = androidx.compose.ui.geometry.Offset(detection.left, detection.top),
+                    size = androidx.compose.ui.geometry.Size(detection.width, detection.height),
+                    style = Stroke(width = 3.dp.toPx())
+                )
+                drawCircle(
+                    color = Color.Green,
+                    radius = 5.dp.toPx(),
+                    center = androidx.compose.ui.geometry.Offset(
+                        detection.left + detection.width / 2f,
+                        detection.top + detection.height / 2f
+                    )
+                )
+            }
         }
     }
     Text(
@@ -495,6 +578,13 @@ private fun VideoRoiFrame(path: String, timestampSeconds: Double, roi: Normalize
             roi.x * 100, roi.y * 100, roi.width * 100, roi.height * 100),
         style = MaterialTheme.typography.bodySmall
     )
+    observation?.let {
+        Text(
+            if (it.visible) "Golfball ${String.format(Locale.US, "%.2f", it.confidence)} · ${it.backend}"
+            else "No confident Golfball · ${it.backend}",
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
 }
 
 private fun loadRepresentativeFrame(path: String, timestampSeconds: Double): Bitmap? {
@@ -556,6 +646,7 @@ private fun BallValidationEvidence(validation: SwingLabBallValidation) {
 
 @Composable
 private fun CameraBallValidationEvidence(result: BallStateValidationResult) {
+    Text("Backend: ${result.backend}")
     Text("${result.classification} · confidence ${String.format(Locale.US, "%.2f", result.confidence)}")
     Text("Before: ${ballObservationPresentation(result.ballBefore)}")
     Text("After: ${ballObservationPresentation(result.ballAfter)}")
@@ -567,6 +658,27 @@ private fun CameraBallValidationEvidence(result: BallStateValidationResult) {
         "Frames: ${result.framesExamined} · validation: ${formatLabSeconds(result.processingDurationSeconds)}",
         style = MaterialTheme.typography.bodySmall
     )
+    if (result.frameTimings.isNotEmpty()) {
+        Text(
+            String.format(
+                Locale.US, "Total preprocess / inference / postprocess: %.1f / %.1f / %.1f ms",
+                result.frameTimings.sumOf { it.preprocessMilliseconds },
+                result.frameTimings.sumOf { it.inferenceMilliseconds },
+                result.frameTimings.sumOf { it.postprocessMilliseconds }
+            ),
+            style = MaterialTheme.typography.bodySmall
+        )
+        result.frameTimings.forEachIndexed { index, timing ->
+            Text(
+                String.format(
+                    Locale.US, "Frame %d: %.1f / %.1f / %.1f / %.1f ms",
+                    index + 1, timing.preprocessMilliseconds, timing.inferenceMilliseconds,
+                    timing.postprocessMilliseconds, timing.totalMilliseconds
+                ),
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
+    }
 }
 
 @Composable
@@ -593,6 +705,7 @@ private fun BallViewEvaluationReport(title: String, report: BallValidatorEvaluat
             Text("UNKNOWN: ${report.unknownCount}")
             Text("Incorrect: ${report.incorrectCount}")
             Text("Conflicts: ${report.conflicts}")
+            Text("PRE ball found / not found: ${report.preBallFound} / ${report.preBallNotFound}")
             Text("Accuracy: ${String.format(Locale.US, "%.1f%%", report.accuracy * 100.0)}")
             Text("Coverage: ${String.format(Locale.US, "%.1f%%", report.coverage * 100.0)}")
             Text("Expected \\ Predicted | REAL | PRACTICE | UNKNOWN")

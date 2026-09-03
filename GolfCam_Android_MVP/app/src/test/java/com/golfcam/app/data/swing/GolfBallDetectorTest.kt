@@ -1,0 +1,120 @@
+package com.golfcam.app.data.swing
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GolfBallDetectorTest {
+    @Test fun modelAssetIsPackagedAndNonEmpty() {
+        val model = File("src/main/assets/golfball_v1.onnx")
+        assertTrue(model.isFile)
+        assertTrue(model.length() > 1_000_000)
+        assertEquals(model.length().toInt(), requireGolfBallModelBytes(model.readBytes()).size)
+    }
+
+    @Test fun preprocessingProducesRgbFloatChwTensor() {
+        val image = ArgbImage(1, 1, intArrayOf(0xff804020.toInt()))
+        val input = preprocessGolfBallYolo(image, NormalizedRoi(0.0, 0.0, 1.0, 1.0), 2)
+        assertEquals(12, input.tensor.size)
+        assertTrue(input.shape.contentEquals(longArrayOf(1, 3, 2, 2)))
+        assertEquals(128f / 255f, input.tensor[0], 0.0001f)
+        assertEquals(64f / 255f, input.tensor[4], 0.0001f)
+        assertEquals(32f / 255f, input.tensor[8], 0.0001f)
+    }
+
+    @Test fun letterboxPreservesAspectAndMapsBackToSource() {
+        val image = ArgbImage(200, 100, IntArray(20_000))
+        val input = preprocessGolfBallYolo(image, NormalizedRoi(0.0, 0.0, 1.0, 1.0))
+        assertEquals(3.2f, input.transform.scale, 0.0001f)
+        assertEquals(0f, input.transform.padX, 0.0001f)
+        assertEquals(160f, input.transform.padY, 0.0001f)
+        val box = input.transform.modelBoxToSource(320f, 320f, 64f, 64f)!!
+        assertEquals(0.45f, box.left, 0.0001f)
+        assertEquals(0.40f, box.top, 0.0001f)
+        assertEquals(0.55f, box.right, 0.0001f)
+        assertEquals(0.60f, box.bottom, 0.0001f)
+    }
+
+    @Test fun roiCropIsRemappedToWholeSourceCoordinates() {
+        val input = preprocessGolfBallYolo(
+            ArgbImage(200, 100, IntArray(20_000)), NormalizedRoi(0.25, 0.25, 0.5, 0.5)
+        )
+        val box = input.transform.modelBoxToSource(320f, 320f, 64f, 64f)!!
+        assertEquals(0.475f, box.left, 0.0001f)
+        assertEquals(0.45f, box.top, 0.0001f)
+        assertEquals(0.525f, box.right, 0.0001f)
+        assertEquals(0.55f, box.bottom, 0.0001f)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun wrongOutputShapeIsRejected() {
+        decodeGolfBallYolo(FloatArray(5 * 8400), longArrayOf(1, 8400, 5), transform(), 0.15f, 0.45f)
+    }
+
+    @Test fun decoderFiltersConfidenceAndDecodesChannelFirstOutput() {
+        val output = FloatArray(5 * 8400)
+        prediction(output, 0, 320f, 320f, 64f, 64f, 0.9f)
+        prediction(output, 1, 100f, 100f, 20f, 20f, 0.1f)
+        val detections = decodeGolfBallYolo(output, longArrayOf(1, 5, 8400), transform(), 0.15f, 0.45f)
+        assertEquals(1, detections.size)
+        assertEquals(0.9f, detections.single().confidence, 0f)
+        assertEquals(0.5f, detections.single().centerX, 0.0001f)
+    }
+
+    @Test fun nmsSuppressesOverlappingLowerConfidenceBox() {
+        val output = FloatArray(5 * 8400)
+        prediction(output, 0, 320f, 320f, 100f, 100f, 0.8f)
+        prediction(output, 1, 322f, 322f, 100f, 100f, 0.9f)
+        prediction(output, 2, 100f, 100f, 20f, 20f, 0.7f)
+        val detections = decodeGolfBallYolo(output, longArrayOf(1, 5, 8400), transform(), 0.15f, 0.45f)
+        assertEquals(2, detections.size)
+        assertEquals(0.9f, detections.first().confidence, 0f)
+    }
+
+    @Test fun defaultConfigurationUsesOnnxAndThresholdsAffectCacheIdentity() {
+        val original = BallValidatorConfiguration()
+        assertEquals(GolfBallDetectorBackend.ONNX_YOLO, original.backend)
+        assertEquals(0.15f, original.minimumDetectionConfidence, 0f)
+        assertTrue(original.serialized() != original.copy(nmsIouThreshold = 0.5f).serialized())
+        assertTrue(original.serialized() != original.copy(minimumDetectionConfidence = 0.2f).serialized())
+    }
+
+    @Test fun missingOrEmptyModelFailsClearly() {
+        listOf<ByteArray?>(null, byteArrayOf()).forEach { bytes ->
+            val error = runCatching { requireGolfBallModelBytes(bytes) }.exceptionOrNull()
+            assertTrue(error is GolfBallModelException)
+            assertTrue(error!!.message!!.contains("missing or empty"))
+        }
+    }
+
+    @Test fun onnxObservationsUseExistingTemporalClassification() {
+        val config = BallValidatorConfiguration(
+            minimumConsistentFrames = 2, minimumVisibilityFraction = 0.5,
+            maximumPositionJitterPixels = 4.0, realShotDisplacementPixels = 10.0
+        )
+        fun observation(x: Float) = BallObservation(
+            true, 0.9f, x, 20f, 4f,
+            NormalizedBoundingBox(0.4f, 0.4f, 0.5f, 0.5f), GolfBallDetectorBackend.ONNX_YOLO
+        )
+        val result = LumaBallStateAnalyzer(config).validateObservations(
+            listOf(observation(20f), observation(21f)),
+            listOf(observation(40f), observation(41f)),
+            backend = GolfBallDetectorBackend.ONNX_YOLO
+        )
+        assertEquals(BallShotClassification.REAL_SHOT, result.classification)
+        assertEquals(GolfBallDetectorBackend.ONNX_YOLO, result.backend)
+    }
+
+    private fun transform() = YoloLetterboxTransform(100, 100, 0, 0, 100, 100, 6.4f, 0f, 0f)
+
+    private fun prediction(
+        output: FloatArray, index: Int, x: Float, y: Float, width: Float, height: Float, confidence: Float
+    ) {
+        output[index] = x
+        output[8400 + index] = y
+        output[16800 + index] = width
+        output[25200 + index] = height
+        output[33600 + index] = confidence
+    }
+}

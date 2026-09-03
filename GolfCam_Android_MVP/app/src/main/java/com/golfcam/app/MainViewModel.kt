@@ -20,6 +20,7 @@ import com.golfcam.app.data.swing.AndroidSwingLabBatchStore
 import com.golfcam.app.data.swing.AndroidBallStateValidator
 import com.golfcam.app.data.swing.NormalizedRoi
 import com.golfcam.app.data.swing.BallCameraView
+import com.golfcam.app.data.swing.BallValidatorConfiguration
 import com.golfcam.app.data.swing.AndroidSwingLabVideoImporter
 import com.golfcam.app.data.swing.SwingDetectionLabController
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
@@ -91,12 +92,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         trimProcessor
     )
     private val swingLabVideoImporter = AndroidSwingLabVideoImporter(application)
+    private val swingLabBallValidator = AndroidBallStateValidator(application)
     private val swingLabController = SwingDetectionLabController(
         swingLabVideoImporter,
         swingDetectionEngine,
         AndroidSwingLabLabelStore(application),
         AndroidSwingLabBatchStore(application),
-        AndroidBallStateValidator()
+        swingLabBallValidator
     )
     private val previewReleaseGate = PreviewReleaseGate()
     private val livePreviewSessionFactory = Media3LivePreviewSessionFactory(application)
@@ -900,6 +902,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (BuildConfig.DEBUG) viewModelScope.launch { swingLabController.setBallRoi(view, roi) }
     }
 
+    fun setSwingLabBallConfiguration(view: BallCameraView, configuration: BallValidatorConfiguration) {
+        if (BuildConfig.DEBUG) viewModelScope.launch {
+            swingLabController.setBallConfiguration(view, configuration)
+        }
+    }
+
     fun markSwingLabMissedSwing(captureId: String) {
         if (!BuildConfig.DEBUG) return
         viewModelScope.launch { swingLabController.markMissedSwing(captureId) }
@@ -1216,6 +1224,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         swingLabVideoImporter.clear()
+        swingLabBallValidator.close()
         super.onCleared()
     }
 }

@@ -191,7 +191,9 @@ data class BallValidatorEvaluationReport(
     val practiceAsReal: Int,
     val practiceAsPractice: Int,
     val practiceAsUnknown: Int,
-    val conflicts: Int = 0
+    val conflicts: Int = 0,
+    val preBallFound: Int = 0,
+    val preBallNotFound: Int = 0
 ) {
     val eligibleCount: Int get() = evaluatedRealSwings + evaluatedPracticeSwings
     val coveredCount: Int get() = eligibleCount - unknownCount
@@ -295,13 +297,23 @@ class SwingDetectionLabController(
     }
 
     suspend fun setBallRoi(view: BallCameraView, roi: NormalizedRoi) {
+        val current = if (view == BallCameraView.FACE_ON) {
+            _state.value.ballValidatorConfiguration
+        } else _state.value.dtlBallValidatorConfiguration
+        setBallConfiguration(view, current.copy(roi = roi))
+    }
+
+    suspend fun setBallConfiguration(
+        view: BallCameraView,
+        configuration: BallValidatorConfiguration
+    ) {
         loadPersistedData()
         try {
             datasetMutex.withLock {
                 val updated = if (view == BallCameraView.FACE_ON) dataset.copy(
-                    faceBallValidatorConfiguration = dataset.faceBallValidatorConfiguration.copy(roi = roi)
+                    faceBallValidatorConfiguration = configuration
                 ) else dataset.copy(
-                    dtlBallValidatorConfiguration = dataset.dtlBallValidatorConfiguration.copy(roi = roi)
+                    dtlBallValidatorConfiguration = configuration
                 )
                 batchStore.save(updated)
                 dataset = updated
@@ -314,10 +326,10 @@ class SwingDetectionLabController(
         }
         _state.update {
             if (view == BallCameraView.FACE_ON) it.copy(
-                ballValidatorConfiguration = it.ballValidatorConfiguration.copy(roi = roi),
+                ballValidatorConfiguration = configuration,
                 ballEvaluationReport = null
             ) else it.copy(
-                dtlBallValidatorConfiguration = it.dtlBallValidatorConfiguration.copy(roi = roi),
+                dtlBallValidatorConfiguration = configuration,
                 ballEvaluationReport = null
             )
         }
@@ -1042,6 +1054,11 @@ fun ballValidatorEvaluation(
         BallEvaluationView.DTL -> item.ballValidation?.dtlResult?.classification
         BallEvaluationView.COMBINED -> item.ballValidation?.combinedResult?.classification
     }
+    fun preObservation(item: SwingLabReviewItem): BallObservation? = when (view) {
+        BallEvaluationView.FACE_ON -> item.ballValidation?.result?.ballBefore
+        BallEvaluationView.DTL -> item.ballValidation?.dtlResult?.ballBefore
+        BallEvaluationView.COMBINED -> null
+    }
     fun count(label: SwingLabDeveloperLabel, expected: BallShotClassification) =
         eligible.count { it.label == label && classification(it) == expected }
     val realAsReal = count(SwingLabDeveloperLabel.REAL_SWING, BallShotClassification.REAL_SHOT)
@@ -1082,7 +1099,11 @@ fun ballValidatorEvaluation(
         practiceAsUnknown = practiceAsUnknown,
         conflicts = if (view == BallEvaluationView.COMBINED) eligible.count {
             it.ballValidation?.combinedResult?.conflict == true
-        } else 0
+        } else 0,
+        preBallFound = eligible.count { preObservation(it)?.visible == true },
+        preBallNotFound = if (view == BallEvaluationView.COMBINED) 0 else eligible.count {
+            preObservation(it)?.visible != true
+        }
     )
 }
 

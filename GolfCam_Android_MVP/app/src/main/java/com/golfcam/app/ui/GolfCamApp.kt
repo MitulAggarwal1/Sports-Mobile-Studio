@@ -12,6 +12,7 @@ import com.golfcam.app.data.swing.SwingDetectionLabState
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
 import com.golfcam.app.data.swing.NormalizedRoi
 import com.golfcam.app.data.swing.BallCameraView
+import com.golfcam.app.data.swing.BallValidatorConfiguration
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.ui.screens.*
 
@@ -96,7 +97,7 @@ fun GolfCamApp(
     onLabelCurrentSwingLabReviewItem: (SwingLabDeveloperLabel) -> Unit,
     onValidateCurrentSwingLabBallState: () -> Unit,
     onEvaluateSwingLabBallValidator: () -> Unit,
-    onSwingLabBallRoiChange: (BallCameraView, NormalizedRoi) -> Unit,
+    onSwingLabBallConfigurationChange: (BallCameraView, BallValidatorConfiguration) -> Unit,
     onMarkSwingLabMissedSwing: (String) -> Unit,
     onRunSwingLabSavedCapture: (String) -> Unit,
     onRunSwingLabDetection: () -> Unit,
@@ -212,7 +213,7 @@ fun GolfCamApp(
             onLabelCurrentSwingLabReviewItem = onLabelCurrentSwingLabReviewItem,
             onValidateCurrentSwingLabBallState = onValidateCurrentSwingLabBallState,
             onEvaluateSwingLabBallValidator = onEvaluateSwingLabBallValidator,
-            onSwingLabBallRoiChange = onSwingLabBallRoiChange,
+            onSwingLabBallConfigurationChange = onSwingLabBallConfigurationChange,
             onMarkSwingLabMissedSwing = onMarkSwingLabMissedSwing,
             onRunSwingLabSavedCapture = onRunSwingLabSavedCapture,
             onRunSwingLabDetection = onRunSwingLabDetection,

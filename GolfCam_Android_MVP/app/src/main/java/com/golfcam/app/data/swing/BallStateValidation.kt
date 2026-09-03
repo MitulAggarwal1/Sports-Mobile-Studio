@@ -19,7 +19,9 @@ data class BallObservation(
     val confidence: Float,
     val centerX: Float? = null,
     val centerY: Float? = null,
-    val radiusOrSize: Float? = null
+    val radiusOrSize: Float? = null,
+    val boundingBox: NormalizedBoundingBox? = null,
+    val backend: GolfBallDetectorBackend = GolfBallDetectorBackend.LEGACY_BRIGHT_BLOB
 )
 
 data class BallStateValidationResult(
@@ -31,7 +33,9 @@ data class BallStateValidationResult(
     val disappearanceEvidence: Float,
     val framesExamined: Int,
     val processingDurationSeconds: Double,
-    val reason: String
+    val reason: String,
+    val backend: GolfBallDetectorBackend = GolfBallDetectorBackend.LEGACY_BRIGHT_BLOB,
+    val frameTimings: List<GolfBallFrameTiming> = emptyList()
 )
 
 data class CombinedBallStateValidationResult(
@@ -49,6 +53,9 @@ data class DualViewBallStateValidationResult(
 )
 
 data class BallValidatorConfiguration(
+    val backend: GolfBallDetectorBackend = GolfBallDetectorBackend.ONNX_YOLO,
+    val minimumDetectionConfidence: Float = 0.15f,
+    val nmsIouThreshold: Float = 0.45f,
     val roi: NormalizedRoi = NormalizedRoi(0.2, 0.55, 0.6, 0.4),
     val analysisWidth: Int = 320,
     val samplesPerWindow: Int = 5,
@@ -67,6 +74,7 @@ data class BallValidatorConfiguration(
 ) {
     init {
         require(analysisWidth > 0 && samplesPerWindow > 0)
+        require(minimumDetectionConfidence in 0f..1f && nmsIouThreshold in 0f..1f)
         require(preWindowStartSeconds >= preWindowEndSeconds && preWindowEndSeconds >= 0.0)
         require(postWindowEndSeconds >= postWindowStartSeconds && postWindowStartSeconds >= 0.0)
         require(minimumLuma in 0..255 && minimumLocalContrast in 0..255)
@@ -77,7 +85,8 @@ data class BallValidatorConfiguration(
     }
 
     fun serialized(): String =
-        "width=$analysisWidth,samples=$samplesPerWindow,pre=$preWindowStartSeconds-$preWindowEndSeconds," +
+        "backend=$backend,confidence=$minimumDetectionConfidence,nms=$nmsIouThreshold," +
+            "width=$analysisWidth,samples=$samplesPerWindow,pre=$preWindowStartSeconds-$preWindowEndSeconds," +
             "post=$postWindowStartSeconds-$postWindowEndSeconds,luma=$minimumLuma," +
             "contrast=$minimumLocalContrast,blob=$minimumBlobPixels-$maximumBlobPixels," +
             "consistent=$minimumConsistentFrames,visible=$minimumVisibilityFraction," +
@@ -241,20 +250,32 @@ class LumaBallStateAnalyzer(
         postFrames: List<LumaFrame>,
         processingDurationSeconds: Double = 0.0
     ): BallStateValidationResult {
-        val pre = aggregate(preFrames.map(::detect))
+        return validateObservations(
+            preFrames.map(::detect), postFrames.map(::detect), processingDurationSeconds,
+            GolfBallDetectorBackend.LEGACY_BRIGHT_BLOB
+        )
+    }
+
+    fun validateObservations(
+        preDetections: List<BallObservation>,
+        postDetections: List<BallObservation>,
+        processingDurationSeconds: Double = 0.0,
+        backend: GolfBallDetectorBackend = configuration.backend,
+        frameTimings: List<GolfBallFrameTiming> = emptyList()
+    ): BallStateValidationResult {
+        val pre = aggregate(preDetections)
         if (!pre.visible) return result(
             BallShotClassification.UNKNOWN,
             pre.confidence,
             pre,
-            invisibleObservation(),
+            invisibleObservation(backend = backend),
             null,
             0f,
-            preFrames.size + postFrames.size,
+            preDetections.size + postDetections.size,
             processingDurationSeconds,
-            "Ball not confidently visible before candidate"
+            "Ball not confidently visible before candidate", backend, frameTimings
         )
 
-        val postDetections = postFrames.map(::detect)
         val post = aggregate(postDetections)
         val originalX = requireNotNull(pre.centerX)
         val originalY = requireNotNull(pre.centerY)
@@ -263,10 +284,10 @@ class LumaBallStateAnalyzer(
                 distance(originalX, originalY, observation.centerX, observation.centerY) <=
                 configuration.maximumPositionJitterPixels
         }
-        val required = requiredConsistent(postFrames.size)
+        val required = requiredConsistent(postDetections.size)
         if (nearOriginal >= required) return result(
             BallShotClassification.PRACTICE_SWING,
-            minOf(pre.confidence, nearOriginal.toFloat() / postFrames.size.coerceAtLeast(1)),
+            minOf(pre.confidence, nearOriginal.toFloat() / postDetections.size.coerceAtLeast(1)),
             pre,
             aggregate(postDetections.filter { observation ->
                 observation.visible && observation.centerX != null && observation.centerY != null &&
@@ -275,9 +296,9 @@ class LumaBallStateAnalyzer(
             }),
             post.centerX?.let { distance(originalX, originalY, it, requireNotNull(post.centerY)) },
             0f,
-            preFrames.size + postFrames.size,
+            preDetections.size + postDetections.size,
             processingDurationSeconds,
-            "Ball remains at the original position"
+            "Ball remains at the original position", backend, frameTimings
         )
 
         if (post.visible && post.centerX != null && post.centerY != null) {
@@ -289,26 +310,26 @@ class LumaBallStateAnalyzer(
                 post,
                 displacement,
                 0f,
-                preFrames.size + postFrames.size,
+                preDetections.size + postDetections.size,
                 processingDurationSeconds,
-                "Ball position changed substantially"
+                "Ball position changed substantially", backend, frameTimings
             )
         }
 
         val absenceFraction = postDetections.count { !it.visible }.toFloat() /
-            postFrames.size.coerceAtLeast(1)
-        if (postFrames.size >= configuration.minimumConsistentFrames &&
+            postDetections.size.coerceAtLeast(1)
+        if (postDetections.size >= configuration.minimumConsistentFrames &&
             absenceFraction >= configuration.minimumVisibilityFraction
         ) return result(
             BallShotClassification.REAL_SHOT,
             minOf(pre.confidence, absenceFraction),
             pre,
-            invisibleObservation(absenceFraction),
+            invisibleObservation(absenceFraction, backend),
             null,
             absenceFraction,
-            preFrames.size + postFrames.size,
+            preDetections.size + postDetections.size,
             processingDurationSeconds,
-            "Ball absent from its original position after candidate"
+            "Ball absent from its original position after candidate", backend, frameTimings
         )
 
         return result(
@@ -318,9 +339,9 @@ class LumaBallStateAnalyzer(
             post,
             post.centerX?.let { distance(originalX, originalY, it, requireNotNull(post.centerY)) },
             absenceFraction,
-            preFrames.size + postFrames.size,
+            preDetections.size + postDetections.size,
             processingDurationSeconds,
-            "Post-candidate ball state is ambiguous"
+            "Post-candidate ball state is ambiguous", backend, frameTimings
         )
     }
 
@@ -375,10 +396,11 @@ class LumaBallStateAnalyzer(
     }
 
     private fun aggregate(observations: List<BallObservation>): BallObservation {
+        val backend = observations.firstOrNull()?.backend ?: configuration.backend
         val visible = observations.filter { it.visible && it.centerX != null && it.centerY != null }
         val required = requiredConsistent(observations.size)
         if (visible.size < required) return invisibleObservation(
-            visible.size.toFloat() / observations.size.coerceAtLeast(1)
+            visible.size.toFloat() / observations.size.coerceAtLeast(1), backend
         )
         val medianX = requireNotNull(visible.map { requireNotNull(it.centerX) }.sorted().median())
         val medianY = requireNotNull(visible.map { requireNotNull(it.centerY) }.sorted().median())
@@ -387,18 +409,21 @@ class LumaBallStateAnalyzer(
                 configuration.maximumPositionJitterPixels
         }
         if (consistent.size < required) return invisibleObservation(
-            consistent.size.toFloat() / observations.size.coerceAtLeast(1)
+            consistent.size.toFloat() / observations.size.coerceAtLeast(1), backend
         )
         val x = requireNotNull(consistent.map { requireNotNull(it.centerX) }.sorted().median())
         val y = requireNotNull(consistent.map { requireNotNull(it.centerY) }.sorted().median())
         val visibility = consistent.size.toFloat() / observations.size.coerceAtLeast(1)
         val detectorConfidence = consistent.map(BallObservation::confidence).average().toFloat()
+        val representative = consistent.maxByOrNull(BallObservation::confidence)
         return BallObservation(
             true,
             minOf(visibility, detectorConfidence),
             x,
             y,
-            consistent.mapNotNull(BallObservation::radiusOrSize).sorted().median()
+            consistent.mapNotNull(BallObservation::radiusOrSize).sorted().median(),
+            representative?.boundingBox,
+            backend
         )
     }
 
@@ -433,14 +458,18 @@ class LumaBallStateAnalyzer(
         disappearance: Float,
         frames: Int,
         duration: Double,
-        reason: String
+        reason: String,
+        backend: GolfBallDetectorBackend = GolfBallDetectorBackend.LEGACY_BRIGHT_BLOB,
+        frameTimings: List<GolfBallFrameTiming> = emptyList()
     ) = BallStateValidationResult(
         classification, confidence.coerceIn(0f, 1f), before, after, displacement,
-        disappearance.coerceIn(0f, 1f), frames, duration, reason
+        disappearance.coerceIn(0f, 1f), frames, duration, reason, backend, frameTimings
     )
 
-    private fun invisibleObservation(confidence: Float = 0f) =
-        BallObservation(false, confidence.coerceIn(0f, 1f))
+    private fun invisibleObservation(
+        confidence: Float = 0f,
+        backend: GolfBallDetectorBackend = GolfBallDetectorBackend.LEGACY_BRIGHT_BLOB
+    ) = BallObservation(false, confidence.coerceIn(0f, 1f), backend = backend)
 
     private fun distance(x1: Float, y1: Float, x2: Float, y2: Float) =
         hypot((x2 - x1).toDouble(), (y2 - y1).toDouble()).toFloat()
@@ -462,4 +491,4 @@ fun roiBounds(roi: NormalizedRoi, width: Int, height: Int): PixelRoi {
     return PixelRoi(left, top, right, bottom)
 }
 
-const val BALL_VALIDATOR_VERSION = "android-ball-state-v1"
+const val BALL_VALIDATOR_VERSION = "android-ball-state-onnx-v1"
