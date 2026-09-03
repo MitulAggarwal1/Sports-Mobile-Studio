@@ -45,11 +45,22 @@ class BallStateValidationTest {
     }
 
     @Test
-    fun noReliablePreBallIsUnknownRatherThanPractice() {
+    fun noReliablePreBallIsPracticeSwing() {
         val result = analyzer.validate(blankFrames(), framesAt(40, 70))
 
-        assertEquals(BallShotClassification.UNKNOWN, result.classification)
+        assertEquals(BallShotClassification.PRACTICE_SWING, result.classification)
         assertFalse(result.ballBefore.visible)
+        assertTrue(result.ballAfter.visible)
+        assertEquals("No pre-swing ball detected", result.reason)
+    }
+
+    @Test
+    fun noBallDetectedAnywhereIsPracticeSwing() {
+        val result = analyzer.validate(blankFrames(), blankFrames())
+
+        assertEquals(BallShotClassification.PRACTICE_SWING, result.classification)
+        assertFalse(result.ballBefore.visible)
+        assertFalse(result.ballAfter.visible)
     }
 
     @Test
@@ -58,7 +69,7 @@ class BallStateValidationTest {
 
         val result = analyzer.validate(pre, blankFrames())
 
-        assertEquals(BallShotClassification.UNKNOWN, result.classification)
+        assertEquals(BallShotClassification.PRACTICE_SWING, result.classification)
     }
 
     @Test
@@ -114,6 +125,11 @@ class BallStateValidationTest {
         assertEquals(1, report.unknownCount)
         assertEquals(1, report.incorrectCount)
         assertEquals(0.75, report.coverage, 0.0)
+        assertEquals(1.0, report.realShotAccuracy, 0.0)
+        assertEquals(0.5, report.practiceSwingAccuracy, 0.0)
+        assertEquals(2.0 / 3.0, report.overallAccuracy, 0.0)
+        assertEquals(1, report.falseRealShots)
+        assertEquals(0, report.falsePracticeSwings)
     }
 
     @Test

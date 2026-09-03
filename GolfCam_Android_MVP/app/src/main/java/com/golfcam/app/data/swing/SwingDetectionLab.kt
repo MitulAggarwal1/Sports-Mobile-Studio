@@ -198,8 +198,18 @@ data class BallValidatorEvaluationReport(
     val eligibleCount: Int get() = evaluatedRealSwings + evaluatedPracticeSwings
     val coveredCount: Int get() = eligibleCount - unknownCount
     val coverage: Double get() = if (eligibleCount == 0) 0.0 else coveredCount.toDouble() / eligibleCount
-    val accuracy: Double get() = if (coveredCount == 0) 0.0
+    val realShotAccuracy: Double get() = (realAsReal + realAsPractice).let { coveredReal ->
+        if (coveredReal == 0) 0.0 else realShotCorrect.toDouble() / coveredReal
+    }
+    val practiceSwingAccuracy: Double get() =
+        (practiceAsReal + practiceAsPractice).let { coveredPractice ->
+            if (coveredPractice == 0) 0.0 else practiceSwingCorrect.toDouble() / coveredPractice
+        }
+    val overallAccuracy: Double get() = if (coveredCount == 0) 0.0
         else (realShotCorrect + practiceSwingCorrect).toDouble() / coveredCount
+    val accuracy: Double get() = overallAccuracy
+    val falseRealShots: Int get() = practiceAsReal
+    val falsePracticeSwings: Int get() = realAsPractice
 }
 
 data class DualViewBallValidatorEvaluationReport(
@@ -603,12 +613,14 @@ class SwingDetectionLabController(
                 val faceResult = existing?.result?.takeIf {
                     existing.ballValidatorConfiguration == faceConfiguration.serialized()
                 } ?: if (File(item.facePath).isFile && File(item.facePath).canRead()) {
-                    validator.validate(
-                        LocalVideo(id = item.captureId, path = item.facePath),
-                        item.candidate,
-                        item.sourceDurationSeconds,
-                        faceConfiguration
-                    )
+                    validateViewOrUnavailable("Face-On processing failed") {
+                        validator.validate(
+                            LocalVideo(id = item.captureId, path = item.facePath),
+                            item.candidate,
+                            item.sourceDurationSeconds,
+                            faceConfiguration
+                        )
+                    }
                 } else unavailableBallValidation("Face-On video unavailable")
 
                 val dtlCandidate = synchronizedCandidateForDtl(
@@ -701,12 +713,26 @@ class SwingDetectionLabController(
         if (dtlCandidate.endSeconds < 0.0 || dtlCandidate.startSeconds > duration) {
             return unavailableBallValidation("Synchronized candidate falls outside DTL video")
         }
-        return validator.validate(
-            LocalVideo(id = "${item.captureId}-dtl", path = path),
-            dtlCandidate,
-            duration,
-            configuration
-        )
+        return validateViewOrUnavailable("DTL processing failed") {
+            validator.validate(
+                LocalVideo(id = "${item.captureId}-dtl", path = path),
+                dtlCandidate,
+                duration,
+                configuration
+            )
+        }
+    }
+
+    private suspend fun validateViewOrUnavailable(
+        failureReason: String,
+        validate: suspend () -> BallStateValidationResult
+    ): BallStateValidationResult = try {
+        validate()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        val detail = error.message?.takeIf { it.isNotBlank() }
+        unavailableBallValidation(if (detail == null) failureReason else "$failureReason: $detail")
     }
 
     suspend fun markMissedSwing(captureId: String) {

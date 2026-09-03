@@ -55,19 +55,19 @@ class DualViewBallStateValidationTest {
     }
 
     @Test
-    fun directConflictIsUnknownAndExposed() {
+    fun realShotEvidenceWinsWhenViewsDiffer() {
         val combined = fuseBallStateResults(
             result(BallShotClassification.REAL_SHOT),
             result(BallShotClassification.PRACTICE_SWING)
         )
 
-        assertEquals(BallShotClassification.UNKNOWN, combined.classification)
+        assertEquals(BallShotClassification.REAL_SHOT, combined.classification)
         assertTrue(combined.conflict)
-        assertEquals("Camera views conflict", combined.reason)
+        assertTrue(combined.reason.contains("Face-On indicates a real shot"))
     }
 
     @Test
-    fun bothUnknownRemainUnknown() {
+    fun technicalFailuresInBothViewsRemainUnknown() {
         val combined = fuseBallStateResults(
             unavailableBallValidation("Face-On unavailable"),
             unavailableBallValidation("DTL unavailable")
@@ -75,6 +75,54 @@ class DualViewBallStateValidationTest {
 
         assertEquals(BallShotClassification.UNKNOWN, combined.classification)
         assertFalse(combined.conflict)
+    }
+
+    @Test
+    fun faceProcessingFailureDoesNotPreventDtlResult() = runTest {
+        val face = temporaryVideo("face-failure")
+        val dtl = temporaryVideo("dtl-success")
+        val store = Store(dataset(face, dtl, timing = true))
+        val controller = controller(
+            store,
+            object : BallStateValidator {
+                override val version = BALL_VALIDATOR_VERSION
+
+                override suspend fun validate(
+                    video: LocalVideo,
+                    candidate: SwingCandidate,
+                    sourceDurationSeconds: Double,
+                    configuration: BallValidatorConfiguration
+                ): BallStateValidationResult {
+                    if (!video.id.endsWith("-dtl")) error("decode failure")
+                    return result(BallShotClassification.REAL_SHOT, 0.91f)
+                }
+            }
+        )
+
+        controller.startReview(false)
+        controller.validateCurrentReviewItem()
+
+        val record = store.dataset.ballValidations.single()
+        assertEquals(BallShotClassification.UNKNOWN, record.result.classification)
+        assertTrue(record.result.reason.contains("Face-On processing failed"))
+        assertEquals(BallShotClassification.REAL_SHOT, record.dtlResult!!.classification)
+        assertEquals(BallShotClassification.REAL_SHOT, record.combinedResult!!.classification)
+    }
+
+    @Test
+    fun noDetectionInBothViewsIsPracticeButDtlRealShotOverridesFacePractice() {
+        val noDetection = LumaBallStateAnalyzer().validate(
+            List(5) { blankFrame() }, List(5) { blankFrame() }
+        )
+        val bothNoDetection = fuseBallStateResults(noDetection, noDetection)
+        val dtlReal = fuseBallStateResults(
+            noDetection, result(BallShotClassification.REAL_SHOT, 0.88f)
+        )
+
+        assertEquals(BallShotClassification.PRACTICE_SWING, noDetection.classification)
+        assertEquals(BallShotClassification.PRACTICE_SWING, bothNoDetection.classification)
+        assertEquals(BallShotClassification.REAL_SHOT, dtlReal.classification)
+        assertEquals(0.88f, dtlReal.confidence, 0f)
     }
 
     @Test
@@ -214,9 +262,10 @@ class DualViewBallStateValidationTest {
         assertEquals(2, report.faceOn.realShotCorrect + report.faceOn.practiceSwingCorrect)
         assertEquals(1, report.dtl.incorrectCount)
         assertEquals(1, report.combined.realShotCorrect)
-        assertEquals(1, report.combined.unknownCount)
+        assertEquals(0, report.combined.unknownCount)
         assertEquals(1, report.combined.conflicts)
-        assertEquals(0.5, report.combined.coverage, 0.0)
+        assertEquals(1.0, report.combined.coverage, 0.0)
+        assertEquals(0.5, report.combined.overallAccuracy, 0.0)
     }
 
     private fun reviewItem(
@@ -238,7 +287,7 @@ class DualViewBallStateValidationTest {
         )
     }
 
-    private fun controller(store: Store, validator: RecordingValidator) = SwingDetectionLabController(
+    private fun controller(store: Store, validator: BallStateValidator) = SwingDetectionLabController(
         SwingLabVideoImporter { error("unused") },
         object : SwingDetectionEngine {
             override suspend fun analyze(video: LocalVideo): SwingDetectionResult = error("unused")
@@ -278,6 +327,8 @@ class DualViewBallStateValidationTest {
         classification, confidence, BallObservation(true, confidence, 10f, 10f, 4f),
         BallObservation(false, confidence), null, 1f, 10, 0.01, "test evidence"
     )
+
+    private fun blankFrame() = LumaFrame(0.0, 100, 100, ByteArray(10_000) { 40 })
 
     private fun temporaryVideo(name: String) = File.createTempFile(name, ".mp4").apply {
         writeBytes(name.encodeToByteArray())

@@ -167,6 +167,24 @@ fun fuseBallStateResults(
     val reason: String
     val conflict: Boolean
     when {
+        !faceKnown && !dtlKnown -> {
+            classification = BallShotClassification.UNKNOWN
+            confidence = 0f
+            reason = "Neither camera view could be evaluated"
+            conflict = false
+        }
+        faceKnown && !dtlKnown -> {
+            classification = faceOn.classification
+            confidence = faceOn.confidence
+            reason = "Face-On evidence; DTL unavailable"
+            conflict = false
+        }
+        !faceKnown && dtlKnown -> {
+            classification = dtl.classification
+            confidence = dtl.confidence
+            reason = "DTL evidence; Face-On unavailable"
+            conflict = false
+        }
         faceKnown && dtlKnown && faceOn.classification == dtl.classification -> {
             classification = faceOn.classification
             val strongest = maxOf(faceOn.confidence, dtl.confidence)
@@ -175,32 +193,22 @@ fun fuseBallStateResults(
             conflict = false
         }
         faceKnown && dtlKnown -> {
-            classification = BallShotClassification.UNKNOWN
-            confidence = 0f
-            reason = "Camera views conflict"
+            val realEvidence = if (faceOn.classification == BallShotClassification.REAL_SHOT) {
+                faceOn
+            } else dtl
+            classification = BallShotClassification.REAL_SHOT
+            confidence = realEvidence.confidence
+            reason = if (faceOn.classification == BallShotClassification.REAL_SHOT) {
+                "Face-On indicates a real shot; DTL did not confirm displacement"
+            } else {
+                "DTL indicates a real shot despite Face-On practice-swing evidence"
+            }
             conflict = true
-        }
-        faceKnown -> {
-            classification = faceOn.classification
-            confidence = faceOn.confidence
-            val dtlReason = if (dtl.reason.startsWith("DTL", ignoreCase = true)) dtl.reason
-                else "DTL ${dtl.reason.lowercase()}"
-            reason = "Face-On evidence; $dtlReason"
-            conflict = false
-        }
-        dtlKnown -> {
-            classification = dtl.classification
-            confidence = dtl.confidence
-            val faceReason = if (faceOn.reason.startsWith("Face-On", ignoreCase = true)) {
-                faceOn.reason
-            } else "Face-On ${faceOn.reason.lowercase()}"
-            reason = "DTL evidence; $faceReason"
-            conflict = false
         }
         else -> {
             classification = BallShotClassification.UNKNOWN
             confidence = 0f
-            reason = "Both camera views are unknown"
+            reason = "Neither camera view could be evaluated"
             conflict = false
         }
     }
@@ -269,19 +277,19 @@ class LumaBallStateAnalyzer(
         frameTimings: List<GolfBallFrameTiming> = emptyList()
     ): BallStateValidationResult {
         val pre = aggregate(preDetections)
+        val post = aggregate(postDetections)
         if (!pre.visible) return result(
-            BallShotClassification.UNKNOWN,
-            pre.confidence,
+            BallShotClassification.PRACTICE_SWING,
+            (1f - pre.confidence).coerceIn(0f, 1f),
             pre,
-            invisibleObservation(backend = backend),
+            post,
             null,
             0f,
             preDetections.size + postDetections.size,
             processingDurationSeconds,
-            "Ball not confidently visible before candidate", backend, frameTimings
+            "No pre-swing ball detected", backend, frameTimings
         )
 
-        val post = aggregate(postDetections)
         val originalX = requireNotNull(pre.centerX)
         val originalY = requireNotNull(pre.centerY)
         val nearOriginal = postDetections.count { observation ->
@@ -303,7 +311,7 @@ class LumaBallStateAnalyzer(
             0f,
             preDetections.size + postDetections.size,
             processingDurationSeconds,
-            "Ball remains at the original position", backend, frameTimings
+            "Ball remained at original position", backend, frameTimings
         )
 
         if (post.visible && post.centerX != null && post.centerY != null) {
@@ -317,7 +325,7 @@ class LumaBallStateAnalyzer(
                 0f,
                 preDetections.size + postDetections.size,
                 processingDurationSeconds,
-                "Ball position changed substantially", backend, frameTimings
+                "Pre-swing ball detected; displaced after swing", backend, frameTimings
             )
         }
 
@@ -334,11 +342,11 @@ class LumaBallStateAnalyzer(
             absenceFraction,
             preDetections.size + postDetections.size,
             processingDurationSeconds,
-            "Ball absent from its original position after candidate", backend, frameTimings
+            "Pre-swing ball detected; absent after swing", backend, frameTimings
         )
 
         return result(
-            BallShotClassification.UNKNOWN,
+            BallShotClassification.PRACTICE_SWING,
             minOf(pre.confidence, 0.5f),
             pre,
             post,
@@ -346,7 +354,7 @@ class LumaBallStateAnalyzer(
             absenceFraction,
             preDetections.size + postDetections.size,
             processingDurationSeconds,
-            "Post-candidate ball state is ambiguous", backend, frameTimings
+            "No convincing ball displacement", backend, frameTimings
         )
     }
 
@@ -496,4 +504,4 @@ fun roiBounds(roi: NormalizedRoi, width: Int, height: Int): PixelRoi {
     return PixelRoi(left, top, right, bottom)
 }
 
-const val BALL_VALIDATOR_VERSION = "android-ball-state-onnx-v1.2-full-frame-roi-filter"
+const val BALL_VALIDATOR_VERSION = "android-ball-state-onnx-v1.3-binary-classification"
