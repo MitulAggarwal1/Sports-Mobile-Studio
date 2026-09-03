@@ -15,6 +15,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -33,6 +34,10 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.golfcam.app.data.swing.SwingDetectionLabState
+import com.golfcam.app.data.swing.BallObservation
+import com.golfcam.app.data.swing.BallStateValidationResult
+import com.golfcam.app.data.swing.BallValidatorEvaluationReport
+import com.golfcam.app.data.swing.NormalizedRoi
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
 import com.golfcam.app.data.swing.SwingLabPreview
 import com.golfcam.app.data.swing.SwingLabSavedCapture
@@ -63,6 +68,9 @@ fun SwingDetectionLabSection(
     onSkipReview: () -> Unit,
     onCloseReview: () -> Unit,
     onLabelReviewItem: (SwingLabDeveloperLabel) -> Unit,
+    onValidateReviewItemBallState: () -> Unit,
+    onEvaluateBallValidator: () -> Unit,
+    onBallRoiChange: (NormalizedRoi) -> Unit,
     onMarkCaptureMissedSwing: (String) -> Unit,
     onRunSavedCapture: (String) -> Unit,
     onSelectVideo: () -> Unit,
@@ -91,6 +99,7 @@ fun SwingDetectionLabSection(
                     onSkip = onSkipReview,
                     onClose = onCloseReview,
                     onLabel = onLabelReviewItem,
+                    onValidateBallState = onValidateReviewItemBallState,
                     onMarkMissed = onMarkCaptureMissedSwing
                 )
                 return@Column
@@ -125,6 +134,16 @@ fun SwingDetectionLabSection(
             OutlinedButton(onClick = onReviewUnlabeled, enabled = counts.remaining > 0) {
                 Text("Review Unlabeled")
             }
+            BallRoiEditor(state.ballValidatorConfiguration.roi, onBallRoiChange)
+            Button(
+                onClick = onEvaluateBallValidator,
+                enabled = counts.reviewed > 0 && !state.ballValidationRunning
+            ) {
+                Text(if (state.ballValidationRunning) "Evaluating Ball Validator…"
+                    else "Evaluate Ball Validator Against Labels")
+            }
+            if (state.ballValidationRunning) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.ballEvaluationReport?.let { BallEvaluationReport(it) }
             Text("Saved GolfCam Captures", style = MaterialTheme.typography.titleSmall)
             if (state.savedCaptures.isEmpty()) {
                 Text("No downloaded GolfCam captures are available.")
@@ -212,6 +231,48 @@ fun SwingDetectionLabSection(
 }
 
 @Composable
+private fun BallRoiEditor(roi: NormalizedRoi, onChange: (NormalizedRoi) -> Unit) {
+    Text("Ball search ROI", style = MaterialTheme.typography.titleSmall)
+    Text(
+        String.format(Locale.US, "x %.2f · y %.2f · width %.2f · height %.2f",
+            roi.x, roi.y, roi.width, roi.height),
+        style = MaterialTheme.typography.bodySmall
+    )
+    Text("X", style = MaterialTheme.typography.labelSmall)
+    Slider(
+        value = roi.x.toFloat(),
+        onValueChange = {
+            onChange(roi.copy(x = it.toDouble().coerceAtMost(1.0 - roi.width)))
+        },
+        valueRange = 0f..(1.0 - roi.width).toFloat()
+    )
+    Text("Y", style = MaterialTheme.typography.labelSmall)
+    Slider(
+        value = roi.y.toFloat(),
+        onValueChange = {
+            onChange(roi.copy(y = it.toDouble().coerceAtMost(1.0 - roi.height)))
+        },
+        valueRange = 0f..(1.0 - roi.height).toFloat()
+    )
+    Text("Width", style = MaterialTheme.typography.labelSmall)
+    Slider(
+        value = roi.width.toFloat(),
+        onValueChange = {
+            onChange(roi.copy(width = it.toDouble().coerceAtMost(1.0 - roi.x)))
+        },
+        valueRange = 0.05f..(1.0 - roi.x).toFloat()
+    )
+    Text("Height", style = MaterialTheme.typography.labelSmall)
+    Slider(
+        value = roi.height.toFloat(),
+        onValueChange = {
+            onChange(roi.copy(height = it.toDouble().coerceAtMost(1.0 - roi.y)))
+        },
+        valueRange = 0.05f..(1.0 - roi.y).toFloat()
+    )
+}
+
+@Composable
 private fun SavedCaptureLabCard(
     capture: SwingLabSavedCapture,
     selected: Boolean,
@@ -274,6 +335,7 @@ private fun SwingLabReviewPanel(
     onSkip: () -> Unit,
     onClose: () -> Unit,
     onLabel: (SwingLabDeveloperLabel) -> Unit,
+    onValidateBallState: () -> Unit,
     onMarkMissed: (String) -> Unit
 ) {
     val item = review.current ?: return
@@ -284,6 +346,8 @@ private fun SwingLabReviewPanel(
     Text("Capture: ${formatLabCaptureDate(item.capturedAtMillis)} · ${item.captureId}")
     Text(swingLabCandidatePresentation(item.candidate))
     item.label?.let { Text("Current label: ${it.displayName}") }
+    item.ballValidation?.let { BallValidationEvidence(it) }
+        ?: OutlinedButton(onClick = onValidateBallState) { Text("Validate Ball State") }
     persistenceError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     swingLabCandidateLabels().forEach { label ->
             Button(onClick = { onLabel(label) }, modifier = Modifier.fillMaxWidth()) {
@@ -300,6 +364,54 @@ private fun SwingLabReviewPanel(
         OutlinedButton(onClick = onSkip) { Text("Next / Skip") }
         OutlinedButton(onClick = onClose) { Text("Close Review") }
     }
+}
+
+@Composable
+private fun BallValidationEvidence(result: BallStateValidationResult) {
+    HorizontalDivider()
+    Text("Ball validator: ${result.classification}", style = MaterialTheme.typography.titleSmall)
+    Text("Confidence: ${String.format(Locale.US, "%.2f", result.confidence)}")
+    Text("Before: ${ballObservationPresentation(result.ballBefore)}")
+    Text("After: ${ballObservationPresentation(result.ballAfter)}")
+    result.displacementPixels?.let {
+        Text("Displacement: ${String.format(Locale.US, "%.1f px", it)}")
+    }
+    Text("Reason: ${result.reason}")
+    Text(
+        "Frames: ${result.framesExamined} · validation: ${formatLabSeconds(result.processingDurationSeconds)}",
+        style = MaterialTheme.typography.bodySmall
+    )
+}
+
+@Composable
+private fun BallEvaluationReport(report: BallValidatorEvaluationReport) {
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Ball validator evaluation", style = MaterialTheme.typography.titleSmall)
+            Text("Evaluated real swings: ${report.evaluatedRealSwings}")
+            Text("Evaluated practice swings: ${report.evaluatedPracticeSwings}")
+            Text("REAL_SHOT correct: ${report.realShotCorrect}")
+            Text("PRACTICE_SWING correct: ${report.practiceSwingCorrect}")
+            Text("UNKNOWN: ${report.unknownCount}")
+            Text("Incorrect: ${report.incorrectCount}")
+            Text("Coverage: ${String.format(Locale.US, "%.1f%%", report.coverage * 100.0)}")
+            Text("Expected \\ Predicted | REAL | PRACTICE | UNKNOWN")
+            Text("REAL | ${report.realAsReal} | ${report.realAsPractice} | ${report.realAsUnknown}")
+            Text("PRACTICE | ${report.practiceAsReal} | ${report.practiceAsPractice} | ${report.practiceAsUnknown}")
+        }
+    }
+}
+
+fun ballObservationPresentation(observation: BallObservation): String = if (!observation.visible) {
+    "Ball not visible"
+} else {
+    String.format(
+        Locale.US,
+        "Ball visible at x=%.1f, y=%.1f (confidence %.2f)",
+        observation.centerX,
+        observation.centerY,
+        observation.confidence
+    )
 }
 
 @Composable

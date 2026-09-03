@@ -139,6 +139,10 @@ class MainActivity : ComponentActivity() {
                     onCloseSwingLabReview = viewModel::closeSwingLabReview,
                     onLabelCurrentSwingLabReviewItem =
                         viewModel::labelCurrentSwingLabReviewItem,
+                    onValidateCurrentSwingLabBallState =
+                        viewModel::validateCurrentSwingLabBallState,
+                    onEvaluateSwingLabBallValidator = viewModel::evaluateSwingLabBallValidator,
+                    onSwingLabBallRoiChange = viewModel::setSwingLabBallRoi,
                     onMarkSwingLabMissedSwing = viewModel::markSwingLabMissedSwing,
                     onRunSwingLabSavedCapture = viewModel::runSwingLabSavedCapture,
                     onRunSwingLabDetection = viewModel::runSwingLabDetection,

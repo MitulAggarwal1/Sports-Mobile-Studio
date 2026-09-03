@@ -17,6 +17,8 @@ import com.golfcam.app.data.swing.TwoCameraTrimProcessor
 import com.golfcam.app.data.swing.PostStopSwingWorkflow
 import com.golfcam.app.data.swing.AndroidSwingLabLabelStore
 import com.golfcam.app.data.swing.AndroidSwingLabBatchStore
+import com.golfcam.app.data.swing.AndroidBallStateValidator
+import com.golfcam.app.data.swing.NormalizedRoi
 import com.golfcam.app.data.swing.AndroidSwingLabVideoImporter
 import com.golfcam.app.data.swing.SwingDetectionLabController
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
@@ -92,7 +94,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         swingLabVideoImporter,
         swingDetectionEngine,
         AndroidSwingLabLabelStore(application),
-        AndroidSwingLabBatchStore(application)
+        AndroidSwingLabBatchStore(application),
+        AndroidBallStateValidator()
     )
     private val previewReleaseGate = PreviewReleaseGate()
     private val livePreviewSessionFactory = Media3LivePreviewSessionFactory(application)
@@ -880,6 +883,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun labelCurrentSwingLabReviewItem(label: SwingLabDeveloperLabel) {
         if (!BuildConfig.DEBUG) return
         viewModelScope.launch { swingLabController.labelCurrentReviewItem(label) }
+    }
+
+    fun validateCurrentSwingLabBallState() {
+        if (!BuildConfig.DEBUG) return
+        viewModelScope.launch { swingLabController.validateCurrentReviewItem() }
+    }
+
+    fun evaluateSwingLabBallValidator() {
+        if (!BuildConfig.DEBUG) return
+        viewModelScope.launch { swingLabController.evaluateBallValidatorAgainstLabels() }
+    }
+
+    fun setSwingLabBallRoi(roi: NormalizedRoi) {
+        if (BuildConfig.DEBUG) swingLabController.setBallRoi(roi)
     }
 
     fun markSwingLabMissedSwing(captureId: String) {
