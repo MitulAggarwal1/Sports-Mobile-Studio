@@ -38,7 +38,8 @@ data class SwingLabSavedCapture(
     val faceRecordingStartedAtSeconds: Double? = null,
     val dtlRecordingStartedAtSeconds: Double? = null,
     val faceVideoIdentity: String? = null,
-    val dtlVideoIdentity: String? = null
+    val dtlVideoIdentity: String? = null,
+    val dtlDurationSeconds: Double? = null
 )
 
 enum class SwingLabDeveloperLabel(val displayName: String) {
@@ -66,7 +67,8 @@ data class SwingLabCachedAnalysis(
     val analysisTimestamp: String,
     val analysisDurationSeconds: Double,
     val backend: String,
-    val framesAnalyzed: Int
+    val framesAnalyzed: Int,
+    val dtlDurationSeconds: Double? = null
 )
 
 data class SwingLabReviewDecision(
@@ -101,14 +103,22 @@ data class SwingLabBallValidation(
     val ballValidatorVersion: String,
     val ballValidatorConfiguration: String,
     val result: BallStateValidationResult,
-    val validatedAt: String
+    val validatedAt: String,
+    val dtlVideoIdentity: String? = null,
+    val dtlBallValidatorConfiguration: String? = null,
+    val dtlResult: BallStateValidationResult? = null,
+    val combinedResult: CombinedBallStateValidationResult? = null,
+    val dtlCandidateStartSeconds: Double? = null,
+    val dtlCandidateEndSeconds: Double? = null
 )
 
 data class SwingLabBatchDataset(
     val analyses: List<SwingLabCachedAnalysis> = emptyList(),
     val decisions: List<SwingLabReviewDecision> = emptyList(),
     val missedSwings: List<SwingLabMissedSwing> = emptyList(),
-    val ballValidations: List<SwingLabBallValidation> = emptyList()
+    val ballValidations: List<SwingLabBallValidation> = emptyList(),
+    val faceBallValidatorConfiguration: BallValidatorConfiguration = BallValidatorConfiguration(),
+    val dtlBallValidatorConfiguration: BallValidatorConfiguration = BallValidatorConfiguration()
 )
 
 interface SwingLabBatchStore {
@@ -130,7 +140,9 @@ data class SwingLabReviewItem(
     val detectorConfiguration: String,
     val sourceDurationSeconds: Double,
     val label: SwingLabDeveloperLabel? = null,
-    val ballValidation: BallStateValidationResult? = null
+    val ballValidation: SwingLabBallValidation? = null,
+    val dtlDurationSeconds: Double? = null,
+    val dtlVideoIdentity: String? = null
 ) {
     val stableId: String
         get() = listOf(
@@ -178,12 +190,21 @@ data class BallValidatorEvaluationReport(
     val realAsUnknown: Int,
     val practiceAsReal: Int,
     val practiceAsPractice: Int,
-    val practiceAsUnknown: Int
+    val practiceAsUnknown: Int,
+    val conflicts: Int = 0
 ) {
     val eligibleCount: Int get() = evaluatedRealSwings + evaluatedPracticeSwings
     val coveredCount: Int get() = eligibleCount - unknownCount
     val coverage: Double get() = if (eligibleCount == 0) 0.0 else coveredCount.toDouble() / eligibleCount
+    val accuracy: Double get() = if (coveredCount == 0) 0.0
+        else (realShotCorrect + practiceSwingCorrect).toDouble() / coveredCount
 }
+
+data class DualViewBallValidatorEvaluationReport(
+    val faceOn: BallValidatorEvaluationReport,
+    val dtl: BallValidatorEvaluationReport,
+    val combined: BallValidatorEvaluationReport
+)
 
 data class SwingLabLabelRecord(
     val videoId: String,
@@ -234,8 +255,9 @@ data class SwingDetectionLabState(
     val reviewSession: SwingLabReviewSession? = null,
     val persistenceError: String? = null,
     val ballValidationRunning: Boolean = false,
-    val ballEvaluationReport: BallValidatorEvaluationReport? = null,
-    val ballValidatorConfiguration: BallValidatorConfiguration = BallValidatorConfiguration()
+    val ballEvaluationReport: DualViewBallValidatorEvaluationReport? = null,
+    val ballValidatorConfiguration: BallValidatorConfiguration = BallValidatorConfiguration(),
+    val dtlBallValidatorConfiguration: BallValidatorConfiguration = BallValidatorConfiguration()
 )
 
 class SwingDetectionLabController(
@@ -256,6 +278,12 @@ class SwingDetectionLabController(
         if (!datasetLoaded) {
             dataset = batchStore.load()
             datasetLoaded = true
+            _state.update {
+                it.copy(
+                    ballValidatorConfiguration = dataset.faceBallValidatorConfiguration,
+                    dtlBallValidatorConfiguration = dataset.dtlBallValidatorConfiguration
+                )
+            }
             publishDatasetState()
         }
     }
@@ -266,10 +294,30 @@ class SwingDetectionLabController(
         }
     }
 
-    fun setBallRoi(roi: NormalizedRoi) {
+    suspend fun setBallRoi(view: BallCameraView, roi: NormalizedRoi) {
+        loadPersistedData()
+        try {
+            datasetMutex.withLock {
+                val updated = if (view == BallCameraView.FACE_ON) dataset.copy(
+                    faceBallValidatorConfiguration = dataset.faceBallValidatorConfiguration.copy(roi = roi)
+                ) else dataset.copy(
+                    dtlBallValidatorConfiguration = dataset.dtlBallValidatorConfiguration.copy(roi = roi)
+                )
+                batchStore.save(updated)
+                dataset = updated
+            }
+        } catch (error: Throwable) {
+            _state.update {
+                it.copy(persistenceError = error.message ?: "Could not save ball ROI")
+            }
+            return
+        }
         _state.update {
-            it.copy(
+            if (view == BallCameraView.FACE_ON) it.copy(
                 ballValidatorConfiguration = it.ballValidatorConfiguration.copy(roi = roi),
+                ballEvaluationReport = null
+            ) else it.copy(
+                dtlBallValidatorConfiguration = it.dtlBallValidatorConfiguration.copy(roi = roi),
                 ballEvaluationReport = null
             )
         }
@@ -306,9 +354,15 @@ class SwingDetectionLabController(
                     capture.faceVideoIdentity != null
                 ) {
                     val cached = dataset.analyses.firstOrNull { it.matches(capture) }
-                    val analysis = cached ?: analyzeSavedCapture(capture)
+                    val analysis = cached?.copy(
+                        dtlVideoIdentity = capture.dtlVideoIdentity,
+                        dtlPath = capture.dtlPath,
+                        faceRecordingStartedAtSeconds = capture.faceRecordingStartedAtSeconds,
+                        dtlRecordingStartedAtSeconds = capture.dtlRecordingStartedAtSeconds,
+                        dtlDurationSeconds = capture.dtlDurationSeconds
+                    ) ?: analyzeSavedCapture(capture)
                     found += analysis.candidates.size
-                    if (cached == null) {
+                    if (cached != analysis) {
                         datasetMutex.withLock {
                             dataset = dataset.copy(
                                 analyses = dataset.analyses
@@ -469,38 +523,59 @@ class SwingDetectionLabController(
             it.copy(ballValidationRunning = true, error = null, persistenceError = null)
         }
         try {
-            val configuration = _state.value.ballValidatorConfiguration
+            val faceConfiguration = _state.value.ballValidatorConfiguration
+            val dtlConfiguration = _state.value.dtlBallValidatorConfiguration
             items.forEach { item ->
-                val cached = currentBallValidation(item, validator, configuration)
-                if (cached == null) {
-                    val result = validator.validate(
+                val existing = candidateBallValidation(item, validator.version)
+                val faceResult = existing?.result?.takeIf {
+                    existing.ballValidatorConfiguration == faceConfiguration.serialized()
+                } ?: if (File(item.facePath).isFile && File(item.facePath).canRead()) {
+                    validator.validate(
                         LocalVideo(id = item.captureId, path = item.facePath),
                         item.candidate,
                         item.sourceDurationSeconds,
-                        configuration
+                        faceConfiguration
                     )
-                    val record = SwingLabBallValidation(
-                        captureId = item.captureId,
-                        faceVideoIdentity = item.faceVideoIdentity,
-                        candidateIndex = item.candidateIndex,
-                        candidateStartSeconds = item.candidate.startSeconds,
-                        candidateEndSeconds = item.candidate.endSeconds,
-                        ballValidatorVersion = validator.version,
-                        ballValidatorConfiguration = configuration.serialized(),
-                        result = result,
-                        validatedAt = now()
+                } else unavailableBallValidation("Face-On video unavailable")
+
+                val dtlCandidate = synchronizedCandidateForDtl(
+                    item.candidate,
+                    item.faceRecordingStartedAtSeconds,
+                    item.dtlRecordingStartedAtSeconds
+                )
+                val dtlResult = existing?.dtlResult?.takeIf {
+                    existing.dtlVideoIdentity == item.dtlVideoIdentity &&
+                        existing.dtlBallValidatorConfiguration == dtlConfiguration.serialized() &&
+                        existing.dtlCandidateStartSeconds == dtlCandidate?.startSeconds &&
+                        existing.dtlCandidateEndSeconds == dtlCandidate?.endSeconds
+                } ?: validateDtlView(item, validator, dtlConfiguration)
+                val record = SwingLabBallValidation(
+                    captureId = item.captureId,
+                    faceVideoIdentity = item.faceVideoIdentity,
+                    candidateIndex = item.candidateIndex,
+                    candidateStartSeconds = item.candidate.startSeconds,
+                    candidateEndSeconds = item.candidate.endSeconds,
+                    ballValidatorVersion = validator.version,
+                    ballValidatorConfiguration = faceConfiguration.serialized(),
+                    result = faceResult,
+                    validatedAt = now(),
+                    dtlVideoIdentity = item.dtlVideoIdentity,
+                    dtlBallValidatorConfiguration = dtlConfiguration.serialized(),
+                    dtlResult = dtlResult,
+                    combinedResult = fuseBallStateResults(faceResult, dtlResult),
+                    dtlCandidateStartSeconds = dtlCandidate?.startSeconds,
+                    dtlCandidateEndSeconds = dtlCandidate?.endSeconds
+                )
+                datasetMutex.withLock {
+                    val updated = dataset.copy(
+                        ballValidations = dataset.ballValidations.filterNot {
+                            it.captureId == item.captureId &&
+                                it.faceVideoIdentity == item.faceVideoIdentity &&
+                                it.candidateIndex == item.candidateIndex
+                        } + record
                     )
-                    datasetMutex.withLock {
-                        val updated = dataset.copy(
-                            ballValidations = dataset.ballValidations.filterNot {
-                                it.captureId == item.captureId &&
-                                    it.faceVideoIdentity == item.faceVideoIdentity &&
-                                    it.candidateIndex == item.candidateIndex
-                            } + record
-                        )
-                        batchStore.save(updated)
-                        dataset = updated
-                    }
+                    batchStore.save(updated)
+                    dataset = updated
                 }
             }
             val refreshedItems = reviewItems()
@@ -517,7 +592,7 @@ class SwingDetectionLabController(
                         ))
                     },
                     ballEvaluationReport = if (publishEvaluation) {
-                        ballValidatorEvaluation(refreshedItems)
+                        dualViewBallValidatorEvaluation(refreshedItems)
                     } else state.ballEvaluationReport
                 )
             }
@@ -532,6 +607,33 @@ class SwingDetectionLabController(
                 )
             }
         }
+    }
+
+    private suspend fun validateDtlView(
+        item: SwingLabReviewItem,
+        validator: BallStateValidator,
+        configuration: BallValidatorConfiguration
+    ): BallStateValidationResult {
+        val path = item.dtlPath
+        if (path == null || !File(path).isFile || !File(path).canRead()) {
+            return unavailableBallValidation("DTL video unavailable")
+        }
+        val dtlCandidate = synchronizedCandidateForDtl(
+            item.candidate,
+            item.faceRecordingStartedAtSeconds,
+            item.dtlRecordingStartedAtSeconds
+        ) ?: return unavailableBallValidation("DTL timing metadata unavailable")
+        val duration = item.dtlDurationSeconds
+            ?: return unavailableBallValidation("DTL duration unavailable")
+        if (dtlCandidate.endSeconds < 0.0 || dtlCandidate.startSeconds > duration) {
+            return unavailableBallValidation("Synchronized candidate falls outside DTL video")
+        }
+        return validator.validate(
+            LocalVideo(id = "${item.captureId}-dtl", path = path),
+            dtlCandidate,
+            duration,
+            configuration
+        )
     }
 
     suspend fun markMissedSwing(captureId: String) {
@@ -752,7 +854,8 @@ class SwingDetectionLabController(
             analysisTimestamp = now(),
             analysisDurationSeconds = result.analysisDurationSeconds,
             backend = result.backend,
-            framesAnalyzed = result.framesAnalyzed
+            framesAnalyzed = result.framesAnalyzed,
+            dtlDurationSeconds = capture.dtlDurationSeconds
         )
     }
 
@@ -765,6 +868,9 @@ class SwingDetectionLabController(
     private fun reviewItems(): List<SwingLabReviewItem> = currentAnalyses()
         .sortedByDescending(SwingLabCachedAnalysis::capturedAtMillis)
         .flatMap { analysis ->
+            val savedCapture = _state.value.savedCaptures.firstOrNull {
+                it.captureId == analysis.captureId
+            }
             analysis.candidates.mapIndexed { index, candidate ->
                 val decision = dataset.decisions.lastOrNull {
                     it.captureId == analysis.captureId &&
@@ -780,17 +886,22 @@ class SwingDetectionLabController(
                     candidate = candidate,
                     faceVideoIdentity = analysis.faceVideoIdentity,
                     facePath = analysis.facePath,
-                    dtlPath = analysis.dtlPath,
-                    faceRecordingStartedAtSeconds = analysis.faceRecordingStartedAtSeconds,
-                    dtlRecordingStartedAtSeconds = analysis.dtlRecordingStartedAtSeconds,
+                    dtlPath = savedCapture?.dtlPath ?: analysis.dtlPath,
+                    faceRecordingStartedAtSeconds = savedCapture?.faceRecordingStartedAtSeconds
+                        ?: analysis.faceRecordingStartedAtSeconds,
+                    dtlRecordingStartedAtSeconds = savedCapture?.dtlRecordingStartedAtSeconds
+                        ?: analysis.dtlRecordingStartedAtSeconds,
                     detectorVersion = analysis.detectorVersion,
                     detectorConfiguration = analysis.detectorConfiguration,
                     sourceDurationSeconds = analysis.sourceDurationSeconds,
                     label = decision?.label?.let {
                         runCatching { SwingLabDeveloperLabel.valueOf(it) }.getOrNull()
                     },
-                    ballValidation = currentBallValidation(analysis, index)?.result
-                )
+                    ballValidation = null,
+                    dtlDurationSeconds = savedCapture?.dtlDurationSeconds
+                        ?: analysis.dtlDurationSeconds,
+                    dtlVideoIdentity = savedCapture?.dtlVideoIdentity ?: analysis.dtlVideoIdentity
+                ).let { it.copy(ballValidation = currentBallValidation(it)) }
             }
         }
 
@@ -799,35 +910,36 @@ class SwingDetectionLabController(
             it.detectorConfiguration == SWING_LAB_DETECTOR_CONFIGURATION
     }
 
-    private fun currentBallValidation(
+    private fun candidateBallValidation(
         item: SwingLabReviewItem,
-        validator: BallStateValidator = requireNotNull(ballValidator),
-        configuration: BallValidatorConfiguration = _state.value.ballValidatorConfiguration
+        validatorVersion: String
     ): SwingLabBallValidation? = dataset.ballValidations.lastOrNull {
         it.captureId == item.captureId &&
             it.faceVideoIdentity == item.faceVideoIdentity &&
             it.candidateIndex == item.candidateIndex &&
             it.candidateStartSeconds == item.candidate.startSeconds &&
             it.candidateEndSeconds == item.candidate.endSeconds &&
-            it.ballValidatorVersion == validator.version &&
-            it.ballValidatorConfiguration == configuration.serialized()
+            it.ballValidatorVersion == validatorVersion
     }
 
-    private fun currentBallValidation(
-        analysis: SwingLabCachedAnalysis,
-        candidateIndex: Int
-    ): SwingLabBallValidation? {
+    private fun currentBallValidation(item: SwingLabReviewItem): SwingLabBallValidation? {
         val validator = ballValidator ?: return null
-        val configuration = _state.value.ballValidatorConfiguration
-        val candidate = analysis.candidates.getOrNull(candidateIndex) ?: return null
-        return dataset.ballValidations.lastOrNull {
-            it.captureId == analysis.captureId &&
-                it.faceVideoIdentity == analysis.faceVideoIdentity &&
-                it.candidateIndex == candidateIndex &&
-                it.candidateStartSeconds == candidate.startSeconds &&
-                it.candidateEndSeconds == candidate.endSeconds &&
-                it.ballValidatorVersion == validator.version &&
-                it.ballValidatorConfiguration == configuration.serialized()
+        val faceConfiguration = _state.value.ballValidatorConfiguration
+        val dtlConfiguration = _state.value.dtlBallValidatorConfiguration
+        return candidateBallValidation(item, validator.version)?.takeIf {
+            it.ballValidatorConfiguration == faceConfiguration.serialized() &&
+                it.dtlVideoIdentity == item.dtlVideoIdentity &&
+                it.dtlBallValidatorConfiguration == dtlConfiguration.serialized() &&
+                it.dtlCandidateStartSeconds == synchronizedCandidateForDtl(
+                    item.candidate,
+                    item.faceRecordingStartedAtSeconds,
+                    item.dtlRecordingStartedAtSeconds
+                )?.startSeconds &&
+                it.dtlCandidateEndSeconds == synchronizedCandidateForDtl(
+                    item.candidate,
+                    item.faceRecordingStartedAtSeconds,
+                    item.dtlRecordingStartedAtSeconds
+                )?.endSeconds
         }
     }
 
@@ -907,13 +1019,31 @@ private data class SwingLabReviewKey(
     val detectorConfiguration: String
 )
 
-fun ballValidatorEvaluation(items: List<SwingLabReviewItem>): BallValidatorEvaluationReport {
+enum class BallEvaluationView { FACE_ON, DTL, COMBINED }
+
+fun dualViewBallValidatorEvaluation(
+    items: List<SwingLabReviewItem>
+) = DualViewBallValidatorEvaluationReport(
+    faceOn = ballValidatorEvaluation(items, BallEvaluationView.FACE_ON),
+    dtl = ballValidatorEvaluation(items, BallEvaluationView.DTL),
+    combined = ballValidatorEvaluation(items, BallEvaluationView.COMBINED)
+)
+
+fun ballValidatorEvaluation(
+    items: List<SwingLabReviewItem>,
+    view: BallEvaluationView = BallEvaluationView.COMBINED
+): BallValidatorEvaluationReport {
     val eligible = items.filter {
         it.label == SwingLabDeveloperLabel.REAL_SWING ||
             it.label == SwingLabDeveloperLabel.PRACTICE_SWING
     }
-    fun count(label: SwingLabDeveloperLabel, classification: BallShotClassification) =
-        eligible.count { it.label == label && it.ballValidation?.classification == classification }
+    fun classification(item: SwingLabReviewItem): BallShotClassification? = when (view) {
+        BallEvaluationView.FACE_ON -> item.ballValidation?.result?.classification
+        BallEvaluationView.DTL -> item.ballValidation?.dtlResult?.classification
+        BallEvaluationView.COMBINED -> item.ballValidation?.combinedResult?.classification
+    }
+    fun count(label: SwingLabDeveloperLabel, expected: BallShotClassification) =
+        eligible.count { it.label == label && classification(it) == expected }
     val realAsReal = count(SwingLabDeveloperLabel.REAL_SWING, BallShotClassification.REAL_SHOT)
     val realAsPractice = count(
         SwingLabDeveloperLabel.REAL_SWING,
@@ -921,8 +1051,7 @@ fun ballValidatorEvaluation(items: List<SwingLabReviewItem>): BallValidatorEvalu
     )
     val realAsUnknown = eligible.count {
         it.label == SwingLabDeveloperLabel.REAL_SWING &&
-            (it.ballValidation == null ||
-                it.ballValidation.classification == BallShotClassification.UNKNOWN)
+            (classification(it) == null || classification(it) == BallShotClassification.UNKNOWN)
     }
     val practiceAsReal = count(
         SwingLabDeveloperLabel.PRACTICE_SWING,
@@ -934,8 +1063,7 @@ fun ballValidatorEvaluation(items: List<SwingLabReviewItem>): BallValidatorEvalu
     )
     val practiceAsUnknown = eligible.count {
         it.label == SwingLabDeveloperLabel.PRACTICE_SWING &&
-            (it.ballValidation == null ||
-                it.ballValidation.classification == BallShotClassification.UNKNOWN)
+            (classification(it) == null || classification(it) == BallShotClassification.UNKNOWN)
     }
     return BallValidatorEvaluationReport(
         evaluatedRealSwings = eligible.count { it.label == SwingLabDeveloperLabel.REAL_SWING },
@@ -951,7 +1079,10 @@ fun ballValidatorEvaluation(items: List<SwingLabReviewItem>): BallValidatorEvalu
         realAsUnknown = realAsUnknown,
         practiceAsReal = practiceAsReal,
         practiceAsPractice = practiceAsPractice,
-        practiceAsUnknown = practiceAsUnknown
+        practiceAsUnknown = practiceAsUnknown,
+        conflicts = if (view == BallEvaluationView.COMBINED) eligible.count {
+            it.ballValidation?.combinedResult?.conflict == true
+        } else 0
     )
 }
 

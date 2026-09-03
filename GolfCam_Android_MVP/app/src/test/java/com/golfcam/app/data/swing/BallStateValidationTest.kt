@@ -159,8 +159,11 @@ class BallStateValidationTest {
         assertEquals(SwingLabDeveloperLabel.REAL_SWING.name, store.dataset.decisions.single().label)
         assertEquals("new-version", store.dataset.ballValidations.single().ballValidatorVersion)
         assertEquals(BallShotClassification.REAL_SHOT,
-            controller.state.value.reviewSession!!.current!!.ballValidation!!.classification)
-        controller.setBallRoi(NormalizedRoi(0.1, 0.5, 0.7, 0.4))
+            controller.state.value.reviewSession!!.current!!.ballValidation!!.result.classification)
+        controller.setBallRoi(
+            BallCameraView.FACE_ON,
+            NormalizedRoi(0.1, 0.5, 0.7, 0.4)
+        )
         controller.validateCurrentReviewItem()
         assertEquals(2, calls)
         assertTrue(store.dataset.ballValidations.single().ballValidatorConfiguration.contains(
@@ -195,8 +198,23 @@ class BallStateValidationTest {
     ) = SwingLabReviewItem(
         "capture", 1L, index, candidate, "identity", "/face.mp4", null, null, null,
         SWING_LAB_DETECTOR_VERSION, SWING_LAB_DETECTOR_CONFIGURATION, 10.0, label,
-        validationResult(classification)
+        dualValidation(classification)
     )
+
+    private fun dualValidation(classification: BallShotClassification): SwingLabBallValidation {
+        val result = validationResult(classification)
+        return validation(BALL_VALIDATOR_VERSION, BallValidatorConfiguration().serialized()).copy(
+            result = result,
+            dtlResult = result,
+            combinedResult = CombinedBallStateValidationResult(
+                classification,
+                result.confidence,
+                "test",
+                false,
+                result.processingDurationSeconds * 2
+            )
+        )
+    }
 
     private fun cachedAnalysis(source: File) = SwingLabCachedAnalysis(
         "capture", 1L, "identity", null, source.absolutePath, null, null, null,

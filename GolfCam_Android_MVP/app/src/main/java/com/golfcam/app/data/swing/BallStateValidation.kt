@@ -12,6 +12,8 @@ enum class BallShotClassification {
     UNKNOWN
 }
 
+enum class BallCameraView { FACE_ON, DTL }
+
 data class BallObservation(
     val visible: Boolean,
     val confidence: Float,
@@ -30,6 +32,20 @@ data class BallStateValidationResult(
     val framesExamined: Int,
     val processingDurationSeconds: Double,
     val reason: String
+)
+
+data class CombinedBallStateValidationResult(
+    val classification: BallShotClassification,
+    val confidence: Float,
+    val reason: String,
+    val conflict: Boolean,
+    val processingDurationSeconds: Double
+)
+
+data class DualViewBallStateValidationResult(
+    val faceOn: BallStateValidationResult,
+    val dtl: BallStateValidationResult,
+    val combined: CombinedBallStateValidationResult
 )
 
 data class BallValidatorConfiguration(
@@ -97,6 +113,112 @@ fun ballEvaluationWindows(
             candidate.endSeconds + configuration.postWindowStartSeconds,
             candidate.endSeconds + configuration.postWindowEndSeconds
         )
+    )
+}
+
+fun synchronizedCandidateForDtl(
+    faceCandidate: SwingCandidate,
+    faceRecordingStartedAtSeconds: Double?,
+    dtlRecordingStartedAtSeconds: Double?
+): SwingCandidate? {
+    if (faceRecordingStartedAtSeconds == null || dtlRecordingStartedAtSeconds == null) return null
+    val offset = faceRecordingStartedAtSeconds - dtlRecordingStartedAtSeconds
+    return faceCandidate.copy(
+        startSeconds = faceCandidate.startSeconds + offset,
+        endSeconds = faceCandidate.endSeconds + offset,
+        peakMotionSeconds = faceCandidate.peakMotionSeconds + offset
+    )
+}
+
+fun unavailableBallValidation(reason: String) = BallStateValidationResult(
+    classification = BallShotClassification.UNKNOWN,
+    confidence = 0f,
+    ballBefore = BallObservation(false, 0f),
+    ballAfter = BallObservation(false, 0f),
+    displacementPixels = null,
+    disappearanceEvidence = 0f,
+    framesExamined = 0,
+    processingDurationSeconds = 0.0,
+    reason = reason
+)
+
+fun fuseBallStateResults(
+    faceOn: BallStateValidationResult,
+    dtl: BallStateValidationResult
+): CombinedBallStateValidationResult {
+    val faceKnown = faceOn.classification != BallShotClassification.UNKNOWN
+    val dtlKnown = dtl.classification != BallShotClassification.UNKNOWN
+    val classification: BallShotClassification
+    val confidence: Float
+    val reason: String
+    val conflict: Boolean
+    when {
+        faceKnown && dtlKnown && faceOn.classification == dtl.classification -> {
+            classification = faceOn.classification
+            val strongest = maxOf(faceOn.confidence, dtl.confidence)
+            confidence = (strongest + (1f - strongest) * 0.2f).coerceAtMost(1f)
+            reason = "Face-On and DTL evidence agree"
+            conflict = false
+        }
+        faceKnown && dtlKnown -> {
+            classification = BallShotClassification.UNKNOWN
+            confidence = 0f
+            reason = "Camera views conflict"
+            conflict = true
+        }
+        faceKnown -> {
+            classification = faceOn.classification
+            confidence = faceOn.confidence
+            val dtlReason = if (dtl.reason.startsWith("DTL", ignoreCase = true)) dtl.reason
+                else "DTL ${dtl.reason.lowercase()}"
+            reason = "Face-On evidence; $dtlReason"
+            conflict = false
+        }
+        dtlKnown -> {
+            classification = dtl.classification
+            confidence = dtl.confidence
+            val faceReason = if (faceOn.reason.startsWith("Face-On", ignoreCase = true)) {
+                faceOn.reason
+            } else "Face-On ${faceOn.reason.lowercase()}"
+            reason = "DTL evidence; $faceReason"
+            conflict = false
+        }
+        else -> {
+            classification = BallShotClassification.UNKNOWN
+            confidence = 0f
+            reason = "Both camera views are unknown"
+            conflict = false
+        }
+    }
+    return CombinedBallStateValidationResult(
+        classification,
+        confidence,
+        reason,
+        conflict,
+        faceOn.processingDurationSeconds + dtl.processingDurationSeconds
+    )
+}
+
+data class RoiOverlayRect(val left: Float, val top: Float, val width: Float, val height: Float)
+
+fun mapNormalizedRoiToFittedContent(
+    roi: NormalizedRoi,
+    sourceWidth: Int,
+    sourceHeight: Int,
+    containerWidth: Float,
+    containerHeight: Float
+): RoiOverlayRect {
+    require(sourceWidth > 0 && sourceHeight > 0 && containerWidth >= 0f && containerHeight >= 0f)
+    val scale = minOf(containerWidth / sourceWidth, containerHeight / sourceHeight)
+    val displayedWidth = sourceWidth * scale
+    val displayedHeight = sourceHeight * scale
+    val offsetX = (containerWidth - displayedWidth) / 2f
+    val offsetY = (containerHeight - displayedHeight) / 2f
+    return RoiOverlayRect(
+        left = offsetX + roi.x.toFloat() * displayedWidth,
+        top = offsetY + roi.y.toFloat() * displayedHeight,
+        width = roi.width.toFloat() * displayedWidth,
+        height = roi.height.toFloat() * displayedHeight
     )
 }
 

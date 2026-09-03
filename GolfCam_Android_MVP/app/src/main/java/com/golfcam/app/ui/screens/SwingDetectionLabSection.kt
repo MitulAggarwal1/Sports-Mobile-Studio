@@ -1,12 +1,18 @@
 package com.golfcam.app.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
@@ -23,9 +29,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -37,7 +50,15 @@ import com.golfcam.app.data.swing.SwingDetectionLabState
 import com.golfcam.app.data.swing.BallObservation
 import com.golfcam.app.data.swing.BallStateValidationResult
 import com.golfcam.app.data.swing.BallValidatorEvaluationReport
+import com.golfcam.app.data.swing.DualViewBallValidatorEvaluationReport
+import com.golfcam.app.data.swing.SwingLabBallValidation
+import com.golfcam.app.data.swing.unavailableBallValidation
+import com.golfcam.app.data.swing.fuseBallStateResults
+import com.golfcam.app.data.swing.BallValidatorConfiguration
+import com.golfcam.app.data.swing.mapNormalizedRoiToFittedContent
+import com.golfcam.app.data.swing.synchronizedCandidateForDtl
 import com.golfcam.app.data.swing.NormalizedRoi
+import com.golfcam.app.data.swing.BallCameraView
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
 import com.golfcam.app.data.swing.SwingLabPreview
 import com.golfcam.app.data.swing.SwingLabSavedCapture
@@ -52,6 +73,9 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import kotlin.math.max
 import kotlin.math.roundToLong
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -70,7 +94,7 @@ fun SwingDetectionLabSection(
     onLabelReviewItem: (SwingLabDeveloperLabel) -> Unit,
     onValidateReviewItemBallState: () -> Unit,
     onEvaluateBallValidator: () -> Unit,
-    onBallRoiChange: (NormalizedRoi) -> Unit,
+    onBallRoiChange: (BallCameraView, NormalizedRoi) -> Unit,
     onMarkCaptureMissedSwing: (String) -> Unit,
     onRunSavedCapture: (String) -> Unit,
     onSelectVideo: () -> Unit,
@@ -94,12 +118,15 @@ fun SwingDetectionLabSection(
             state.reviewSession?.let { review ->
                 SwingLabReviewPanel(
                     review = review,
-                    persistenceError = state.persistenceError,
+                    persistenceError = state.persistenceError ?: state.error,
+                    faceConfiguration = state.ballValidatorConfiguration,
+                    dtlConfiguration = state.dtlBallValidatorConfiguration,
                     onPrevious = onPreviousReview,
                     onSkip = onSkipReview,
                     onClose = onCloseReview,
                     onLabel = onLabelReviewItem,
                     onValidateBallState = onValidateReviewItemBallState,
+                    onBallRoiChange = onBallRoiChange,
                     onMarkMissed = onMarkCaptureMissedSwing
                 )
                 return@Column
@@ -134,7 +161,16 @@ fun SwingDetectionLabSection(
             OutlinedButton(onClick = onReviewUnlabeled, enabled = counts.remaining > 0) {
                 Text("Review Unlabeled")
             }
-            BallRoiEditor(state.ballValidatorConfiguration.roi, onBallRoiChange)
+            BallRoiEditor(
+                "Face-On ROI",
+                state.ballValidatorConfiguration.roi,
+                onChange = { onBallRoiChange(BallCameraView.FACE_ON, it) }
+            )
+            BallRoiEditor(
+                "DTL ROI",
+                state.dtlBallValidatorConfiguration.roi,
+                onChange = { onBallRoiChange(BallCameraView.DTL, it) }
+            )
             Button(
                 onClick = onEvaluateBallValidator,
                 enabled = counts.reviewed > 0 && !state.ballValidationRunning
@@ -231,44 +267,55 @@ fun SwingDetectionLabSection(
 }
 
 @Composable
-private fun BallRoiEditor(roi: NormalizedRoi, onChange: (NormalizedRoi) -> Unit) {
-    Text("Ball search ROI", style = MaterialTheme.typography.titleSmall)
+private fun BallRoiEditor(
+    title: String,
+    roi: NormalizedRoi,
+    onChange: (NormalizedRoi) -> Unit,
+    preview: @Composable (NormalizedRoi) -> Unit = { }
+) {
+    var draft by remember(roi) { mutableStateOf(roi) }
+    Text(title, style = MaterialTheme.typography.titleSmall)
+    preview(draft)
     Text(
         String.format(Locale.US, "x %.2f · y %.2f · width %.2f · height %.2f",
-            roi.x, roi.y, roi.width, roi.height),
+            draft.x, draft.y, draft.width, draft.height),
         style = MaterialTheme.typography.bodySmall
     )
     Text("X", style = MaterialTheme.typography.labelSmall)
     Slider(
-        value = roi.x.toFloat(),
+        value = draft.x.toFloat(),
         onValueChange = {
-            onChange(roi.copy(x = it.toDouble().coerceAtMost(1.0 - roi.width)))
+            draft = draft.copy(x = it.toDouble().coerceAtMost(1.0 - draft.width))
         },
-        valueRange = 0f..(1.0 - roi.width).toFloat()
+        onValueChangeFinished = { onChange(draft) },
+        valueRange = 0f..(1.0 - draft.width).toFloat()
     )
     Text("Y", style = MaterialTheme.typography.labelSmall)
     Slider(
-        value = roi.y.toFloat(),
+        value = draft.y.toFloat(),
         onValueChange = {
-            onChange(roi.copy(y = it.toDouble().coerceAtMost(1.0 - roi.height)))
+            draft = draft.copy(y = it.toDouble().coerceAtMost(1.0 - draft.height))
         },
-        valueRange = 0f..(1.0 - roi.height).toFloat()
+        onValueChangeFinished = { onChange(draft) },
+        valueRange = 0f..(1.0 - draft.height).toFloat()
     )
     Text("Width", style = MaterialTheme.typography.labelSmall)
     Slider(
-        value = roi.width.toFloat(),
+        value = draft.width.toFloat(),
         onValueChange = {
-            onChange(roi.copy(width = it.toDouble().coerceAtMost(1.0 - roi.x)))
+            draft = draft.copy(width = it.toDouble().coerceAtMost(1.0 - draft.x))
         },
-        valueRange = 0.05f..(1.0 - roi.x).toFloat()
+        onValueChangeFinished = { onChange(draft) },
+        valueRange = 0.05f..(1.0 - draft.x).toFloat()
     )
     Text("Height", style = MaterialTheme.typography.labelSmall)
     Slider(
-        value = roi.height.toFloat(),
+        value = draft.height.toFloat(),
         onValueChange = {
-            onChange(roi.copy(height = it.toDouble().coerceAtMost(1.0 - roi.y)))
+            draft = draft.copy(height = it.toDouble().coerceAtMost(1.0 - draft.y))
         },
-        valueRange = 0.05f..(1.0 - roi.y).toFloat()
+        onValueChangeFinished = { onChange(draft) },
+        valueRange = 0.05f..(1.0 - draft.y).toFloat()
     )
 }
 
@@ -331,11 +378,14 @@ private fun SavedCaptureLabCard(
 private fun SwingLabReviewPanel(
     review: com.golfcam.app.data.swing.SwingLabReviewSession,
     persistenceError: String?,
+    faceConfiguration: BallValidatorConfiguration,
+    dtlConfiguration: BallValidatorConfiguration,
     onPrevious: () -> Unit,
     onSkip: () -> Unit,
     onClose: () -> Unit,
     onLabel: (SwingLabDeveloperLabel) -> Unit,
     onValidateBallState: () -> Unit,
+    onBallRoiChange: (BallCameraView, NormalizedRoi) -> Unit,
     onMarkMissed: (String) -> Unit
 ) {
     val item = review.current ?: return
@@ -343,6 +393,7 @@ private fun SwingLabReviewPanel(
     Text("Swing Review", style = MaterialTheme.typography.headlineSmall)
     Text("${review.currentIndex + 1} of ${review.items.size}")
     key(item.stableId) { CandidateVideoPlayer(preview) }
+    DualViewRoiPreview(item, faceConfiguration, dtlConfiguration, onBallRoiChange)
     Text("Capture: ${formatLabCaptureDate(item.capturedAtMillis)} · ${item.captureId}")
     Text(swingLabCandidatePresentation(item.candidate))
     item.label?.let { Text("Current label: ${it.displayName}") }
@@ -367,10 +418,145 @@ private fun SwingLabReviewPanel(
 }
 
 @Composable
-private fun BallValidationEvidence(result: BallStateValidationResult) {
+private fun DualViewRoiPreview(
+    item: com.golfcam.app.data.swing.SwingLabReviewItem,
+    faceConfiguration: BallValidatorConfiguration,
+    dtlConfiguration: BallValidatorConfiguration,
+    onBallRoiChange: (BallCameraView, NormalizedRoi) -> Unit
+) {
+    val faceTimestamp = (item.candidate.startSeconds - 0.5)
+        .coerceIn(0.0, item.sourceDurationSeconds)
+    Text("FACE-ON representative PRE frame", style = MaterialTheme.typography.labelLarge)
+    BallRoiEditor(
+        "Face-On ROI",
+        faceConfiguration.roi,
+        { onBallRoiChange(BallCameraView.FACE_ON, it) }
+    ) { draft -> VideoRoiFrame(item.facePath, faceTimestamp, draft) }
+    Text("DTL representative synchronized PRE frame", style = MaterialTheme.typography.labelLarge)
+    val dtlCandidate = synchronizedCandidateForDtl(
+        item.candidate,
+        item.faceRecordingStartedAtSeconds,
+        item.dtlRecordingStartedAtSeconds
+    )
+    BallRoiEditor(
+        "DTL ROI",
+        dtlConfiguration.roi,
+        { onBallRoiChange(BallCameraView.DTL, it) }
+    ) { draft ->
+        when {
+            item.dtlPath == null -> Text("DTL video unavailable")
+            dtlCandidate == null -> Text("DTL timing metadata unavailable")
+            item.dtlDurationSeconds == null -> Text("DTL duration unavailable")
+            else -> VideoRoiFrame(
+                item.dtlPath,
+                (dtlCandidate.startSeconds - 0.5).coerceIn(0.0, item.dtlDurationSeconds),
+                draft
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoRoiFrame(path: String, timestampSeconds: Double, roi: NormalizedRoi) {
+    val bitmap by produceState<Bitmap?>(null, path, timestampSeconds) {
+        value = withContext(Dispatchers.IO) { loadRepresentativeFrame(path, timestampSeconds) }
+    }
+    val frame = bitmap
+    DisposableEffect(frame) { onDispose { frame?.recycle() } }
+    if (frame == null) {
+        Text("Representative frame unavailable", color = MaterialTheme.colorScheme.error)
+        return
+    }
+    Box(Modifier.fillMaxWidth().height(180.dp)) {
+        Image(
+            bitmap = frame.asImageBitmap(),
+            contentDescription = "Ball search ROI preview",
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Fit
+        )
+        Canvas(Modifier.fillMaxSize()) {
+            val mapped = mapNormalizedRoiToFittedContent(
+                roi,
+                frame.width,
+                frame.height,
+                size.width,
+                size.height
+            )
+            drawRect(
+                color = Color.Red,
+                topLeft = androidx.compose.ui.geometry.Offset(mapped.left, mapped.top),
+                size = androidx.compose.ui.geometry.Size(mapped.width, mapped.height),
+                style = Stroke(width = 3.dp.toPx())
+            )
+        }
+    }
+    Text(
+        String.format(Locale.US, "X %.0f%% · Y %.0f%% · Width %.0f%% · Height %.0f%%",
+            roi.x * 100, roi.y * 100, roi.width * 100, roi.height * 100),
+        style = MaterialTheme.typography.bodySmall
+    )
+}
+
+private fun loadRepresentativeFrame(path: String, timestampSeconds: Double): Bitmap? {
+    val source = File(path)
+    if (!source.isFile || !source.canRead()) return null
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(path)
+        val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            ?.toIntOrNull()?.takeIf { it > 0 } ?: 640
+        val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            ?.toIntOrNull()?.takeIf { it > 0 } ?: 360
+        val targetWidth = minOf(width, 640)
+        val targetHeight = (height * targetWidth.toDouble() / width).roundToInt().coerceAtLeast(1)
+        val timestampUs = (timestampSeconds * 1_000_000.0).roundToLong()
+        val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            retriever.getScaledFrameAtTime(
+                timestampUs,
+                MediaMetadataRetriever.OPTION_CLOSEST,
+                targetWidth,
+                targetHeight
+            )
+        } else retriever.getFrameAtTime(timestampUs, MediaMetadataRetriever.OPTION_CLOSEST)
+        val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+            ?.toFloatOrNull() ?: 0f
+        if (raw == null || rotation == 0f) raw else Bitmap.createBitmap(
+            raw,
+            0,
+            0,
+            raw.width,
+            raw.height,
+            Matrix().apply { postRotate(rotation) },
+            true
+        ).also { if (it !== raw) raw.recycle() }
+    } catch (_: Exception) {
+        null
+    } finally {
+        retriever.release()
+    }
+}
+
+@Composable
+private fun BallValidationEvidence(validation: SwingLabBallValidation) {
+    val dtl = validation.dtlResult ?: unavailableBallValidation("DTL result unavailable")
+    val combined = validation.combinedResult ?: fuseBallStateResults(validation.result, dtl)
     HorizontalDivider()
-    Text("Ball validator: ${result.classification}", style = MaterialTheme.typography.titleSmall)
-    Text("Confidence: ${String.format(Locale.US, "%.2f", result.confidence)}")
+    Text("Face-On", style = MaterialTheme.typography.titleSmall)
+    CameraBallValidationEvidence(validation.result)
+    Text("DTL", style = MaterialTheme.typography.titleSmall)
+    CameraBallValidationEvidence(dtl)
+    Text("Combined: ${combined.classification}", style = MaterialTheme.typography.titleSmall)
+    Text("Confidence: ${String.format(Locale.US, "%.2f", combined.confidence)}")
+    Text("Reason: ${combined.reason}")
+    Text(
+        "Combined validation: ${formatLabSeconds(combined.processingDurationSeconds)}",
+        style = MaterialTheme.typography.bodySmall
+    )
+}
+
+@Composable
+private fun CameraBallValidationEvidence(result: BallStateValidationResult) {
+    Text("${result.classification} · confidence ${String.format(Locale.US, "%.2f", result.confidence)}")
     Text("Before: ${ballObservationPresentation(result.ballBefore)}")
     Text("After: ${ballObservationPresentation(result.ballAfter)}")
     result.displacementPixels?.let {
@@ -384,22 +570,34 @@ private fun BallValidationEvidence(result: BallStateValidationResult) {
 }
 
 @Composable
-private fun BallEvaluationReport(report: BallValidatorEvaluationReport) {
+private fun BallEvaluationReport(report: DualViewBallValidatorEvaluationReport) {
     ElevatedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Ball validator evaluation", style = MaterialTheme.typography.titleSmall)
+            BallViewEvaluationReport("Face-On", report.faceOn)
+            HorizontalDivider()
+            BallViewEvaluationReport("DTL", report.dtl)
+            HorizontalDivider()
+            BallViewEvaluationReport("Combined", report.combined)
+        }
+    }
+}
+
+@Composable
+private fun BallViewEvaluationReport(title: String, report: BallValidatorEvaluationReport) {
+            Text(title, style = MaterialTheme.typography.labelLarge)
             Text("Evaluated real swings: ${report.evaluatedRealSwings}")
             Text("Evaluated practice swings: ${report.evaluatedPracticeSwings}")
             Text("REAL_SHOT correct: ${report.realShotCorrect}")
             Text("PRACTICE_SWING correct: ${report.practiceSwingCorrect}")
             Text("UNKNOWN: ${report.unknownCount}")
             Text("Incorrect: ${report.incorrectCount}")
+            Text("Conflicts: ${report.conflicts}")
+            Text("Accuracy: ${String.format(Locale.US, "%.1f%%", report.accuracy * 100.0)}")
             Text("Coverage: ${String.format(Locale.US, "%.1f%%", report.coverage * 100.0)}")
             Text("Expected \\ Predicted | REAL | PRACTICE | UNKNOWN")
             Text("REAL | ${report.realAsReal} | ${report.realAsPractice} | ${report.realAsUnknown}")
             Text("PRACTICE | ${report.practiceAsReal} | ${report.practiceAsPractice} | ${report.practiceAsUnknown}")
-        }
-    }
 }
 
 fun ballObservationPresentation(observation: BallObservation): String = if (!observation.visible) {

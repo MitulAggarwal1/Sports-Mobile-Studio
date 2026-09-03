@@ -1,6 +1,7 @@
 package com.golfcam.app.data.swing
 
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import com.golfcam.app.domain.LocalVideo
@@ -35,13 +36,16 @@ class AndroidBallStateValidator : BallStateValidator {
                 ?.toIntOrNull()?.takeIf { it > 0 } ?: configuration.analysisWidth
             val sourceHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
                 ?.toIntOrNull()?.takeIf { it > 0 } ?: configuration.analysisWidth
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                ?.toFloatOrNull() ?: 0f
             val pre = windows.preSampleSeconds.mapNotNull { timestamp ->
                 decodeLuma(
                     retriever,
                     timestamp,
                     configuration.analysisWidth,
                     sourceWidth,
-                    sourceHeight
+                    sourceHeight,
+                    rotation
                 )
             }
             val post = windows.postSampleSeconds.mapNotNull { timestamp ->
@@ -50,7 +54,8 @@ class AndroidBallStateValidator : BallStateValidator {
                     timestamp,
                     configuration.analysisWidth,
                     sourceWidth,
-                    sourceHeight
+                    sourceHeight,
+                    rotation
                 )
             }
             if (pre.isEmpty() || post.isEmpty()) {
@@ -72,7 +77,8 @@ class AndroidBallStateValidator : BallStateValidator {
         timestampSeconds: Double,
         analysisWidth: Int,
         sourceWidth: Int,
-        sourceHeight: Int
+        sourceHeight: Int,
+        rotation: Float
     ): LumaFrame? {
         val outputWidth = minOf(sourceWidth, analysisWidth)
         val outputHeight = max(1, (sourceHeight * outputWidth.toDouble() / sourceWidth).roundToInt())
@@ -87,12 +93,26 @@ class AndroidBallStateValidator : BallStateValidator {
         } else {
             retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
         } ?: return null
-        val scaled = if (source.width == outputWidth && source.height == outputHeight) source
-            else Bitmap.createScaledBitmap(source, outputWidth, outputHeight, true)
-        if (scaled !== source) source.recycle()
+        val oriented = if (rotation == 0f) source else Bitmap.createBitmap(
+            source,
+            0,
+            0,
+            source.width,
+            source.height,
+            Matrix().apply { postRotate(rotation) },
+            true
+        ).also { if (it !== source) source.recycle() }
+        val finalWidth = minOf(oriented.width, analysisWidth)
+        val finalHeight = max(
+            1,
+            (oriented.height * finalWidth.toDouble() / oriented.width).roundToInt()
+        )
+        val scaled = if (oriented.width == finalWidth && oriented.height == finalHeight) oriented
+            else Bitmap.createScaledBitmap(oriented, finalWidth, finalHeight, true)
+        if (scaled !== oriented) oriented.recycle()
         return try {
-            val argb = IntArray(outputWidth * outputHeight)
-            scaled.getPixels(argb, 0, outputWidth, 0, 0, outputWidth, outputHeight)
+            val argb = IntArray(finalWidth * finalHeight)
+            scaled.getPixels(argb, 0, finalWidth, 0, 0, finalWidth, finalHeight)
             val luma = ByteArray(argb.size)
             argb.forEachIndexed { index, color ->
                 val red = color shr 16 and 0xff
@@ -100,7 +120,7 @@ class AndroidBallStateValidator : BallStateValidator {
                 val blue = color and 0xff
                 luma[index] = ((77 * red + 150 * green + 29 * blue) shr 8).toByte()
             }
-            LumaFrame(timestampSeconds, outputWidth, outputHeight, luma)
+            LumaFrame(timestampSeconds, finalWidth, finalHeight, luma)
         } finally {
             scaled.recycle()
         }

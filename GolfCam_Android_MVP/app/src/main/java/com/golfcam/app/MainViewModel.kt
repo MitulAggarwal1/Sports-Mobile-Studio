@@ -19,6 +19,7 @@ import com.golfcam.app.data.swing.AndroidSwingLabLabelStore
 import com.golfcam.app.data.swing.AndroidSwingLabBatchStore
 import com.golfcam.app.data.swing.AndroidBallStateValidator
 import com.golfcam.app.data.swing.NormalizedRoi
+import com.golfcam.app.data.swing.BallCameraView
 import com.golfcam.app.data.swing.AndroidSwingLabVideoImporter
 import com.golfcam.app.data.swing.SwingDetectionLabController
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
@@ -895,8 +896,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { swingLabController.evaluateBallValidatorAgainstLabels() }
     }
 
-    fun setSwingLabBallRoi(roi: NormalizedRoi) {
-        if (BuildConfig.DEBUG) swingLabController.setBallRoi(roi)
+    fun setSwingLabBallRoi(view: BallCameraView, roi: NormalizedRoi) {
+        if (BuildConfig.DEBUG) viewModelScope.launch { swingLabController.setBallRoi(view, roi) }
     }
 
     fun markSwingLabMissedSwing(captureId: String) {
@@ -1199,7 +1200,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             faceRecordingStartedAtSeconds = capture.session.faceRecordingStartedAtSeconds,
             dtlRecordingStartedAtSeconds = capture.session.dtlRecordingStartedAtSeconds,
             faceVideoIdentity = face?.takeIf { faceAvailable }?.let(::stableLabFileIdentity),
-            dtlVideoIdentity = dtl?.takeIf { dtlAvailable }?.let(::stableLabFileIdentity)
+            dtlVideoIdentity = dtl?.takeIf { dtlAvailable }?.let(::stableLabFileIdentity),
+            dtlDurationSeconds = dtl?.takeIf { dtlAvailable }
+                ?.let { runCatching { mp4MetadataReader.durationSeconds(it) }.getOrNull() }
         )
     }
 
