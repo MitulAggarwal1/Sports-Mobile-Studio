@@ -893,6 +893,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { swingLabController.validateCurrentReviewItem() }
     }
 
+    fun debugCurrentSwingLabOnnxFrame(view: BallCameraView, ignoreRoi: Boolean) {
+        if (!BuildConfig.DEBUG) return
+        viewModelScope.launch { swingLabController.debugCurrentOnnxFrame(view, ignoreRoi) }
+    }
+
     fun evaluateSwingLabBallValidator() {
         if (!BuildConfig.DEBUG) return
         viewModelScope.launch { swingLabController.evaluateBallValidatorAgainstLabels() }

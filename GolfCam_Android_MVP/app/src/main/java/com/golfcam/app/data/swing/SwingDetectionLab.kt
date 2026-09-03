@@ -257,6 +257,9 @@ data class SwingDetectionLabState(
     val reviewSession: SwingLabReviewSession? = null,
     val persistenceError: String? = null,
     val ballValidationRunning: Boolean = false,
+    val onnxFrameDebugRunning: Boolean = false,
+    val onnxFrameDebugView: BallCameraView? = null,
+    val onnxFrameDebugReport: OnnxFrameDebugReport? = null,
     val ballEvaluationReport: DualViewBallValidatorEvaluationReport? = null,
     val ballValidatorConfiguration: BallValidatorConfiguration = BallValidatorConfiguration(),
     val dtlBallValidatorConfiguration: BallValidatorConfiguration = BallValidatorConfiguration()
@@ -510,6 +513,64 @@ class SwingDetectionLabController(
         loadPersistedData()
         val item = _state.value.reviewSession?.current ?: return
         runBallValidation(listOf(item), publishEvaluation = false)
+    }
+
+    suspend fun debugCurrentOnnxFrame(view: BallCameraView, ignoreRoi: Boolean) {
+        val item = _state.value.reviewSession?.current ?: return
+        val debugger = ballValidator as? OnnxFrameDebugger
+        if (debugger == null) {
+            _state.update { it.copy(error = "ONNX frame debugger is unavailable") }
+            return
+        }
+        if (_state.value.onnxFrameDebugRunning) return
+        val source: LocalVideo
+        val timestamp: Double
+        val configuration: BallValidatorConfiguration
+        when (view) {
+            BallCameraView.FACE_ON -> {
+                source = LocalVideo(item.captureId, item.facePath)
+                timestamp = (item.candidate.startSeconds - 0.5)
+                    .coerceIn(0.0, item.sourceDurationSeconds)
+                configuration = _state.value.ballValidatorConfiguration
+            }
+            BallCameraView.DTL -> {
+                val path = item.dtlPath
+                val duration = item.dtlDurationSeconds
+                val candidate = synchronizedCandidateForDtl(
+                    item.candidate, item.faceRecordingStartedAtSeconds,
+                    item.dtlRecordingStartedAtSeconds
+                )
+                if (path == null || duration == null || candidate == null) {
+                    _state.update { it.copy(error = "DTL video or synchronization metadata unavailable") }
+                    return
+                }
+                source = LocalVideo("${item.captureId}-dtl", path)
+                timestamp = (candidate.startSeconds - 0.5).coerceIn(0.0, duration)
+                configuration = _state.value.dtlBallValidatorConfiguration
+            }
+        }
+        _state.update {
+            it.copy(
+                onnxFrameDebugRunning = true, onnxFrameDebugView = view,
+                onnxFrameDebugReport = null, error = null
+            )
+        }
+        try {
+            val report = debugger.debugOnnxFrame(source, timestamp, configuration, ignoreRoi)
+            _state.update {
+                it.copy(onnxFrameDebugRunning = false, onnxFrameDebugReport = report)
+            }
+        } catch (cancelled: CancellationException) {
+            _state.update { it.copy(onnxFrameDebugRunning = false) }
+            throw cancelled
+        } catch (error: Throwable) {
+            _state.update {
+                it.copy(
+                    onnxFrameDebugRunning = false,
+                    error = error.message ?: "ONNX frame debug failed"
+                )
+            }
+        }
     }
 
     suspend fun evaluateBallValidatorAgainstLabels() {

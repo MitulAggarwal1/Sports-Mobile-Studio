@@ -141,6 +141,7 @@ class MainActivity : ComponentActivity() {
                         viewModel::labelCurrentSwingLabReviewItem,
                     onValidateCurrentSwingLabBallState =
                         viewModel::validateCurrentSwingLabBallState,
+                    onDebugCurrentSwingLabOnnxFrame = viewModel::debugCurrentSwingLabOnnxFrame,
                     onEvaluateSwingLabBallValidator = viewModel::evaluateSwingLabBallValidator,
                     onSwingLabBallConfigurationChange = viewModel::setSwingLabBallConfiguration,
                     onMarkSwingLabMissedSwing = viewModel::markSwingLabMissedSwing,

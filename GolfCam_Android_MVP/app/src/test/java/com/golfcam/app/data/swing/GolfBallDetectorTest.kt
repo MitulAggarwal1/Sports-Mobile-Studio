@@ -10,7 +10,12 @@ class GolfBallDetectorTest {
         val model = File("src/main/assets/golfball_v1.onnx")
         assertTrue(model.isFile)
         assertTrue(model.length() > 1_000_000)
-        assertEquals(model.length().toInt(), requireGolfBallModelBytes(model.readBytes()).size)
+        val bytes = requireGolfBallModelBytes(model.readBytes())
+        assertEquals(model.length().toInt(), bytes.size)
+        assertEquals(
+            "8807d940012264c301ea07e94398596528cd54b535770b1be50f7d6a2cfcf771",
+            sha256Hex(bytes)
+        )
     }
 
     @Test fun preprocessingProducesRgbFloatChwTensor() {
@@ -34,6 +39,30 @@ class GolfBallDetectorTest {
         assertEquals(0.40f, box.top, 0.0001f)
         assertEquals(0.55f, box.right, 0.0001f)
         assertEquals(0.60f, box.bottom, 0.0001f)
+    }
+
+    @Test fun ultralyticsLetterboxUsesRoundedDimensionsAndSymmetricPadding() {
+        val input = preprocessGolfBallYolo(
+            ArgbImage(848, 480, IntArray(848 * 480)), null
+        )
+        assertEquals(640, input.transform.resizedWidth)
+        assertEquals(362, input.transform.resizedHeight)
+        assertEquals(0, input.transform.paddingLeft)
+        assertEquals(139, input.transform.paddingTop)
+        assertEquals(0, input.transform.paddingRight)
+        assertEquals(139, input.transform.paddingBottom)
+    }
+
+    @Test fun nullRoiUsesFullFrameWhileRoiUsesOnlyConfiguredCrop() {
+        val image = ArgbImage(200, 100, IntArray(20_000))
+        val full = preprocessGolfBallYolo(image, null).transform
+        val cropped = preprocessGolfBallYolo(image, NormalizedRoi(0.25, 0.2, 0.5, 0.6)).transform
+        assertEquals(0, full.cropLeft)
+        assertEquals(200, full.cropWidth)
+        assertEquals(50, cropped.cropLeft)
+        assertEquals(20, cropped.cropTop)
+        assertEquals(100, cropped.cropWidth)
+        assertEquals(60, cropped.cropHeight)
     }
 
     @Test fun roiCropIsRemappedToWholeSourceCoordinates() {
@@ -70,6 +99,21 @@ class GolfBallDetectorTest {
         val detections = decodeGolfBallYolo(output, longArrayOf(1, 5, 8400), transform(), 0.15f, 0.45f)
         assertEquals(2, detections.size)
         assertEquals(0.9f, detections.first().confidence, 0f)
+    }
+
+    @Test fun rawDiagnosticsAreCapturedBeforeFilteringAndNms() {
+        val output = FloatArray(5 * 8400)
+        prediction(output, 7, 320f, 320f, 100f, 100f, 0.2f)
+        prediction(output, 8, 322f, 322f, 100f, 100f, 0.3f)
+        prediction(output, 9, 100f, 100f, 20f, 20f, 0.1f)
+        val debug = inspectGolfBallYoloOutput(
+            output, longArrayOf(1, 5, 8400), transform(), 0.15f, 0.45f
+        )
+        assertEquals(0.3f, debug.maximumRawConfidence, 0f)
+        assertEquals(8, debug.topRawPredictions.first().index)
+        assertEquals(listOf(8, 7), debug.topThresholdPredictions.map { it.index })
+        assertEquals(2, debug.boxesBeforeNms)
+        assertEquals(1, debug.detections.size)
     }
 
     @Test fun defaultConfigurationUsesOnnxAndThresholdsAffectCacheIdentity() {

@@ -491,4 +491,4 @@ fun roiBounds(roi: NormalizedRoi, width: Int, height: Int): PixelRoi {
     return PixelRoi(left, top, right, bottom)
 }
 
-const val BALL_VALIDATOR_VERSION = "android-ball-state-onnx-v1"
+const val BALL_VALIDATOR_VERSION = "android-ball-state-onnx-v1.1-parity"

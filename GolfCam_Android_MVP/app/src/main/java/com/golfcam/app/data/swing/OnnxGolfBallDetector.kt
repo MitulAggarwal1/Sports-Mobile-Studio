@@ -6,7 +6,9 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.Log
 import java.nio.FloatBuffer
+import java.security.MessageDigest
 
 class GolfBallModelException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
@@ -14,11 +16,33 @@ fun requireGolfBallModelBytes(bytes: ByteArray?): ByteArray =
     bytes?.takeIf { it.isNotEmpty() }
         ?: throw GolfBallModelException("Golf ball ONNX model is missing or empty")
 
+fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
+    .digest(bytes).joinToString("") { "%02x".format(it) }
+
 interface GolfBallDetector {
     suspend fun detect(frame: Bitmap, roi: NormalizedRoi?): List<GolfBallDetection>
 }
 
 interface GolfBallModelLoader { fun load(): ByteArray }
+
+data class GolfBallModelMetadata(
+    val assetBytes: Int,
+    val sha256: String,
+    val inputName: String,
+    val inputType: String,
+    val inputShape: LongArray,
+    val outputName: String,
+    val outputType: String,
+    val outputShape: LongArray
+)
+
+data class OnnxFrameDebugInference(
+    val preparedInput: YoloInput,
+    val outputShape: LongArray,
+    val decode: YoloDecodeDiagnostics,
+    val timing: GolfBallFrameTiming,
+    val model: GolfBallModelMetadata
+)
 
 class AssetGolfBallModelLoader(private val context: Context) : GolfBallModelLoader {
     override fun load(): ByteArray = try {
@@ -38,30 +62,50 @@ class OnnxGolfBallDetector(
     private val environment: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession
     private val inputName: String
+    val modelMetadata: GolfBallModelMetadata
     @Volatile var lastTiming: GolfBallFrameTiming? = null
         private set
 
     init {
         try {
+            val modelBytes = modelLoader.load()
             session = OrtSession.SessionOptions().use {
-                environment.createSession(modelLoader.load(), it)
+                environment.createSession(modelBytes, it)
             }
             inputName = session.inputNames.singleOrNull()
                 ?: throw GolfBallModelException("Golf ball model must have exactly one input")
-            val inputShape = (session.inputInfo.getValue(inputName).info as? TensorInfo)?.shape
+            val inputInfo = session.inputInfo.getValue(inputName).info as? TensorInfo
                 ?: throw GolfBallModelException("Golf ball model input is not a tensor")
+            val inputShape = inputInfo.shape
             if (!inputShape.contentEquals(longArrayOf(1, 3, 640, 640))) {
                 throw GolfBallModelException(
                     "Golf ball model input must be [1,3,640,640], got ${inputShape.contentToString()}"
                 )
             }
-            val outputShape = (session.outputInfo.values.singleOrNull()?.info as? TensorInfo)?.shape
+            val outputEntry = session.outputInfo.entries.singleOrNull()
+                ?: throw GolfBallModelException("Golf ball model must have exactly one output")
+            val outputInfo = outputEntry.value.info as? TensorInfo
+                ?: throw GolfBallModelException("Golf ball model output is not a tensor")
+            val outputShape = outputInfo.shape
                 ?: throw GolfBallModelException("Golf ball model must have exactly one output")
             if (!outputShape.contentEquals(longArrayOf(1, 5, 8400))) {
                 throw GolfBallModelException(
                     "Golf ball model output must be [1,5,8400], got ${outputShape.contentToString()}"
                 )
             }
+            modelMetadata = GolfBallModelMetadata(
+                modelBytes.size,
+                sha256Hex(modelBytes),
+                inputName, inputInfo.type.toString(), inputShape,
+                outputEntry.key, outputInfo.type.toString(), outputShape
+            )
+            Log.d(
+                "GolfCamBallDetector",
+                "modelBytes=${modelMetadata.assetBytes} sha256=${modelMetadata.sha256} " +
+                    "input=${modelMetadata.inputName}/${modelMetadata.inputType}/" +
+                    modelMetadata.inputShape.contentToString() + " output=${modelMetadata.outputName}/" +
+                    modelMetadata.outputType + "/" + modelMetadata.outputShape.contentToString()
+            )
         } catch (error: GolfBallModelException) {
             throw error
         } catch (error: Exception) {
@@ -70,6 +114,19 @@ class OnnxGolfBallDetector(
     }
 
     override suspend fun detect(frame: Bitmap, roi: NormalizedRoi?): List<GolfBallDetection> {
+        val inference = debugInference(frame, roi)
+        val timing = inference.timing
+        return inference.decode.detections.map {
+            it.copy(
+                preprocessMilliseconds = timing.preprocessMilliseconds,
+                inferenceMilliseconds = timing.inferenceMilliseconds,
+                postprocessMilliseconds = timing.postprocessMilliseconds,
+                totalMilliseconds = timing.totalMilliseconds
+            )
+        }
+    }
+
+    suspend fun debugInference(frame: Bitmap, roi: NormalizedRoi?): OnnxFrameDebugInference {
         val totalStart = System.nanoTime()
         val preprocessStart = totalStart
         val pixels = IntArray(frame.width * frame.height)
@@ -98,8 +155,8 @@ class OnnxGolfBallDetector(
         }
         val inferenceMs = elapsedMilliseconds(inferenceStart)
         val postStart = System.nanoTime()
-        val detections = try {
-            decodeGolfBallYolo(
+        val decoded = try {
+            inspectGolfBallYoloOutput(
                 raw, longArrayOf(1, 5, 8400), prepared.transform,
                 minimumConfidence, nmsIouThreshold
             )
@@ -110,14 +167,9 @@ class OnnxGolfBallDetector(
         val totalMs = elapsedMilliseconds(totalStart)
         val timing = GolfBallFrameTiming(preprocessMs, inferenceMs, postMs, totalMs)
         lastTiming = timing
-        return detections.map {
-            it.copy(
-                preprocessMilliseconds = preprocessMs,
-                inferenceMilliseconds = inferenceMs,
-                postprocessMilliseconds = postMs,
-                totalMilliseconds = totalMs
-            )
-        }
+        return OnnxFrameDebugInference(
+            prepared, longArrayOf(1, 5, 8400), decoded, timing, modelMetadata
+        )
     }
 
     override fun close() {

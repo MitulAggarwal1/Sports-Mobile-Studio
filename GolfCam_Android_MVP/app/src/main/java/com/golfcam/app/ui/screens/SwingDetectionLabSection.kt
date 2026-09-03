@@ -60,6 +60,8 @@ import com.golfcam.app.data.swing.synchronizedCandidateForDtl
 import com.golfcam.app.data.swing.NormalizedRoi
 import com.golfcam.app.data.swing.BallCameraView
 import com.golfcam.app.data.swing.GolfBallDetectorBackend
+import com.golfcam.app.data.swing.OnnxFrameDebugReport
+import com.golfcam.app.data.swing.YoloRawPrediction
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
 import com.golfcam.app.data.swing.SwingLabPreview
 import com.golfcam.app.data.swing.SwingLabSavedCapture
@@ -94,6 +96,7 @@ fun SwingDetectionLabSection(
     onCloseReview: () -> Unit,
     onLabelReviewItem: (SwingLabDeveloperLabel) -> Unit,
     onValidateReviewItemBallState: () -> Unit,
+    onDebugOnnxFrame: (BallCameraView, Boolean) -> Unit,
     onEvaluateBallValidator: () -> Unit,
     onBallConfigurationChange: (BallCameraView, BallValidatorConfiguration) -> Unit,
     onMarkCaptureMissedSwing: (String) -> Unit,
@@ -127,6 +130,10 @@ fun SwingDetectionLabSection(
                     onClose = onCloseReview,
                     onLabel = onLabelReviewItem,
                     onValidateBallState = onValidateReviewItemBallState,
+                    onDebugOnnxFrame = onDebugOnnxFrame,
+                    onnxDebugRunning = state.onnxFrameDebugRunning,
+                    onnxDebugView = state.onnxFrameDebugView,
+                    onnxDebugReport = state.onnxFrameDebugReport,
                     onBallConfigurationChange = onBallConfigurationChange,
                     onMarkMissed = onMarkCaptureMissedSwing
                 )
@@ -434,6 +441,10 @@ private fun SwingLabReviewPanel(
     onClose: () -> Unit,
     onLabel: (SwingLabDeveloperLabel) -> Unit,
     onValidateBallState: () -> Unit,
+    onDebugOnnxFrame: (BallCameraView, Boolean) -> Unit,
+    onnxDebugRunning: Boolean,
+    onnxDebugView: BallCameraView?,
+    onnxDebugReport: OnnxFrameDebugReport?,
     onBallConfigurationChange: (BallCameraView, BallValidatorConfiguration) -> Unit,
     onMarkMissed: (String) -> Unit
 ) {
@@ -448,6 +459,24 @@ private fun SwingLabReviewPanel(
     item.label?.let { Text("Current label: ${it.displayName}") }
     item.ballValidation?.let { BallValidationEvidence(it) }
         ?: OutlinedButton(onClick = onValidateBallState) { Text("Validate Ball State") }
+    Text("Raw ONNX parity", style = MaterialTheme.typography.titleSmall)
+    BallCameraView.entries.forEach { view ->
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { onDebugOnnxFrame(view, false) },
+                enabled = !onnxDebugRunning
+            ) { Text("Debug ${if (view == BallCameraView.FACE_ON) "Face-On" else "DTL"} Frame") }
+            OutlinedButton(
+                onClick = { onDebugOnnxFrame(view, true) },
+                enabled = !onnxDebugRunning
+            ) { Text("Ignore ROI") }
+        }
+    }
+    if (onnxDebugRunning) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text("Debugging ${onnxDebugView ?: "ONNX"} representative PRE frame…")
+    }
+    onnxDebugReport?.let { report -> OnnxDebugReport(report) }
     persistenceError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     swingLabCandidateLabels().forEach { label ->
             Button(onClick = { onLabel(label) }, modifier = Modifier.fillMaxWidth()) {
@@ -465,6 +494,70 @@ private fun SwingLabReviewPanel(
         OutlinedButton(onClick = onClose) { Text("Close Review") }
     }
 }
+
+@Composable
+private fun OnnxDebugReport(report: OnnxFrameDebugReport) {
+    val transform = report.transform
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text("Raw ONNX frame report", style = MaterialTheme.typography.titleSmall)
+            Text("Mode: ${if (report.ignoreRoi) "FULL FRAME (ROI ignored)" else "ROI crop"}")
+            Text("Timestamp: ${String.format(Locale.US, "%.3f s", report.timestampSeconds)}")
+            Text("Source: ${report.sourceWidth} × ${report.sourceHeight}")
+            Text(
+                "ROI px: ${transform.cropLeft},${transform.cropTop} to " +
+                    "${transform.cropLeft + transform.cropWidth},${transform.cropTop + transform.cropHeight} " +
+                    "(${transform.cropWidth} × ${transform.cropHeight})"
+            )
+            Text(
+                String.format(
+                    Locale.US, "Letterbox: scale %.6f · padding L/T/R/B %d/%d/%d/%d",
+                    transform.scale, transform.paddingLeft, transform.paddingTop,
+                    transform.paddingRight, transform.paddingBottom
+                )
+            )
+            Text("Tensor: ${report.tensorShape.contentToString()}")
+            Text(
+                String.format(
+                    Locale.US, "Tensor min/max/mean: %.6f / %.6f / %.6f",
+                    report.tensorMinimum, report.tensorMaximum, report.tensorMean
+                )
+            )
+            Text("Output: ${report.outputShape.contentToString()}")
+            Text("Model: ${report.model.assetBytes} bytes · SHA-256 ${report.model.sha256}")
+            Text(
+                "Input ${report.model.inputName} ${report.model.inputType} " +
+                    report.model.inputShape.contentToString()
+            )
+            Text(
+                "Output ${report.model.outputName} ${report.model.outputType} " +
+                    report.model.outputShape.contentToString()
+            )
+            Text(
+                String.format(Locale.US, "Maximum raw confidence: %.8f", report.maximumRawConfidence)
+            )
+            Text("Boxes before/after NMS: ${report.boxesBeforeNms}/${report.boxesAfterNms}")
+            Text("Top 10 raw predictions", style = MaterialTheme.typography.labelLarge)
+            report.topRawPredictions.forEach { Text(rawPredictionPresentation(it)) }
+            Text("Top predictions after threshold", style = MaterialTheme.typography.labelLarge)
+            if (report.topThresholdPredictions.isEmpty()) Text("None")
+            report.topThresholdPredictions.forEach { Text(rawPredictionPresentation(it)) }
+            Text(
+                String.format(
+                    Locale.US, "Timing P/I/Post/Total: %.1f / %.1f / %.1f / %.1f ms",
+                    report.timing.preprocessMilliseconds, report.timing.inferenceMilliseconds,
+                    report.timing.postprocessMilliseconds, report.timing.totalMilliseconds
+                )
+            )
+            Text("Saved: ${report.savedFrameDirectory}")
+        }
+    }
+}
+
+private fun rawPredictionPresentation(value: YoloRawPrediction) = String.format(
+    Locale.US, "#%d cx=%.3f cy=%.3f w=%.3f h=%.3f conf=%.8f",
+    value.index, value.centerX, value.centerY, value.width, value.height, value.confidence
+)
 
 @Composable
 private fun DualViewRoiPreview(
@@ -597,7 +690,7 @@ private fun loadRepresentativeFrame(path: String, timestampSeconds: Double): Bit
             ?.toIntOrNull()?.takeIf { it > 0 } ?: 640
         val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
             ?.toIntOrNull()?.takeIf { it > 0 } ?: 360
-        val targetWidth = minOf(width, 640)
+        val targetWidth = width
         val targetHeight = (height * targetWidth.toDouble() / width).roundToInt().coerceAtLeast(1)
         val timestampUs = (timestampSeconds * 1_000_000.0).roundToLong()
         val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {

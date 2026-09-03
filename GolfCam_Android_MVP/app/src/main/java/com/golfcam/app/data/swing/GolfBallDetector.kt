@@ -4,6 +4,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 const val GOLF_BALL_MODEL_INPUT_SIZE = 640
 const val GOLF_BALL_MODEL_PREDICTIONS = 8400
@@ -62,6 +63,13 @@ data class YoloLetterboxTransform(
     val padY: Float,
     val inputSize: Int = GOLF_BALL_MODEL_INPUT_SIZE
 ) {
+    val resizedWidth: Int get() = (cropWidth * scale).roundToInt()
+    val resizedHeight: Int get() = (cropHeight * scale).roundToInt()
+    val paddingLeft: Int get() = (padX - 0.1f).roundToInt()
+    val paddingTop: Int get() = (padY - 0.1f).roundToInt()
+    val paddingRight: Int get() = inputSize - resizedWidth - paddingLeft
+    val paddingBottom: Int get() = inputSize - resizedHeight - paddingTop
+
     fun modelBoxToSource(x: Float, y: Float, width: Float, height: Float): NormalizedBoundingBox? {
         val cropRight = cropLeft + cropWidth
         val cropBottom = cropTop + cropHeight
@@ -81,7 +89,29 @@ data class YoloLetterboxTransform(
 data class YoloInput(
     val tensor: FloatArray,
     val transform: YoloLetterboxTransform,
-    val shape: LongArray = longArrayOf(1, 3, GOLF_BALL_MODEL_INPUT_SIZE.toLong(), GOLF_BALL_MODEL_INPUT_SIZE.toLong())
+    val shape: LongArray = longArrayOf(1, 3, GOLF_BALL_MODEL_INPUT_SIZE.toLong(), GOLF_BALL_MODEL_INPUT_SIZE.toLong()),
+    val letterboxedPixels: IntArray = IntArray(0)
+) {
+    val minimum: Float get() = tensor.minOrNull() ?: 0f
+    val maximum: Float get() = tensor.maxOrNull() ?: 0f
+    val mean: Double get() = if (tensor.isEmpty()) 0.0 else tensor.sumOf { it.toDouble() } / tensor.size
+}
+
+data class YoloRawPrediction(
+    val index: Int,
+    val centerX: Float,
+    val centerY: Float,
+    val width: Float,
+    val height: Float,
+    val confidence: Float
+)
+
+data class YoloDecodeDiagnostics(
+    val maximumRawConfidence: Float,
+    val topRawPredictions: List<YoloRawPrediction>,
+    val topThresholdPredictions: List<YoloRawPrediction>,
+    val boxesBeforeNms: Int,
+    val detections: List<GolfBallDetection>
 )
 
 fun preprocessGolfBallYolo(
@@ -98,22 +128,36 @@ fun preprocessGolfBallYolo(
     val cropWidth = right - left
     val cropHeight = bottom - top
     val scale = min(inputSize.toFloat() / cropWidth, inputSize.toFloat() / cropHeight)
-    val scaledWidth = cropWidth * scale
-    val scaledHeight = cropHeight * scale
-    val padX = (inputSize - scaledWidth) / 2f
-    val padY = (inputSize - scaledHeight) / 2f
+    val resizedWidth = (cropWidth * scale).roundToInt()
+    val resizedHeight = (cropHeight * scale).roundToInt()
+    val padX = (inputSize - resizedWidth) / 2f
+    val padY = (inputSize - resizedHeight) / 2f
+    val paddingLeft = (padX - 0.1f).roundToInt()
+    val paddingTop = (padY - 0.1f).roundToInt()
     val plane = inputSize * inputSize
     val tensor = FloatArray(plane * 3) { 114f / 255f }
-    for (dy in 0 until inputSize) {
-        val sourceY = (dy - padY) / scale
-        if (sourceY < 0f || sourceY >= cropHeight) continue
-        val sy = (top + sourceY.toInt()).coerceIn(top, bottom - 1)
-        for (dx in 0 until inputSize) {
-            val sourceX = (dx - padX) / scale
-            if (sourceX < 0f || sourceX >= cropWidth) continue
-            val sx = (left + sourceX.toInt()).coerceIn(left, right - 1)
-            val color = image.pixels[sy * image.width + sx]
+    val letterboxed = IntArray(plane) { 0xff727272.toInt() }
+    for (resizedY in 0 until resizedHeight) {
+        val sourceY = (resizedY + 0.5f) * cropHeight / resizedHeight - 0.5f
+        val y0 = floor(sourceY).toInt().coerceIn(0, cropHeight - 1)
+        val y1 = (y0 + 1).coerceAtMost(cropHeight - 1)
+        val weightY = (sourceY - floor(sourceY)).coerceIn(0f, 1f)
+        val dy = paddingTop + resizedY
+        for (resizedX in 0 until resizedWidth) {
+            val sourceX = (resizedX + 0.5f) * cropWidth / resizedWidth - 0.5f
+            val x0 = floor(sourceX).toInt().coerceIn(0, cropWidth - 1)
+            val x1 = (x0 + 1).coerceAtMost(cropWidth - 1)
+            val weightX = (sourceX - floor(sourceX)).coerceIn(0f, 1f)
+            val dx = paddingLeft + resizedX
+            val color = bilinearArgb(
+                image.pixels[(top + y0) * image.width + left + x0],
+                image.pixels[(top + y0) * image.width + left + x1],
+                image.pixels[(top + y1) * image.width + left + x0],
+                image.pixels[(top + y1) * image.width + left + x1],
+                weightX, weightY
+            )
             val index = dy * inputSize + dx
+            letterboxed[index] = color
             tensor[index] = ((color ushr 16) and 0xff) / 255f
             tensor[plane + index] = ((color ushr 8) and 0xff) / 255f
             tensor[plane * 2 + index] = (color and 0xff) / 255f
@@ -121,7 +165,16 @@ fun preprocessGolfBallYolo(
     }
     return YoloInput(tensor, YoloLetterboxTransform(
         image.width, image.height, left, top, cropWidth, cropHeight, scale, padX, padY, inputSize
-    ), longArrayOf(1, 3, inputSize.toLong(), inputSize.toLong()))
+    ), longArrayOf(1, 3, inputSize.toLong(), inputSize.toLong()), letterboxed)
+}
+
+private fun bilinearArgb(c00: Int, c10: Int, c01: Int, c11: Int, wx: Float, wy: Float): Int {
+    fun channel(shift: Int): Int {
+        val top = ((c00 ushr shift) and 0xff) * (1f - wx) + ((c10 ushr shift) and 0xff) * wx
+        val bottom = ((c01 ushr shift) and 0xff) * (1f - wx) + ((c11 ushr shift) and 0xff) * wx
+        return (top * (1f - wy) + bottom * wy).roundToInt().coerceIn(0, 255)
+    }
+    return (0xff shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
 }
 
 fun decodeGolfBallYolo(
@@ -131,19 +184,37 @@ fun decodeGolfBallYolo(
     minimumConfidence: Float,
     nmsIouThreshold: Float
 ): List<GolfBallDetection> {
+    return inspectGolfBallYoloOutput(
+        output, shape, transform, minimumConfidence, nmsIouThreshold
+    ).detections
+}
+
+fun inspectGolfBallYoloOutput(
+    output: FloatArray,
+    shape: LongArray,
+    transform: YoloLetterboxTransform,
+    minimumConfidence: Float,
+    nmsIouThreshold: Float
+): YoloDecodeDiagnostics {
     require(shape.contentEquals(longArrayOf(1, 5, GOLF_BALL_MODEL_PREDICTIONS.toLong()))) {
         "Expected ONNX output [1,5,$GOLF_BALL_MODEL_PREDICTIONS], got ${shape.contentToString()}"
     }
     require(output.size == 5 * GOLF_BALL_MODEL_PREDICTIONS)
     require(minimumConfidence in 0f..1f && nmsIouThreshold in 0f..1f)
+    val raw = ArrayList<YoloRawPrediction>(GOLF_BALL_MODEL_PREDICTIONS)
     val decoded = ArrayList<IndexedValue<GolfBallDetection>>()
     for (index in 0 until GOLF_BALL_MODEL_PREDICTIONS) {
+        // Ultralytics single-class detection export: channel-first cx, cy, w, h, class score.
         val confidence = output[4 * GOLF_BALL_MODEL_PREDICTIONS + index]
+        val prediction = YoloRawPrediction(
+            index, output[index], output[GOLF_BALL_MODEL_PREDICTIONS + index],
+            output[2 * GOLF_BALL_MODEL_PREDICTIONS + index],
+            output[3 * GOLF_BALL_MODEL_PREDICTIONS + index], confidence
+        )
+        raw += prediction
         if (!confidence.isFinite() || confidence < minimumConfidence) continue
         val box = transform.modelBoxToSource(
-            output[index], output[GOLF_BALL_MODEL_PREDICTIONS + index],
-            output[2 * GOLF_BALL_MODEL_PREDICTIONS + index],
-            output[3 * GOLF_BALL_MODEL_PREDICTIONS + index]
+            prediction.centerX, prediction.centerY, prediction.width, prediction.height
         ) ?: continue
         decoded += IndexedValue(index, GolfBallDetection(box, confidence.coerceIn(0f, 1f)))
     }
@@ -155,7 +226,15 @@ fun decodeGolfBallYolo(
             kept += candidate.value
         }
     }
-    return kept
+    val ranked = raw.filter { it.confidence.isFinite() }
+        .sortedWith(compareByDescending<YoloRawPrediction> { it.confidence }.thenBy { it.index })
+    return YoloDecodeDiagnostics(
+        maximumRawConfidence = ranked.firstOrNull()?.confidence ?: Float.NaN,
+        topRawPredictions = ranked.take(10),
+        topThresholdPredictions = ranked.filter { it.confidence >= minimumConfidence }.take(10),
+        boxesBeforeNms = decoded.size,
+        detections = kept
+    )
 }
 
 fun intersectionOverUnion(a: NormalizedBoundingBox, b: NormalizedBoundingBox): Float {
