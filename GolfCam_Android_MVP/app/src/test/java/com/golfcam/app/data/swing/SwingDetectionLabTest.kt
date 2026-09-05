@@ -341,6 +341,31 @@ class SwingDetectionLabTest {
     }
 
     @Test
+    fun optionalNotSwingSubtypeAutoSavesAndDatasetExportUsesPersistedDecision() = runTest {
+        val store = RecordingBatchStore()
+        var exported: SwingVerifierDatasetManifest? = null
+        val exporter = SwingVerifierDatasetExporter { manifest ->
+            exported = manifest
+            SwingVerifierExportResult("/export", "/export/metadata.json", 1, 0, 10)
+        }
+        val controller = controller(batchStore = store, verifierExporter = exporter)
+        controller.setSavedCaptures(listOf(savedCapture("capture", 100L)))
+        controller.analyzeAllSavedCaptures()
+        controller.startReview(unlabeledOnly = false)
+
+        controller.labelCurrentReviewItem(
+            SwingLabDeveloperLabel.NOT_A_SWING,
+            SwingLabNotSwingSubtype.WALKING
+        )
+        controller.exportSwingVerifierTrainingSet()
+
+        assertEquals("WALKING", store.dataset.decisions.single().notSwingSubtype)
+        assertEquals("WALKING", exported!!.samples.single().notSwingSubtype)
+        assertEquals("NOT_SWING", exported!!.samples.single().binaryTarget)
+        assertEquals(10, controller.state.value.verifierExportResult!!.framesWritten)
+    }
+
+    @Test
     fun continueReviewResumesFirstUnlabeledAndProgressCountsRemainAccurate() = runTest {
         val store = RecordingBatchStore()
         val controller = controller(batchStore = store)
@@ -356,6 +381,30 @@ class SwingDetectionLabTest {
         assertEquals(1, controller.state.value.progressCounts.reviewed)
         assertEquals(0, controller.state.value.progressCounts.remaining)
         assertNull(controller.state.value.reviewSession)
+    }
+
+    @Test
+    fun appRestartResumesAtFirstPersistedUnlabeledCandidate() = runTest {
+        val store = RecordingBatchStore()
+        val detector = engine {
+            result().copy(candidates = listOf(
+                SwingCandidate(1.0, 2.0, 1.5, 0.7),
+                SwingCandidate(3.0, 4.0, 3.5, 0.8)
+            ))
+        }
+        val firstController = controller(engine = detector, batchStore = store)
+        firstController.setSavedCaptures(listOf(savedCapture("capture", 100L)))
+        firstController.analyzeAllSavedCaptures()
+        firstController.startReview(unlabeledOnly = false)
+        firstController.labelCurrentReviewItem(SwingLabDeveloperLabel.REAL_SWING)
+
+        val restartedController = controller(engine = detector, batchStore = store)
+        restartedController.setSavedCaptures(listOf(savedCapture("capture", 100L)))
+        restartedController.continueReview()
+
+        assertEquals(1, restartedController.state.value.reviewSession!!.current!!.candidateIndex)
+        assertEquals(1, restartedController.state.value.progressCounts.reviewed)
+        assertEquals(1, restartedController.state.value.progressCounts.remaining)
     }
 
     @Test
@@ -484,13 +533,16 @@ class SwingDetectionLabTest {
         importer: SwingLabVideoImporter = SwingLabVideoImporter { testVideo() },
         engine: SwingDetectionEngine = engine { result() },
         store: SwingLabLabelStore = SwingLabLabelStore { },
-        batchStore: SwingLabBatchStore = InMemorySwingLabBatchStore()
+        batchStore: SwingLabBatchStore = InMemorySwingLabBatchStore(),
+        verifierExporter: SwingVerifierDatasetExporter? = null
     ) = SwingDetectionLabController(
-        importer,
-        engine,
-        store,
-        batchStore
-    ) { "2026-09-02T12:00:00Z" }
+        importer = importer,
+        detectionEngine = engine,
+        labelStore = store,
+        batchStore = batchStore,
+        verifierExporter = verifierExporter,
+        now = { "2026-09-02T12:00:00Z" }
+    )
 
     private fun engine(block: suspend (LocalVideo) -> SwingDetectionResult) =
         object : SwingDetectionEngine {

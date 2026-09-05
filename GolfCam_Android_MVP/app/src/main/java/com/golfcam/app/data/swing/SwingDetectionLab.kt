@@ -82,7 +82,8 @@ data class SwingLabReviewDecision(
     val label: String,
     val detectorVersion: String,
     val detectorConfiguration: String,
-    val labeledAt: String
+    val labeledAt: String,
+    val notSwingSubtype: String? = null
 )
 
 data class SwingLabMissedSwing(
@@ -142,7 +143,8 @@ data class SwingLabReviewItem(
     val label: SwingLabDeveloperLabel? = null,
     val ballValidation: SwingLabBallValidation? = null,
     val dtlDurationSeconds: Double? = null,
-    val dtlVideoIdentity: String? = null
+    val dtlVideoIdentity: String? = null,
+    val notSwingSubtype: SwingLabNotSwingSubtype? = null
 ) {
     val stableId: String
         get() = listOf(
@@ -248,6 +250,18 @@ data class SwingLabPreview(
     val available: Boolean = true
 )
 
+enum class SwingLabReviewPreviewMode(val displayName: String) {
+    FACE_ON("Face-On"), DTL("DTL"), BOTH("Both")
+}
+
+data class SwingLabReviewLayoutPolicy(
+    val normalLoopScrollable: Boolean = false,
+    val advancedDebugCollapsedByDefault: Boolean = true,
+    val labelsAlwaysVisible: Boolean = true
+)
+
+val SWING_LAB_REVIEW_LAYOUT_POLICY = SwingLabReviewLayoutPolicy()
+
 data class SwingDetectionLabState(
     val savedCaptures: List<SwingLabSavedCapture> = emptyList(),
     val pickerOpen: Boolean = false,
@@ -271,6 +285,8 @@ data class SwingDetectionLabState(
     val onnxFrameDebugView: BallCameraView? = null,
     val onnxFrameDebugReport: OnnxFrameDebugReport? = null,
     val ballEvaluationReport: DualViewBallValidatorEvaluationReport? = null,
+    val verifierExportRunning: Boolean = false,
+    val verifierExportResult: SwingVerifierExportResult? = null,
     val ballValidatorConfiguration: BallValidatorConfiguration = BallValidatorConfiguration(),
     val dtlBallValidatorConfiguration: BallValidatorConfiguration = BallValidatorConfiguration()
 )
@@ -281,6 +297,7 @@ class SwingDetectionLabController(
     private val labelStore: SwingLabLabelStore,
     private val batchStore: SwingLabBatchStore = InMemorySwingLabBatchStore(),
     private val ballValidator: BallStateValidator? = null,
+    private val verifierExporter: SwingVerifierDatasetExporter? = null,
     private val now: () -> String = { Instant.now().toString() }
 ) {
     private val _state = MutableStateFlow(SwingDetectionLabState())
@@ -466,8 +483,12 @@ class SwingDetectionLabController(
         }
     }
 
-    suspend fun labelCurrentReviewItem(label: SwingLabDeveloperLabel) {
+    suspend fun labelCurrentReviewItem(
+        label: SwingLabDeveloperLabel,
+        notSwingSubtype: SwingLabNotSwingSubtype? = null
+    ) {
         require(label != SwingLabDeveloperLabel.CONTAINS_UNDETECTED_SWING)
+        require(label == SwingLabDeveloperLabel.NOT_A_SWING || notSwingSubtype == null)
         loadPersistedData()
         val review = _state.value.reviewSession ?: return
         val item = review.current ?: return
@@ -482,7 +503,8 @@ class SwingDetectionLabController(
             label.name,
             item.detectorVersion,
             item.detectorConfiguration,
-            now()
+            now(),
+            notSwingSubtype?.name
         )
         datasetMutex.withLock {
             val updated = dataset.copy(
@@ -506,7 +528,10 @@ class SwingDetectionLabController(
             publishDatasetState()
         }
         val updatedItems = review.items.mapIndexed { index, existing ->
-            if (index == review.currentIndex) existing.copy(label = label) else existing
+            if (index == review.currentIndex) existing.copy(
+                label = label,
+                notSwingSubtype = notSwingSubtype
+            ) else existing
         }
         val next = updatedItems.indices.firstOrNull { index ->
             index > review.currentIndex && updatedItems[index].label == null
@@ -516,6 +541,36 @@ class SwingDetectionLabController(
                 reviewSession = next?.let { SwingLabReviewSession(updatedItems, it) },
                 persistenceError = null
             )
+        }
+    }
+
+    suspend fun exportSwingVerifierTrainingSet() {
+        loadPersistedData()
+        val exporter = verifierExporter
+        if (exporter == null) {
+            _state.update { it.copy(error = "Swing verifier exporter is unavailable") }
+            return
+        }
+        if (_state.value.verifierExportRunning) return
+        _state.update {
+            it.copy(verifierExportRunning = true, verifierExportResult = null, error = null)
+        }
+        try {
+            val manifest = buildSwingVerifierDatasetManifest(reviewItems(), now())
+            val result = exporter.export(manifest)
+            _state.update {
+                it.copy(verifierExportRunning = false, verifierExportResult = result)
+            }
+        } catch (cancelled: CancellationException) {
+            _state.update { it.copy(verifierExportRunning = false) }
+            throw cancelled
+        } catch (error: Throwable) {
+            _state.update {
+                it.copy(
+                    verifierExportRunning = false,
+                    error = error.message ?: "Swing verifier export failed"
+                )
+            }
         }
     }
 
@@ -996,6 +1051,9 @@ class SwingDetectionLabController(
                     label = decision?.label?.let {
                         runCatching { SwingLabDeveloperLabel.valueOf(it) }.getOrNull()
                     },
+                    notSwingSubtype = decision?.notSwingSubtype?.let {
+                        runCatching { SwingLabNotSwingSubtype.valueOf(it) }.getOrNull()
+                    },
                     ballValidation = null,
                     dtlDurationSeconds = savedCapture?.dtlDurationSeconds
                         ?: analysis.dtlDurationSeconds,
@@ -1218,6 +1276,28 @@ fun swingLabReviewPreview(
         endSeconds = bounds.second,
         stableId = item.stableId,
         available = isReadable(item.facePath)
+    )
+}
+
+fun swingLabDtlReviewPreview(
+    item: SwingLabReviewItem,
+    isReadable: (String) -> Boolean = { path -> File(path).isFile && File(path).canRead() }
+): SwingLabPreview? {
+    val path = item.dtlPath ?: return null
+    val duration = item.dtlDurationSeconds ?: return null
+    val candidate = synchronizedCandidateForDtl(
+        item.candidate,
+        item.faceRecordingStartedAtSeconds,
+        item.dtlRecordingStartedAtSeconds
+    ) ?: return null
+    val bounds = swingLabPreviewBounds(candidate, duration)
+    return SwingLabPreview(
+        candidateIndex = item.candidateIndex,
+        localPath = path,
+        startSeconds = bounds.first,
+        endSeconds = bounds.second,
+        stableId = "${item.stableId}|dtl|$path|${bounds.first}|${bounds.second}",
+        available = isReadable(path)
     )
 }
 

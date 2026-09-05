@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.HorizontalDivider
@@ -32,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -65,9 +68,12 @@ import com.golfcam.app.data.swing.filterGolfBallDetectionsByCenter
 import com.golfcam.app.data.swing.OnnxFrameDebugReport
 import com.golfcam.app.data.swing.YoloRawPrediction
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
+import com.golfcam.app.data.swing.SwingLabNotSwingSubtype
+import com.golfcam.app.data.swing.SwingLabReviewPreviewMode
 import com.golfcam.app.data.swing.SwingLabPreview
 import com.golfcam.app.data.swing.SwingLabSavedCapture
 import com.golfcam.app.data.swing.swingLabReviewPreview
+import com.golfcam.app.data.swing.swingLabDtlReviewPreview
 import com.golfcam.app.data.swing.swingLabResultJson
 import com.golfcam.app.domain.SwingCandidate
 import java.io.File
@@ -84,6 +90,7 @@ import kotlinx.coroutines.withContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.window.Dialog
 
 @Composable
 fun SwingDetectionLabSection(
@@ -96,7 +103,8 @@ fun SwingDetectionLabSection(
     onPreviousReview: () -> Unit,
     onSkipReview: () -> Unit,
     onCloseReview: () -> Unit,
-    onLabelReviewItem: (SwingLabDeveloperLabel) -> Unit,
+    onLabelReviewItem: (SwingLabDeveloperLabel, SwingLabNotSwingSubtype?) -> Unit,
+    onExportVerifierDataset: () -> Unit,
     onValidateReviewItemBallState: () -> Unit,
     onDebugOnnxFrame: (BallCameraView, Boolean) -> Unit,
     onEvaluateBallValidator: () -> Unit,
@@ -122,7 +130,7 @@ fun SwingDetectionLabSection(
                 style = MaterialTheme.typography.bodySmall
             )
             state.reviewSession?.let { review ->
-                SwingLabReviewPanel(
+                SwingLabReviewWorkspace(
                     review = review,
                     persistenceError = state.persistenceError ?: state.error,
                     faceConfiguration = state.ballValidatorConfiguration,
@@ -170,6 +178,21 @@ fun SwingDetectionLabSection(
             }
             OutlinedButton(onClick = onReviewUnlabeled, enabled = counts.remaining > 0) {
                 Text("Review Unlabeled")
+            }
+            Button(
+                onClick = onExportVerifierDataset,
+                enabled = counts.reviewed > 0 && !state.verifierExportRunning
+            ) {
+                Text(if (state.verifierExportRunning) "Exporting Training Set..."
+                    else "Export Swing Verifier Training Set")
+            }
+            if (state.verifierExportRunning) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.verifierExportResult?.let { result ->
+                Text(
+                    "Exported ${result.includedSamples} training samples and " +
+                        "${result.framesWritten} frames to ${result.directoryPath}",
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
             BallDetectorControls(
                 "Face-On detector", state.ballValidatorConfiguration,
@@ -433,6 +456,185 @@ private fun SavedCaptureLabCard(
 }
 
 @Composable
+fun SwingLabReviewWorkspace(
+    review: com.golfcam.app.data.swing.SwingLabReviewSession,
+    persistenceError: String?,
+    faceConfiguration: BallValidatorConfiguration,
+    dtlConfiguration: BallValidatorConfiguration,
+    onPrevious: () -> Unit,
+    onSkip: () -> Unit,
+    onClose: () -> Unit,
+    onLabel: (SwingLabDeveloperLabel, SwingLabNotSwingSubtype?) -> Unit,
+    onValidateBallState: () -> Unit,
+    onDebugOnnxFrame: (BallCameraView, Boolean) -> Unit,
+    onnxDebugRunning: Boolean,
+    onnxDebugView: BallCameraView?,
+    onnxDebugReport: OnnxFrameDebugReport?,
+    onBallConfigurationChange: (BallCameraView, BallValidatorConfiguration) -> Unit,
+    onMarkMissed: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val item = review.current ?: return
+    val facePreview = swingLabReviewPreview(item)
+    val dtlPreview = swingLabDtlReviewPreview(item)
+    var previewMode by rememberSaveable(item.captureId) {
+        mutableStateOf(SwingLabReviewPreviewMode.FACE_ON)
+    }
+    var showAdvanced by rememberSaveable(item.stableId) { mutableStateOf(false) }
+    var subtype by rememberSaveable(item.stableId) { mutableStateOf(item.notSwingSubtype) }
+    val reviewed = review.items.count { it.label != null }
+    val remaining = review.items.size - reviewed
+
+    Column(
+        modifier.fillMaxSize().padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(
+                "Candidate ${review.currentIndex + 1} of ${review.items.size}",
+                style = MaterialTheme.typography.titleLarge
+            )
+            Text("Reviewed $reviewed | Remaining $remaining", style = MaterialTheme.typography.labelMedium)
+        }
+        Text(
+            "${formatLabCaptureDate(item.capturedAtMillis)} | ${item.captureId}",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Text(swingLabCandidatePresentation(item.candidate), style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SwingLabReviewPreviewMode.entries.forEach { mode ->
+                OutlinedButton(
+                    onClick = { previewMode = mode },
+                    enabled = mode != previewMode &&
+                        (mode == SwingLabReviewPreviewMode.FACE_ON || dtlPreview != null)
+                ) { Text(mode.displayName) }
+            }
+        }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            when (previewMode) {
+                SwingLabReviewPreviewMode.FACE_ON -> key(facePreview.stableId) {
+                    CandidateVideoPlayer(facePreview, Modifier.fillMaxSize())
+                }
+                SwingLabReviewPreviewMode.DTL -> dtlPreview?.let { preview ->
+                    key(preview.stableId) { CandidateVideoPlayer(preview, Modifier.fillMaxSize()) }
+                } ?: Text("DTL preview unavailable")
+                SwingLabReviewPreviewMode.BOTH -> Row(
+                    Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    key(facePreview.stableId) {
+                        CandidateVideoPlayer(facePreview, Modifier.weight(1f).fillMaxSize())
+                    }
+                    dtlPreview?.let { preview ->
+                        key(preview.stableId) {
+                            CandidateVideoPlayer(preview, Modifier.weight(1f).fillMaxSize())
+                        }
+                    }
+                }
+            }
+        }
+        Text("System opinion: ${ballAssessmentPresentation(item)}", style = MaterialTheme.typography.labelLarge)
+        item.label?.let { label ->
+            Text(
+                "Human label: ${label.displayName}" +
+                    (item.notSwingSubtype?.let { " (${it.displayName})" } ?: ""),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        persistenceError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(
+                onClick = onPrevious,
+                enabled = review.currentIndex > 0,
+                modifier = Modifier.weight(1f)
+            ) { Text("Previous") }
+            OutlinedButton(onClick = onSkip, modifier = Modifier.weight(1f)) { Text("Next / Skip") }
+            OutlinedButton(
+                onClick = { showAdvanced = true }, modifier = Modifier.weight(1f)
+            ) { Text("Advanced") }
+            OutlinedButton(onClick = onClose) { Text("Close") }
+        }
+        swingLabCandidateLabels().chunked(3).forEach { labels ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                labels.forEach { label ->
+                    Button(
+                        onClick = {
+                            onLabel(
+                                label,
+                                subtype.takeIf { label == SwingLabDeveloperLabel.NOT_A_SWING }
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(label.name.replace('_', ' '), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                repeat(3 - labels.size) { Box(Modifier.weight(1f)) }
+            }
+        }
+    }
+
+    if (showAdvanced) Dialog(onDismissRequest = { showAdvanced = false }) {
+        ElevatedCard(Modifier.fillMaxSize().padding(12.dp)) {
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Advanced / Debug", style = MaterialTheme.typography.headlineSmall)
+                Text("Optional NOT_A_SWING subtype", style = MaterialTheme.typography.titleSmall)
+                SwingLabNotSwingSubtype.entries.chunked(3).forEach { subtypes ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        subtypes.forEach { value ->
+                            OutlinedButton(onClick = { subtype = value }, enabled = subtype != value) {
+                                Text(value.displayName)
+                            }
+                        }
+                    }
+                }
+                OutlinedButton(onClick = { subtype = null }, enabled = subtype != null) { Text("Clear subtype") }
+                item.ballValidation?.let { BallValidationEvidence(it) }
+                    ?: OutlinedButton(onClick = onValidateBallState) { Text("Validate Ball State") }
+                DualViewRoiPreview(
+                    item, faceConfiguration, dtlConfiguration, onBallConfigurationChange,
+                    onnxDebugView, onnxDebugReport
+                )
+                Text("Raw ONNX parity", style = MaterialTheme.typography.titleSmall)
+                BallCameraView.entries.forEach { view ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { onDebugOnnxFrame(view, false) }, enabled = !onnxDebugRunning
+                        ) { Text("Debug ${if (view == BallCameraView.FACE_ON) "Face-On" else "DTL"}") }
+                        OutlinedButton(
+                            onClick = { onDebugOnnxFrame(view, true) }, enabled = !onnxDebugRunning
+                        ) { Text("Ignore ROI") }
+                    }
+                }
+                if (onnxDebugRunning) LinearProgressIndicator(Modifier.fillMaxWidth())
+                onnxDebugReport?.let { report -> OnnxDebugReport(report) }
+                Text("Candidate JSON", style = MaterialTheme.typography.titleSmall)
+                SelectionContainer {
+                    Text(
+                        """{"captureId":"${item.captureId}","candidateIndex":${item.candidateIndex},"startSeconds":${item.candidate.startSeconds},"endSeconds":${item.candidate.endSeconds},"peakMotionSeconds":${item.candidate.peakMotionSeconds},"motionScore":${item.candidate.score}}""",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                OutlinedButton(onClick = { onMarkMissed(item.captureId) }) {
+                    Text("Detector missed a real swing in this video")
+                }
+                Button(onClick = { showAdvanced = false }) { Text("Close Advanced") }
+            }
+        }
+    }
+}
+
+fun ballAssessmentPresentation(item: com.golfcam.app.data.swing.SwingLabReviewItem): String {
+    val validation = item.ballValidation ?: return "NOT EVALUATED"
+    if (!validation.result.ballBefore.visible && validation.dtlResult?.ballBefore?.visible != true) {
+        return "NO BALL DETECTED"
+    }
+    return (validation.combinedResult?.classification ?: validation.result.classification).name
+}
+
+@Composable
 private fun SwingLabReviewPanel(
     review: com.golfcam.app.data.swing.SwingLabReviewSession,
     persistenceError: String?,
@@ -454,7 +656,9 @@ private fun SwingLabReviewPanel(
     val preview = swingLabReviewPreview(item)
     Text("Swing Review", style = MaterialTheme.typography.headlineSmall)
     Text("${review.currentIndex + 1} of ${review.items.size}")
-    key(item.stableId) { CandidateVideoPlayer(preview) }
+    key(item.stableId) {
+        CandidateVideoPlayer(preview, Modifier.fillMaxWidth().height(360.dp))
+    }
     DualViewRoiPreview(
         item, faceConfiguration, dtlConfiguration, onBallConfigurationChange,
         onnxDebugView, onnxDebugReport
@@ -933,7 +1137,7 @@ private fun CandidatePreviewDialog(preview: SwingLabPreview, onDismiss: () -> Un
                     "Candidate ${preview.candidateIndex + 1}: " +
                         "${formatLabSeconds(preview.startSeconds)}–${formatLabSeconds(preview.endSeconds)}"
                 )
-                CandidateVideoPlayer(preview)
+                CandidateVideoPlayer(preview, Modifier.fillMaxWidth().height(360.dp))
                 Button(onClick = onDismiss) { Text("Close Preview") }
             }
         }
@@ -941,7 +1145,10 @@ private fun CandidatePreviewDialog(preview: SwingLabPreview, onDismiss: () -> Un
 }
 
 @Composable
-private fun CandidateVideoPlayer(preview: SwingLabPreview) {
+private fun CandidateVideoPlayer(
+    preview: SwingLabPreview,
+    modifier: Modifier
+) {
     if (!preview.available) {
         Text("Video unavailable", color = MaterialTheme.colorScheme.error)
         return
@@ -991,7 +1198,7 @@ private fun CandidateVideoPlayer(preview: SwingLabPreview) {
         }
     }
     AndroidView(
-        modifier = Modifier.fillMaxWidth().height(360.dp),
+        modifier = modifier,
         factory = { PlayerView(it).apply { this.player = player } },
         update = { view ->
             if (view.player !== player) view.player = player

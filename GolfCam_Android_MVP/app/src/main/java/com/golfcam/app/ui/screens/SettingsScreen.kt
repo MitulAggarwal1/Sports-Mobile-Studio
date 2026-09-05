@@ -17,6 +17,7 @@ import com.golfcam.app.data.settings.GolfCamSystemMembership
 import com.golfcam.app.data.settings.OperatingMode
 import com.golfcam.app.data.swing.SwingDetectionLabState
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
+import com.golfcam.app.data.swing.SwingLabNotSwingSubtype
 import com.golfcam.app.data.swing.NormalizedRoi
 import com.golfcam.app.data.swing.BallCameraView
 import com.golfcam.app.data.swing.BallValidatorConfiguration
@@ -44,7 +45,8 @@ fun SettingsScreen(
     onPreviousSwingLabReviewItem: () -> Unit,
     onSkipSwingLabReviewItem: () -> Unit,
     onCloseSwingLabReview: () -> Unit,
-    onLabelCurrentSwingLabReviewItem: (SwingLabDeveloperLabel) -> Unit,
+    onLabelCurrentSwingLabReviewItem: (SwingLabDeveloperLabel, SwingLabNotSwingSubtype?) -> Unit,
+    onExportSwingVerifierTrainingSet: () -> Unit,
     onValidateCurrentSwingLabBallState: () -> Unit,
     onDebugCurrentSwingLabOnnxFrame: (BallCameraView, Boolean) -> Unit,
     onEvaluateSwingLabBallValidator: () -> Unit,
@@ -66,6 +68,42 @@ fun SettingsScreen(
     onCreateTrimmedSwingPair: () -> Unit,
     onOpenTrimmedSwingPair: () -> Unit
 ) {
+    val activeReview = swingDetectionLabState.reviewSession
+    if (debugToolsEnabled && activeReview != null) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("Swing Detection Review") },
+                    navigationIcon = {
+                        IconButton(onClick = onCloseSwingLabReview) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close review")
+                        }
+                    }
+                )
+            }
+        ) { padding ->
+            SwingLabReviewWorkspace(
+                review = activeReview,
+                persistenceError = swingDetectionLabState.persistenceError
+                    ?: swingDetectionLabState.error,
+                faceConfiguration = swingDetectionLabState.ballValidatorConfiguration,
+                dtlConfiguration = swingDetectionLabState.dtlBallValidatorConfiguration,
+                onPrevious = onPreviousSwingLabReviewItem,
+                onSkip = onSkipSwingLabReviewItem,
+                onClose = onCloseSwingLabReview,
+                onLabel = onLabelCurrentSwingLabReviewItem,
+                onValidateBallState = onValidateCurrentSwingLabBallState,
+                onDebugOnnxFrame = onDebugCurrentSwingLabOnnxFrame,
+                onnxDebugRunning = swingDetectionLabState.onnxFrameDebugRunning,
+                onnxDebugView = swingDetectionLabState.onnxFrameDebugView,
+                onnxDebugReport = swingDetectionLabState.onnxFrameDebugReport,
+                onBallConfigurationChange = onSwingLabBallConfigurationChange,
+                onMarkMissed = onMarkSwingLabMissedSwing,
+                modifier = Modifier.fillMaxSize().padding(padding)
+            )
+        }
+        return
+    }
     var draft by remember(saved) { mutableStateOf(saved) }
     var pendingDebugResetOpenAdd by remember { mutableStateOf<Boolean?>(null) }
     pendingDebugResetOpenAdd?.let { openAddAfterReset ->
@@ -220,6 +258,7 @@ fun SettingsScreen(
                             onSkipReview = onSkipSwingLabReviewItem,
                             onCloseReview = onCloseSwingLabReview,
                             onLabelReviewItem = onLabelCurrentSwingLabReviewItem,
+                            onExportVerifierDataset = onExportSwingVerifierTrainingSet,
                             onValidateReviewItemBallState = onValidateCurrentSwingLabBallState,
                             onDebugOnnxFrame = onDebugCurrentSwingLabOnnxFrame,
                             onEvaluateBallValidator = onEvaluateSwingLabBallValidator,

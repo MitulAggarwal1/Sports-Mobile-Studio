@@ -10,6 +10,7 @@ import com.golfcam.app.data.settings.GolfCamSettings
 import com.golfcam.app.data.settings.GolfCamSystemMembership
 import com.golfcam.app.data.swing.SwingDetectionLabState
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
+import com.golfcam.app.data.swing.SwingLabNotSwingSubtype
 import com.golfcam.app.data.swing.NormalizedRoi
 import com.golfcam.app.data.swing.BallCameraView
 import com.golfcam.app.data.swing.BallValidatorConfiguration
@@ -96,7 +97,8 @@ fun GolfCamApp(
     onPreviousSwingLabReviewItem: () -> Unit,
     onSkipSwingLabReviewItem: () -> Unit,
     onCloseSwingLabReview: () -> Unit,
-    onLabelCurrentSwingLabReviewItem: (SwingLabDeveloperLabel) -> Unit,
+    onLabelCurrentSwingLabReviewItem: (SwingLabDeveloperLabel, SwingLabNotSwingSubtype?) -> Unit,
+    onExportSwingVerifierTrainingSet: () -> Unit,
     onValidateCurrentSwingLabBallState: () -> Unit,
     onDebugCurrentSwingLabOnnxFrame: (BallCameraView, Boolean) -> Unit,
     onEvaluateSwingLabBallValidator: () -> Unit,
@@ -214,6 +216,7 @@ fun GolfCamApp(
             onSkipSwingLabReviewItem = onSkipSwingLabReviewItem,
             onCloseSwingLabReview = onCloseSwingLabReview,
             onLabelCurrentSwingLabReviewItem = onLabelCurrentSwingLabReviewItem,
+            onExportSwingVerifierTrainingSet = onExportSwingVerifierTrainingSet,
             onValidateCurrentSwingLabBallState = onValidateCurrentSwingLabBallState,
             onDebugCurrentSwingLabOnnxFrame = onDebugCurrentSwingLabOnnxFrame,
             onEvaluateSwingLabBallValidator = onEvaluateSwingLabBallValidator,

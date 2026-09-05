@@ -141,6 +141,8 @@ class MainActivity : ComponentActivity() {
                     onCloseSwingLabReview = viewModel::closeSwingLabReview,
                     onLabelCurrentSwingLabReviewItem =
                         viewModel::labelCurrentSwingLabReviewItem,
+                    onExportSwingVerifierTrainingSet =
+                        viewModel::exportSwingVerifierTrainingSet,
                     onValidateCurrentSwingLabBallState =
                         viewModel::validateCurrentSwingLabBallState,
                     onDebugCurrentSwingLabOnnxFrame = viewModel::debugCurrentSwingLabOnnxFrame,

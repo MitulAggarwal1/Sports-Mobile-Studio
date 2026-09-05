@@ -25,6 +25,8 @@ import com.golfcam.app.data.swing.BallValidatorConfiguration
 import com.golfcam.app.data.swing.AndroidSwingLabVideoImporter
 import com.golfcam.app.data.swing.SwingDetectionLabController
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
+import com.golfcam.app.data.swing.SwingLabNotSwingSubtype
+import com.golfcam.app.data.swing.AndroidSwingVerifierDatasetExporter
 import com.golfcam.app.data.swing.SwingLabSavedCapture
 import com.golfcam.app.domain.CameraRole
 import com.golfcam.app.domain.CameraUnit
@@ -100,7 +102,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         swingDetectionEngine,
         AndroidSwingLabLabelStore(application),
         AndroidSwingLabBatchStore(application),
-        swingLabBallValidator
+        swingLabBallValidator,
+        if (BuildConfig.DEBUG) AndroidSwingVerifierDatasetExporter(application) else null
     )
     private val previewReleaseGate = PreviewReleaseGate()
     private val livePreviewSessionFactory = Media3LivePreviewSessionFactory(application)
@@ -915,9 +918,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (BuildConfig.DEBUG) swingLabController.closeReview()
     }
 
-    fun labelCurrentSwingLabReviewItem(label: SwingLabDeveloperLabel) {
+    fun labelCurrentSwingLabReviewItem(
+        label: SwingLabDeveloperLabel,
+        subtype: SwingLabNotSwingSubtype? = null
+    ) {
         if (!BuildConfig.DEBUG) return
-        viewModelScope.launch { swingLabController.labelCurrentReviewItem(label) }
+        viewModelScope.launch { swingLabController.labelCurrentReviewItem(label, subtype) }
+    }
+
+    fun exportSwingVerifierTrainingSet() {
+        if (!BuildConfig.DEBUG) return
+        viewModelScope.launch { swingLabController.exportSwingVerifierTrainingSet() }
     }
 
     fun validateCurrentSwingLabBallState() {
