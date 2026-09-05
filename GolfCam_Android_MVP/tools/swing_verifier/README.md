@@ -20,3 +20,30 @@ can never cross train/validation boundaries. The next model step should load the
 manifest, aggregate frame features per candidate, and train a lightweight binary classifier. Evaluate
 only on the held-out capture groups using precision, recall, F1, the confusion matrix, and subtype error
 counts from `evaluate.py`.
+
+## Train Swing Verifier v1
+
+Run from the `GolfCam_Android_MVP` directory in Windows PowerShell:
+
+```powershell
+python tools/swing_verifier/train.py `
+  --manifest training-manifest.json `
+  --dataset swing-verifier-dataset `
+  --output tools/swing_verifier/runs/v1
+```
+
+The supplied manifest is authoritative: `train.py` never regenerates or changes split membership.
+It first rejects missing/corrupt frames, non-ten-frame candidates, label mapping errors, duplicate IDs,
+and capture-group leakage. One example and prediction is always one ordered ten-frame candidate.
+
+V1 compares exactly two frozen ImageNet MobileNetV3-Small representations: mean temporal feature
+pooling and concatenated mean+max pooling. It writes both head checkpoints, the selected full
+checkpoint, candidate-level predictions, baselines, threshold analysis, plots, integrity results, and
+an experiment report beneath the requested output directory. ONNX is attempted only when the
+optional `onnx` Python package is already installed; Android integration is deliberately out of scope.
+
+Run the offline tooling tests with:
+
+```powershell
+python -B -m unittest discover -s tools/swing_verifier -p "test_*.py" -v
+```

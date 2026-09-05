@@ -1,0 +1,134 @@
+{
+  "selectedVariant": "mean_max",
+  "selectionRule": "highest validation F1 at 0.50, then SWING recall, then lower validation loss",
+  "baselines": {
+    "alwaysNotSwing": {
+      "accuracy": 0.5,
+      "confusionMatrix": {
+        "fn": 5,
+        "fp": 0,
+        "tn": 5,
+        "tp": 0
+      },
+      "f1": 0.0,
+      "notSwingRecall": 1.0,
+      "swingPrecision": 0.0,
+      "swingRecall": 0.0,
+      "threshold": 0.5
+    },
+    "motionScoreOnly": {
+      "selection": "Threshold selected using training candidates only (maximum train F1, then recall)",
+      "threshold": 0.6498,
+      "train": {
+        "accuracy": 0.7704918032786885,
+        "confusionMatrix": {
+          "fn": 3,
+          "fp": 11,
+          "tn": 28,
+          "tp": 19
+        },
+        "f1": 0.7307692307692307,
+        "notSwingRecall": 0.717948717948718,
+        "swingPrecision": 0.6333333333333333,
+        "swingRecall": 0.8636363636363636,
+        "threshold": 0.6498
+      },
+      "validation": {
+        "accuracy": 0.6,
+        "confusionMatrix": {
+          "fn": 2,
+          "fp": 2,
+          "tn": 3,
+          "tp": 3
+        },
+        "f1": 0.6,
+        "notSwingRecall": 0.6,
+        "swingPrecision": 0.6,
+        "swingRecall": 0.6,
+        "threshold": 0.6498
+      }
+    }
+  },
+  "selectedValidationAt050": {
+    "accuracy": 1.0,
+    "confusionMatrix": {
+      "fn": 0,
+      "fp": 0,
+      "tn": 5,
+      "tp": 5
+    },
+    "f1": 1.0,
+    "notSwingRecall": 1.0,
+    "swingPrecision": 1.0,
+    "swingRecall": 1.0,
+    "threshold": 0.5
+  },
+  "variants": [
+    {
+      "aggregation": "mean",
+      "trainMetricsAt050": {
+        "accuracy": 1.0,
+        "confusionMatrix": {
+          "fn": 0,
+          "fp": 0,
+          "tn": 39,
+          "tp": 22
+        },
+        "f1": 1.0,
+        "notSwingRecall": 1.0,
+        "swingPrecision": 1.0,
+        "swingRecall": 1.0,
+        "threshold": 0.5
+      },
+      "validationMetricsAt050": {
+        "accuracy": 0.9,
+        "confusionMatrix": {
+          "fn": 0,
+          "fp": 1,
+          "tn": 4,
+          "tp": 5
+        },
+        "f1": 0.9090909090909091,
+        "notSwingRecall": 0.8,
+        "swingPrecision": 0.8333333333333334,
+        "swingRecall": 1.0,
+        "threshold": 0.5
+      },
+      "trainLoss": 0.0617850087583065,
+      "validationLoss": 0.3302636444568634
+    },
+    {
+      "aggregation": "mean_max",
+      "trainMetricsAt050": {
+        "accuracy": 1.0,
+        "confusionMatrix": {
+          "fn": 0,
+          "fp": 0,
+          "tn": 39,
+          "tp": 22
+        },
+        "f1": 1.0,
+        "notSwingRecall": 1.0,
+        "swingPrecision": 1.0,
+        "swingRecall": 1.0,
+        "threshold": 0.5
+      },
+      "validationMetricsAt050": {
+        "accuracy": 1.0,
+        "confusionMatrix": {
+          "fn": 0,
+          "fp": 0,
+          "tn": 5,
+          "tp": 5
+        },
+        "f1": 1.0,
+        "notSwingRecall": 1.0,
+        "swingPrecision": 1.0,
+        "swingRecall": 1.0,
+        "threshold": 0.5
+      },
+      "trainLoss": 0.018997350707650185,
+      "validationLoss": 0.1869530975818634
+    }
+  ]
+}
