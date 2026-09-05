@@ -57,6 +57,44 @@ class PostStopSwingWorkflowTest {
     }
 
     @Test
+    fun multipleCandidatesPreparePreviewWithoutCreatingTrimmedFiles() = runTest {
+        val fixture = fixture()
+        val faceBefore = fixture.face.readBytes()
+        val dtlBefore = fixture.dtl.readBytes()
+        val detected = detection(listOf(
+            SwingCandidate(1.0, 2.0, 1.5, 0.7),
+            SwingCandidate(5.0, 6.0, 5.5, 0.9)
+        ))
+        val workflow = workflow(engine { detected }, unusedTrimmer())
+
+        val review = workflow.prepareCandidateReview(fixture.session, detected)
+
+        assertEquals(2, review.items.size)
+        assertEquals(fixture.face.absolutePath, review.items[0].faceOn.path)
+        assertEquals(fixture.dtl.absolutePath, review.items[1].dtl.path)
+        assertNotEquals(review.items[0].stableId, review.items[1].stableId)
+        assertArrayEquals(faceBefore, fixture.face.readBytes())
+        assertArrayEquals(dtlBefore, fixture.dtl.readBytes())
+        assertEquals(2, requireNotNull(fixture.face.parentFile).listFiles()!!.size)
+    }
+
+    @Test
+    fun noCandidatesDoesNotRequireVideoMetadataOrCreatePreview() = runTest {
+        val fixture = fixture()
+        val detected = detection(emptyList())
+        val workflow = PostStopSwingWorkflow(
+            engine { detected },
+            Mp4MetadataReader { error("Metadata must not be read") },
+            TwoCameraSwingTrimPlanner(),
+            unusedTrimmer()
+        )
+
+        val review = workflow.prepareCandidateReview(fixture.session, detected)
+
+        assertTrue(review.items.isEmpty())
+    }
+
+    @Test
     fun postStopTrimLeavesBothRawFilesUnchanged() = runTest {
         val fixture = fixture()
         val faceBefore = fixture.face.readBytes()

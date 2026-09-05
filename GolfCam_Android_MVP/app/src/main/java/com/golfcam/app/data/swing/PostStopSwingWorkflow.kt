@@ -62,6 +62,36 @@ class PostStopSwingWorkflow(
         return pairTrimmer.createTrimmedPair(session.id, face, dtl, plan)
     }
 
+    suspend fun prepareCandidateReview(
+        session: GolfSession,
+        detection: SwingDetectionResult
+    ): PostStopCandidateReview {
+        if (detection.candidates.isEmpty()) return PostStopCandidateReview(session.id, emptyList())
+        val face = session.faceFile()
+        val dtl = session.dtlFile()
+        val (faceDuration, dtlDuration) = withContext(Dispatchers.IO) {
+            metadataReader.durationSeconds(face) to metadataReader.durationSeconds(dtl)
+        }
+        val faceTiming = CameraRecordingTiming(
+            CameraRole.FACE, session.faceRecordingStartedAtSeconds, faceDuration
+        )
+        val dtlTiming = CameraRecordingTiming(
+            CameraRole.DTL, session.dtlRecordingStartedAtSeconds, dtlDuration
+        )
+        return PostStopCandidateReview(
+            captureId = session.id,
+            items = detection.candidates.mapIndexed { index, candidate ->
+                postStopCandidatePreview(
+                    session.id,
+                    index,
+                    face.absolutePath,
+                    dtl.absolutePath,
+                    trimPlanner.plan(candidate, faceTiming, dtlTiming)
+                )
+            }
+        )
+    }
+
     fun trimmedSession(result: TwoCameraTrimResult): GolfSession = GolfSession(
         id = "${result.plan.canonicalWindow.candidate.startSeconds}-trimmed",
         faceVideoUrl = File(result.faceOnOutput.outputPath).toURI().toString(),

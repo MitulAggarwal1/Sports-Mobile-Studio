@@ -15,6 +15,7 @@ import com.golfcam.app.data.swing.AndroidMp4MetadataReader
 import com.golfcam.app.data.swing.Mp4MetadataReader
 import com.golfcam.app.data.swing.TwoCameraTrimProcessor
 import com.golfcam.app.data.swing.PostStopSwingWorkflow
+import com.golfcam.app.data.swing.PostStopCandidateReview
 import com.golfcam.app.data.swing.AndroidSwingLabLabelStore
 import com.golfcam.app.data.swing.AndroidSwingLabBatchStore
 import com.golfcam.app.data.swing.AndroidBallStateValidator
@@ -59,6 +60,7 @@ sealed interface AppState {
         val cameras: List<CameraUnit>,
         val rawSession: GolfSession,
         val detection: SwingDetectionResult?,
+        val candidateReview: PostStopCandidateReview? = null,
         val error: String? = null
     ) : AppState
     data class Review(val session: GolfSession) : AppState
@@ -411,10 +413,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         runCatching {
             postStopSwingWorkflow.detectFaceOn(session, faceCameraId())
         }.onSuccess { detection ->
-            _state.value = AppState.SwingSelection(cameras, session, detection)
+            val review = runCatching {
+                postStopSwingWorkflow.prepareCandidateReview(session, detection)
+            }
+            _state.value = AppState.SwingSelection(
+                cameras = cameras,
+                rawSession = session,
+                detection = detection,
+                candidateReview = review.getOrNull(),
+                error = review.exceptionOrNull()?.let(::userMessage)
+            )
         }.onFailure { error ->
             GolfCamLogger.error("Post-stop swing detection failed", error)
-            _state.value = AppState.SwingSelection(cameras, session, null, userMessage(error))
+            _state.value = AppState.SwingSelection(
+                cameras = cameras,
+                rawSession = session,
+                detection = null,
+                error = userMessage(error)
+            )
         }
     }
 
@@ -447,6 +463,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 GolfCamLogger.error("Post-stop swing trim failed", error)
                 _state.value = selection.copy(error = userMessage(error))
             }
+        }
+    }
+
+    fun previousPostStopSwingCandidate() {
+        _state.update { current ->
+            val selection = current as? AppState.SwingSelection ?: return@update current
+            val review = selection.candidateReview ?: return@update current
+            selection.copy(candidateReview = review.previous(), error = null)
+        }
+    }
+
+    fun nextPostStopSwingCandidate() {
+        _state.update { current ->
+            val selection = current as? AppState.SwingSelection ?: return@update current
+            val review = selection.candidateReview ?: return@update current
+            selection.copy(candidateReview = review.next(), error = null)
         }
     }
 

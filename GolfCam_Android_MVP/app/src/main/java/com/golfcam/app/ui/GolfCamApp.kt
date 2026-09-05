@@ -39,6 +39,8 @@ fun GolfCamApp(
     onRecord: () -> Unit,
     onStopRecording: () -> Unit,
     onUsePostStopCandidate: (Int) -> Unit,
+    onPreviousPostStopCandidate: () -> Unit,
+    onNextPostStopCandidate: () -> Unit,
     onRetryPostStopDetection: () -> Unit,
     onReviewRawPostStop: () -> Unit,
     onBackToCameras: () -> Unit,
@@ -275,8 +277,11 @@ fun GolfCamApp(
         )
         is AppState.SwingSelection -> PostStopSwingScreen(
             detection = state.detection,
+            candidateReview = state.candidateReview,
             error = state.error,
             onUseCandidate = onUsePostStopCandidate,
+            onPreviousCandidate = onPreviousPostStopCandidate,
+            onNextCandidate = onNextPostStopCandidate,
             onRetryDetection = onRetryPostStopDetection,
             onReviewRaw = onReviewRawPostStop
         )

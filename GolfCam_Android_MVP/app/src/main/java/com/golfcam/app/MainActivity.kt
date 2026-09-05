@@ -77,6 +77,8 @@ class MainActivity : ComponentActivity() {
                     onRecord = viewModel::record,
                     onStopRecording = viewModel::stopRecording,
                     onUsePostStopCandidate = viewModel::selectPostStopSwing,
+                    onPreviousPostStopCandidate = viewModel::previousPostStopSwingCandidate,
+                    onNextPostStopCandidate = viewModel::nextPostStopSwingCandidate,
                     onRetryPostStopDetection = viewModel::retryPostStopDetection,
                     onReviewRawPostStop = viewModel::reviewRawPostStopCapture,
                     onBackToCameras = viewModel::leaveReview,
