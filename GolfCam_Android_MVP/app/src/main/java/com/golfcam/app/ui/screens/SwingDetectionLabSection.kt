@@ -132,26 +132,6 @@ fun SwingDetectionLabSection(
                 "Debug-only batch analysis and validation dataset review.",
                 style = MaterialTheme.typography.bodySmall
             )
-            state.reviewSession?.let { review ->
-                SwingLabReviewWorkspace(
-                    review = review,
-                    persistenceError = state.persistenceError ?: state.error,
-                    faceConfiguration = state.ballValidatorConfiguration,
-                    dtlConfiguration = state.dtlBallValidatorConfiguration,
-                    onPrevious = onPreviousReview,
-                    onSkip = onSkipReview,
-                    onClose = onCloseReview,
-                    onLabel = onLabelReviewItem,
-                    onValidateBallState = onValidateReviewItemBallState,
-                    onDebugOnnxFrame = onDebugOnnxFrame,
-                    onnxDebugRunning = state.onnxFrameDebugRunning,
-                    onnxDebugView = state.onnxFrameDebugView,
-                    onnxDebugReport = state.onnxFrameDebugReport,
-                    onBallConfigurationChange = onBallConfigurationChange,
-                    onMarkMissed = onMarkCaptureMissedSwing
-                )
-                return@Column
-            }
             val counts = state.progressCounts
             Text("Analyzed captures: ${counts.analyzedCaptures}")
             Text("Detected candidates: ${counts.detectedCandidates}")
@@ -461,12 +441,14 @@ private fun SavedCaptureLabCard(
 @Composable
 fun SwingLabReviewWorkspace(
     review: com.golfcam.app.data.swing.SwingLabReviewSession,
+    labelSaving: Boolean,
     persistenceError: String?,
     faceConfiguration: BallValidatorConfiguration,
     dtlConfiguration: BallValidatorConfiguration,
     onPrevious: () -> Unit,
     onSkip: () -> Unit,
     onClose: () -> Unit,
+    onReviewAllAgain: () -> Unit,
     onLabel: (SwingLabDeveloperLabel, SwingLabNotSwingSubtype?) -> Unit,
     onValidateBallState: () -> Unit,
     onDebugOnnxFrame: (BallCameraView, Boolean) -> Unit,
@@ -477,10 +459,19 @@ fun SwingLabReviewWorkspace(
     onMarkMissed: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (review.complete) {
+        SwingLabReviewComplete(
+            review = review,
+            onReviewAllAgain = onReviewAllAgain,
+            onClose = onClose,
+            modifier = modifier
+        )
+        return
+    }
     val item = review.current ?: return
     val facePreview = swingLabReviewPreview(item)
     val dtlPreview = swingLabDtlReviewPreview(item)
-    var previewMode by rememberSaveable(item.captureId) {
+    var previewMode by rememberSaveable {
         mutableStateOf(SwingLabReviewPreviewMode.FACE_ON)
     }
     var showAdvanced by rememberSaveable(item.stableId) { mutableStateOf(false) }
@@ -492,6 +483,75 @@ fun SwingLabReviewWorkspace(
     )
     val dtlPlayerIdentity = dtlPreview?.let {
         swingLabReviewPlayerIdentity(item, it, previewMode, SwingLabReviewCameraRole.DTL)
+    }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val facePlayerController = remember {
+        SwingLabReviewPlayerController(
+            context,
+            SwingLabReviewCameraRole.FACE_ON,
+            ::swingLabPlayerLog
+        )
+    }
+    val dtlPlayerController = remember {
+        SwingLabReviewPlayerController(
+            context,
+            SwingLabReviewCameraRole.DTL,
+            ::swingLabPlayerLog
+        )
+    }
+    LaunchedEffect(facePlayerIdentity, facePreview.available, previewMode) {
+        if (previewMode != SwingLabReviewPreviewMode.DTL) {
+            facePlayerController.loadCandidate(
+                SwingLabPlayerRequest(
+                    item.captureId,
+                    facePreview,
+                    facePlayerIdentity,
+                    previewMode,
+                    SwingLabReviewCameraRole.FACE_ON
+                )
+            )
+        } else {
+            facePlayerController.release("face_not_active_in_dtl_mode")
+        }
+    }
+    LaunchedEffect(dtlPlayerIdentity, dtlPreview?.available, previewMode) {
+        if (previewMode != SwingLabReviewPreviewMode.FACE_ON &&
+            dtlPreview != null && dtlPlayerIdentity != null
+        ) {
+            dtlPlayerController.loadCandidate(
+                SwingLabPlayerRequest(
+                    item.captureId,
+                    dtlPreview,
+                    dtlPlayerIdentity,
+                    previewMode,
+                    SwingLabReviewCameraRole.DTL
+                )
+            )
+        } else {
+            dtlPlayerController.release("dtl_not_active_or_unavailable")
+        }
+    }
+    DisposableEffect(lifecycleOwner, facePlayerController, dtlPlayerController) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    facePlayerController.resume()
+                    dtlPlayerController.resume()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    facePlayerController.pause()
+                    dtlPlayerController.pause()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            facePlayerController.release("review_screen_disposed")
+            dtlPlayerController.release("review_screen_disposed")
+        }
     }
 
     Column(
@@ -521,50 +581,27 @@ fun SwingLabReviewWorkspace(
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when (previewMode) {
-                SwingLabReviewPreviewMode.FACE_ON -> key(facePlayerIdentity) {
-                    CandidateVideoPlayer(
-                        facePreview,
-                        Modifier.fillMaxSize(),
-                        playerIdentity = facePlayerIdentity,
-                        captureId = item.captureId,
-                        cameraRole = SwingLabReviewCameraRole.FACE_ON
-                    )
-                }
-                SwingLabReviewPreviewMode.DTL -> dtlPreview?.let { preview ->
-                    val identity = requireNotNull(dtlPlayerIdentity)
-                    key(identity) {
-                        CandidateVideoPlayer(
-                            preview,
-                            Modifier.fillMaxSize(),
-                            playerIdentity = identity,
-                            captureId = item.captureId,
-                            cameraRole = SwingLabReviewCameraRole.DTL
-                        )
-                    }
-                } ?: Text("DTL preview unavailable")
+                SwingLabReviewPreviewMode.FACE_ON -> SwingLabReviewPlayerSurface(
+                    facePlayerController,
+                    Modifier.fillMaxSize()
+                )
+                SwingLabReviewPreviewMode.DTL -> if (dtlPreview != null) {
+                    SwingLabReviewPlayerSurface(dtlPlayerController, Modifier.fillMaxSize())
+                } else Text("Video unavailable: DTL source is missing")
                 SwingLabReviewPreviewMode.BOTH -> Row(
                     Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    key(facePlayerIdentity) {
-                        CandidateVideoPlayer(
-                            facePreview,
-                            Modifier.weight(1f).fillMaxSize(),
-                            playerIdentity = facePlayerIdentity,
-                            captureId = item.captureId,
-                            cameraRole = SwingLabReviewCameraRole.FACE_ON
+                    SwingLabReviewPlayerSurface(
+                        facePlayerController,
+                        Modifier.weight(1f).fillMaxSize()
+                    )
+                    if (dtlPreview != null) {
+                        SwingLabReviewPlayerSurface(
+                            dtlPlayerController,
+                            Modifier.weight(1f).fillMaxSize()
                         )
-                    }
-                    dtlPreview?.let { preview ->
-                        val identity = requireNotNull(dtlPlayerIdentity)
-                        key(identity) {
-                            CandidateVideoPlayer(
-                                preview,
-                                Modifier.weight(1f).fillMaxSize(),
-                                playerIdentity = identity,
-                                captureId = item.captureId,
-                                cameraRole = SwingLabReviewCameraRole.DTL
-                            )
-                        }
+                    } else {
+                        Text("DTL video unavailable", modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -581,10 +618,14 @@ fun SwingLabReviewWorkspace(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedButton(
                 onClick = onPrevious,
-                enabled = review.currentIndex > 0,
+                enabled = review.currentIndex > 0 && !labelSaving,
                 modifier = Modifier.weight(1f)
             ) { Text("Previous") }
-            OutlinedButton(onClick = onSkip, modifier = Modifier.weight(1f)) { Text("Next / Skip") }
+            OutlinedButton(
+                onClick = onSkip,
+                enabled = !labelSaving,
+                modifier = Modifier.weight(1f)
+            ) { Text("Next / Skip") }
             OutlinedButton(
                 onClick = { showAdvanced = true }, modifier = Modifier.weight(1f)
             ) { Text("Advanced") }
@@ -600,7 +641,8 @@ fun SwingLabReviewWorkspace(
                                 subtype.takeIf { label == SwingLabDeveloperLabel.NOT_A_SWING }
                             )
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        enabled = !labelSaving
                     ) {
                         Text(label.name.replace('_', ' '), style = MaterialTheme.typography.labelSmall)
                     }
@@ -608,6 +650,7 @@ fun SwingLabReviewWorkspace(
                 repeat(3 - labels.size) { Box(Modifier.weight(1f)) }
             }
         }
+        if (labelSaving) Text("Saving label…", style = MaterialTheme.typography.bodySmall)
     }
 
     if (showAdvanced) Dialog(onDismissRequest = { showAdvanced = false }) {
@@ -659,6 +702,29 @@ fun SwingLabReviewWorkspace(
                 }
                 Button(onClick = { showAdvanced = false }) { Text("Close Advanced") }
             }
+        }
+    }
+}
+
+@Composable
+private fun SwingLabReviewComplete(
+    review: com.golfcam.app.data.swing.SwingLabReviewSession,
+    onReviewAllAgain: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val reviewed = review.items.count { it.label != null }
+    val remaining = review.items.size - reviewed
+    Column(
+        modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text("Review complete", style = MaterialTheme.typography.headlineMedium)
+        Text("Reviewed: $reviewed")
+        Text("Remaining: $remaining")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onReviewAllAgain) { Text("Review All Again") }
+            OutlinedButton(onClick = onClose) { Text("Close") }
         }
     }
 }

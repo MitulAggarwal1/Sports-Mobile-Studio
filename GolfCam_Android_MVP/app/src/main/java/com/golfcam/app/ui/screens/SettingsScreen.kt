@@ -68,7 +68,7 @@ fun SettingsScreen(
     onCreateTrimmedSwingPair: () -> Unit,
     onOpenTrimmedSwingPair: () -> Unit
 ) {
-    val activeReview = swingDetectionLabState.reviewSession
+    val activeReview = swingDetectionLabState.reviewSession?.takeIf { it.active }
     if (debugToolsEnabled && activeReview != null) {
         Scaffold(
             topBar = {
@@ -84,6 +84,7 @@ fun SettingsScreen(
         ) { padding ->
             SwingLabReviewWorkspace(
                 review = activeReview,
+                labelSaving = swingDetectionLabState.reviewLabelSaving,
                 persistenceError = swingDetectionLabState.persistenceError
                     ?: swingDetectionLabState.error,
                 faceConfiguration = swingDetectionLabState.ballValidatorConfiguration,
@@ -91,6 +92,7 @@ fun SettingsScreen(
                 onPrevious = onPreviousSwingLabReviewItem,
                 onSkip = onSkipSwingLabReviewItem,
                 onClose = onCloseSwingLabReview,
+                onReviewAllAgain = onReviewAllSwingLabCandidates,
                 onLabel = onLabelCurrentSwingLabReviewItem,
                 onValidateBallState = onValidateCurrentSwingLabBallState,
                 onDebugOnnxFrame = onDebugCurrentSwingLabOnnxFrame,

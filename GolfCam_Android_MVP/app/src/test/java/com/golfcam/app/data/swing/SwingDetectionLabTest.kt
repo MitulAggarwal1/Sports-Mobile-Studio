@@ -380,7 +380,76 @@ class SwingDetectionLabTest {
         assertEquals(1, controller.state.value.progressCounts.detectedCandidates)
         assertEquals(1, controller.state.value.progressCounts.reviewed)
         assertEquals(0, controller.state.value.progressCounts.remaining)
-        assertNull(controller.state.value.reviewSession)
+        assertTrue(controller.state.value.reviewSession?.active == true)
+        assertTrue(controller.state.value.reviewSession?.complete == true)
+    }
+
+    @Test
+    fun reviewAllLabelsThreeCandidatesAtomicallyAndRemainsActiveAtCompletion() = runTest {
+        val logs = mutableListOf<String>()
+        val controller = controller(
+            engine = engine {
+                result().copy(candidates = listOf(
+                    SwingCandidate(1.0, 2.0, 1.5, 0.7),
+                    SwingCandidate(3.0, 4.0, 3.5, 0.8),
+                    SwingCandidate(5.0, 6.0, 5.5, 0.9)
+                ))
+            },
+            batchStore = RecordingBatchStore(),
+            reviewLog = logs::add
+        )
+        controller.setSavedCaptures(listOf(savedCapture("capture", 100L)))
+        controller.analyzeAllSavedCaptures()
+
+        controller.startReview(unlabeledOnly = false)
+        assertTrue(controller.state.value.reviewSession?.active == true)
+        assertEquals(0, controller.state.value.reviewSession?.currentIndex)
+
+        controller.labelCurrentReviewItem(SwingLabDeveloperLabel.REAL_SWING)
+        assertTrue(controller.state.value.reviewSession?.active == true)
+        assertEquals(1, controller.state.value.reviewSession?.currentIndex)
+        assertEquals(1, controller.state.value.reviewSession?.current?.candidateIndex)
+
+        controller.labelCurrentReviewItem(SwingLabDeveloperLabel.NOT_A_SWING)
+        assertTrue(controller.state.value.reviewSession?.active == true)
+        assertEquals(2, controller.state.value.reviewSession?.currentIndex)
+        assertEquals(2, controller.state.value.reviewSession?.current?.candidateIndex)
+
+        controller.labelCurrentReviewItem(SwingLabDeveloperLabel.PRACTICE_SWING)
+        val complete = requireNotNull(controller.state.value.reviewSession)
+        assertTrue(complete.active)
+        assertTrue(complete.complete)
+        assertEquals(3, complete.items.count { it.label != null })
+        assertTrue(logs.any { it.startsWith("REVIEW_OPEN") })
+        assertTrue(logs.any { it == "ADVANCE from=2 to=complete reason=label" })
+        assertFalse(logs.any { it.startsWith("REVIEW_CLOSE") })
+    }
+
+    @Test
+    fun reviewAllAdvancesThroughAlreadyLabeledQueueInsteadOfClosing() = runTest {
+        val controller = controller(
+            engine = engine {
+                result().copy(candidates = listOf(
+                    SwingCandidate(1.0, 2.0, 1.5, 0.7),
+                    SwingCandidate(3.0, 4.0, 3.5, 0.8)
+                ))
+            },
+            batchStore = RecordingBatchStore()
+        )
+        controller.setSavedCaptures(listOf(savedCapture("capture", 100L)))
+        controller.analyzeAllSavedCaptures()
+        controller.startReview(unlabeledOnly = false)
+        controller.labelCurrentReviewItem(SwingLabDeveloperLabel.REAL_SWING)
+        controller.labelCurrentReviewItem(SwingLabDeveloperLabel.PRACTICE_SWING)
+
+        controller.startReview(unlabeledOnly = false)
+        controller.labelCurrentReviewItem(SwingLabDeveloperLabel.NOT_A_SWING)
+
+        val review = requireNotNull(controller.state.value.reviewSession)
+        assertTrue(review.active)
+        assertFalse(review.complete)
+        assertEquals(1, review.currentIndex)
+        assertEquals(1, review.current?.candidateIndex)
     }
 
     @Test
@@ -419,6 +488,8 @@ class SwingDetectionLabTest {
         controller.labelCurrentReviewItem(SwingLabDeveloperLabel.NOT_A_SWING)
 
         assertEquals(0, controller.state.value.reviewSession?.currentIndex)
+        assertTrue(controller.state.value.reviewSession?.active == true)
+        assertFalse(controller.state.value.reviewLabelSaving)
         assertEquals(0, controller.state.value.progressCounts.reviewed)
         assertTrue(controller.state.value.persistenceError.orEmpty().contains("disk full"))
     }
@@ -564,6 +635,34 @@ class SwingDetectionLabTest {
     }
 
     @Test
+    fun missingDtlLeavesFaceOnPreviewUsable() = runTest {
+        val controller = twoCaptureReviewController()
+        controller.startReview(unlabeledOnly = false)
+        val item = controller.state.value.reviewSession!!.current!!.copy(
+            dtlPath = null,
+            dtlDurationSeconds = null,
+            dtlVideoIdentity = null
+        )
+
+        assertTrue(swingLabReviewPreview(item) { true }.available)
+        assertNull(swingLabDtlReviewPreview(item) { true })
+    }
+
+    @Test
+    fun onlyExplicitCloseDeactivatesSessionAndLogsReason() = runTest {
+        val logs = mutableListOf<String>()
+        val controller = controller(reviewLog = logs::add)
+        controller.setSavedCaptures(listOf(savedCapture("capture", 100L)))
+        controller.analyzeAllSavedCaptures()
+        controller.startReview(unlabeledOnly = false)
+
+        controller.closeReview("user_back")
+
+        assertFalse(requireNotNull(controller.state.value.reviewSession).active)
+        assertTrue(logs.any { it.startsWith("REVIEW_CLOSE reason=user_back") })
+    }
+
+    @Test
     fun missingCurrentSourceIsUnavailableAndNeverFallsBackToPriorVideo() = runTest {
         val controller = twoCaptureReviewController()
         controller.startReview(unlabeledOnly = false)
@@ -602,13 +701,15 @@ class SwingDetectionLabTest {
         engine: SwingDetectionEngine = engine { result() },
         store: SwingLabLabelStore = SwingLabLabelStore { },
         batchStore: SwingLabBatchStore = InMemorySwingLabBatchStore(),
-        verifierExporter: SwingVerifierDatasetExporter? = null
+        verifierExporter: SwingVerifierDatasetExporter? = null,
+        reviewLog: (String) -> Unit = {}
     ) = SwingDetectionLabController(
         importer = importer,
         detectionEngine = engine,
         labelStore = store,
         batchStore = batchStore,
         verifierExporter = verifierExporter,
+        reviewLog = reviewLog,
         now = { "2026-09-02T12:00:00Z" }
     )
 

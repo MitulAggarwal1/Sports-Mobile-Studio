@@ -2,6 +2,7 @@ package com.golfcam.app
 
 import android.app.Application
 import android.os.SystemClock
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.golfcam.app.data.*
@@ -102,8 +103,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         swingDetectionEngine,
         AndroidSwingLabLabelStore(application),
         AndroidSwingLabBatchStore(application),
-        swingLabBallValidator,
-        if (BuildConfig.DEBUG) AndroidSwingVerifierDatasetExporter(application) else null
+        ballValidator = swingLabBallValidator,
+        verifierExporter = if (BuildConfig.DEBUG) AndroidSwingVerifierDatasetExporter(application) else null,
+        reviewLog = { message -> if (BuildConfig.DEBUG) Log.d("GolfCamSwingLab", message) }
     )
     private val previewReleaseGate = PreviewReleaseGate()
     private val livePreviewSessionFactory = Media3LivePreviewSessionFactory(application)

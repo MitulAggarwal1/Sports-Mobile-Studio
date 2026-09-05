@@ -159,10 +159,16 @@ data class SwingLabReviewItem(
 
 data class SwingLabReviewSession(
     val items: List<SwingLabReviewItem>,
-    val currentIndex: Int
+    val currentIndex: Int,
+    val active: Boolean = true,
+    val mode: SwingLabReviewMode = SwingLabReviewMode.ALL,
+    val complete: Boolean = false
 ) {
-    val current: SwingLabReviewItem? get() = items.getOrNull(currentIndex)
+    val current: SwingLabReviewItem?
+        get() = items.getOrNull(currentIndex).takeIf { active && !complete }
 }
+
+enum class SwingLabReviewMode { ALL, UNLABELED }
 
 data class SwingLabBatchProgress(
     val processed: Int,
@@ -308,6 +314,7 @@ data class SwingDetectionLabState(
     val analyzedCaptureIds: Set<String> = emptySet(),
     val missedSwingCaptureIds: Set<String> = emptySet(),
     val reviewSession: SwingLabReviewSession? = null,
+    val reviewLabelSaving: Boolean = false,
     val persistenceError: String? = null,
     val ballValidationRunning: Boolean = false,
     val onnxFrameDebugRunning: Boolean = false,
@@ -327,6 +334,7 @@ class SwingDetectionLabController(
     private val batchStore: SwingLabBatchStore = InMemorySwingLabBatchStore(),
     private val ballValidator: BallStateValidator? = null,
     private val verifierExporter: SwingVerifierDatasetExporter? = null,
+    private val reviewLog: (String) -> Unit = {},
     private val now: () -> String = { Instant.now().toString() }
 ) {
     private val _state = MutableStateFlow(SwingDetectionLabState())
@@ -480,26 +488,51 @@ class SwingDetectionLabController(
         loadPersistedData()
         val items = reviewItems()
         val startIndex = if (unlabeledOnly) items.indexOfFirst { it.label == null } else 0
+        val mode = if (unlabeledOnly) SwingLabReviewMode.UNLABELED else SwingLabReviewMode.ALL
+        val complete = items.isEmpty() || startIndex < 0
+        val session = SwingLabReviewSession(
+            items = items,
+            currentIndex = startIndex.coerceAtLeast(0),
+            active = true,
+            mode = mode,
+            complete = complete
+        )
         _state.update {
             it.copy(
-                reviewSession = if (items.isEmpty() || startIndex < 0) null
-                    else SwingLabReviewSession(items, startIndex),
+                reviewSession = session,
+                reviewLabelSaving = false,
                 persistenceError = null
             )
         }
+        reviewLog(
+            "REVIEW_OPEN candidate=${session.currentIndex} queueSize=${items.size} " +
+                "mode=${mode.name} complete=$complete"
+        )
     }
 
     suspend fun continueReview() = startReview(unlabeledOnly = true)
 
-    fun closeReview() {
-        _state.update { it.copy(reviewSession = null, persistenceError = null) }
+    fun closeReview(reason: String = "user_explicit_close") {
+        val review = _state.value.reviewSession
+        reviewLog(
+            "REVIEW_CLOSE reason=$reason candidate=${review?.currentIndex ?: -1} " +
+                "queueSize=${review?.items?.size ?: 0}"
+        )
+        _state.update {
+            it.copy(
+                reviewSession = it.reviewSession?.copy(active = false),
+                reviewLabelSaving = false,
+                persistenceError = null
+            )
+        }
     }
 
     fun previousReviewItem() {
         _state.update { current ->
             val review = current.reviewSession ?: return@update current
             current.copy(reviewSession = review.copy(
-                currentIndex = (review.currentIndex - 1).coerceAtLeast(0)
+                currentIndex = (review.currentIndex - 1).coerceAtLeast(0),
+                complete = false
             ))
         }
     }
@@ -507,8 +540,20 @@ class SwingDetectionLabController(
     fun skipReviewItem() {
         _state.update { current ->
             val review = current.reviewSession ?: return@update current
-            val next = (review.currentIndex + 1).takeIf { it < review.items.size }
-            current.copy(reviewSession = next?.let { review.copy(currentIndex = it) })
+            val next = when (review.mode) {
+                SwingLabReviewMode.ALL -> (review.currentIndex + 1)
+                    .takeIf { it < review.items.size }
+                SwingLabReviewMode.UNLABELED -> review.items.indices.firstOrNull { index ->
+                    index > review.currentIndex && review.items[index].label == null
+                }
+            }
+            if (next == null) {
+                reviewLog("ADVANCE from=${review.currentIndex} to=complete reason=skip")
+                current.copy(reviewSession = review.copy(complete = true))
+            } else {
+                reviewLog("ADVANCE from=${review.currentIndex} to=$next reason=skip")
+                current.copy(reviewSession = review.copy(currentIndex = next, complete = false))
+            }
         }
     }
 
@@ -518,9 +563,16 @@ class SwingDetectionLabController(
     ) {
         require(label != SwingLabDeveloperLabel.CONTAINS_UNDETECTED_SWING)
         require(label == SwingLabDeveloperLabel.NOT_A_SWING || notSwingSubtype == null)
+        if (_state.value.reviewLabelSaving) return
+        _state.update { it.copy(reviewLabelSaving = true, persistenceError = null) }
         loadPersistedData()
-        val review = _state.value.reviewSession ?: return
-        val item = review.current ?: return
+        val review = _state.value.reviewSession
+        val item = review?.current
+        if (review == null || item == null) {
+            _state.update { it.copy(reviewLabelSaving = false) }
+            return
+        }
+        reviewLog("LABEL_START candidate=${review.currentIndex} label=${label.name}")
         val decision = SwingLabReviewDecision(
             item.captureId,
             item.faceVideoIdentity,
@@ -549,8 +601,15 @@ class SwingDetectionLabController(
                 batchStore.save(updated)
             } catch (error: Throwable) {
                 _state.update {
-                    it.copy(persistenceError = error.message ?: "Could not save label")
+                    it.copy(
+                        reviewLabelSaving = false,
+                        persistenceError = error.message ?: "Could not save label"
+                    )
                 }
+                reviewLog(
+                    "LABEL_FAILED candidate=${review.currentIndex} label=${label.name} " +
+                        "reason=${error.javaClass.simpleName}"
+                )
                 return
             }
             dataset = updated
@@ -562,12 +621,28 @@ class SwingDetectionLabController(
                 notSwingSubtype = notSwingSubtype
             ) else existing
         }
-        val next = updatedItems.indices.firstOrNull { index ->
-            index > review.currentIndex && updatedItems[index].label == null
-        } ?: updatedItems.indices.firstOrNull { index -> updatedItems[index].label == null }
+        reviewLog("LABEL_SAVED candidate=${review.currentIndex} label=${label.name}")
+        val next = when (review.mode) {
+            SwingLabReviewMode.ALL -> (review.currentIndex + 1).takeIf { it < updatedItems.size }
+            SwingLabReviewMode.UNLABELED -> updatedItems.indices.firstOrNull { index ->
+                index > review.currentIndex && updatedItems[index].label == null
+            } ?: updatedItems.indices.firstOrNull { index ->
+                index < review.currentIndex && updatedItems[index].label == null
+            }
+        }
+        reviewLog(
+            "ADVANCE from=${review.currentIndex} to=${next?.toString() ?: "complete"} " +
+                "reason=label"
+        )
         _state.update {
             it.copy(
-                reviewSession = next?.let { SwingLabReviewSession(updatedItems, it) },
+                reviewSession = review.copy(
+                    items = updatedItems,
+                    currentIndex = next ?: review.currentIndex,
+                    active = true,
+                    complete = next == null
+                ),
+                reviewLabelSaving = false,
                 persistenceError = null
             )
         }
@@ -755,10 +830,13 @@ class SwingDetectionLabController(
                 state.copy(
                     ballValidationRunning = false,
                     reviewSession = state.reviewSession?.let {
-                        SwingLabReviewSession(refreshedItems, currentIndex.coerceIn(
-                            0,
-                            (refreshedItems.size - 1).coerceAtLeast(0)
-                        ))
+                        it.copy(
+                            items = refreshedItems,
+                            currentIndex = currentIndex.coerceIn(
+                                0,
+                                (refreshedItems.size - 1).coerceAtLeast(0)
+                            )
+                        )
                     },
                     ballEvaluationReport = if (publishEvaluation) {
                         dualViewBallValidatorEvaluation(refreshedItems)
