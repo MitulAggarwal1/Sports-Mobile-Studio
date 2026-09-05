@@ -58,6 +58,25 @@ class AndroidSwingLabBatchStore(context: Context) : SwingLabBatchStore {
     private val output = File(context.filesDir, "debug/swing-detection-dataset.json")
     private val adapter = golfCamMoshi.adapter(SwingLabBatchDataset::class.java)
 
+    override suspend fun saveVerifierEvaluation(reports: List<VerifierEvaluationReport>) = withContext(Dispatchers.IO) {
+        val contents = mapOf("modelSha256" to SwingVerifierV2.SHA,
+            "timestamp" to java.time.Instant.now().toString(), "threshold" to 0.50,
+            "cohorts" to reports.map { report -> mapOf(
+                "cohort" to report.cohort, "eligibleCandidates" to report.eligibleCandidates,
+                "captureGroups" to report.captureGroups, "tp" to report.tp, "tn" to report.tn,
+                "fp" to report.fp, "fn" to report.fn, "accuracy" to report.accuracy,
+                "swingPrecision" to report.swingPrecision, "swingRecall" to report.swingRecall,
+                "notSwingRecall" to report.notSwingRecall, "f1" to report.f1,
+                "errors" to report.errors.map { error -> mapOf("candidateId" to error.candidateId,
+                    "captureId" to error.captureId, "humanLabel" to error.humanLabel,
+                    "swingProbability" to error.probability, "motionScore" to error.motionScore,
+                    "error" to error.error) }
+            ) })
+        output.parentFile?.mkdirs()
+        File(output.parentFile, "swing-verifier-v2-evaluation.json").writeText(
+            golfCamMoshi.adapter(Map::class.java).indent("  ").toJson(contents))
+    }
+
     override suspend fun load(): SwingLabBatchDataset = withContext(Dispatchers.IO) {
         if (!output.isFile) SwingLabBatchDataset()
         else adapter.fromJson(output.readText(Charsets.UTF_8)) ?: SwingLabBatchDataset()

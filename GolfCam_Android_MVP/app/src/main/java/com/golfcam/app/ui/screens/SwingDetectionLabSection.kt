@@ -108,6 +108,7 @@ fun SwingDetectionLabSection(
     onCloseReview: () -> Unit,
     onLabelReviewItem: (SwingLabDeveloperLabel, SwingLabNotSwingSubtype?) -> Unit,
     onExportVerifierDataset: () -> Unit,
+    onVerifierAction: (String) -> Unit = {},
     onValidateReviewItemBallState: () -> Unit,
     onDebugOnnxFrame: (BallCameraView, Boolean) -> Unit,
     onEvaluateBallValidator: () -> Unit,
@@ -128,6 +129,30 @@ fun SwingDetectionLabSection(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text("Swing Detection Lab", style = MaterialTheme.typography.titleMedium)
+            if (BuildConfig.DEBUG) {
+                Text("Swing Verifier v2 · advisory only")
+                Text("Device fixture parity: ${state.verifierParity}")
+                OutlinedButton(onClick = { onVerifierAction("fixtures") }, enabled = state.verifierParity != "RUNNING") {
+                    Text("Validate Swing Verifier v2 Fixtures")
+                }
+                OutlinedButton(onClick = { onVerifierAction("verify") }, enabled = state.verifierRunningId == null) {
+                    Text("Verify All Motion Candidates (Face-On)")
+                }
+                state.verifierRunningId?.let { Text("Verifying $it") }
+                OutlinedButton(onClick = { onVerifierAction("evaluate") }) {
+                    Text("Evaluate Swing Verifier v2 Against Labels")
+                }
+                state.verifierEvaluation.forEach { report ->
+                    SelectionContainer {
+                        Column {
+                            Text("${report.cohort}: ${report.eligibleCandidates} eligible candidates / ${report.captureGroups} capture groups")
+                            Text("TP ${report.tp} · TN ${report.tn} · FP ${report.fp} · FN ${report.fn}")
+                            Text("Accuracy ${report.accuracy}; SWING precision ${report.swingPrecision}; SWING recall ${report.swingRecall}; NOT_SWING recall ${report.notSwingRecall}; F1 ${report.f1}")
+                            report.errors.forEach { error -> Text("${error.error}: ${error.candidateId} · capture ${error.captureId} · ${error.humanLabel} · P(SWING)=${error.probability} · motion=${error.motionScore}") }
+                        }
+                    }
+                }
+            }
             Text(
                 "Debug-only batch analysis and validation dataset review.",
                 style = MaterialTheme.typography.bodySmall
@@ -606,7 +631,18 @@ fun SwingLabReviewWorkspace(
                 }
             }
         }
-        Text("System opinion: ${ballAssessmentPresentation(item)}", style = MaterialTheme.typography.labelLarge)
+        if (item.verifierEnabled) {
+            Text("Swing Verifier v2", style = MaterialTheme.typography.labelLarge)
+            val prediction = item.verifierPrediction
+            if (prediction == null) Text("Generating independent prediction…")
+            else if (prediction.error != null) Text("VERIFIER_ERROR: ${prediction.error}", color = MaterialTheme.colorScheme.error)
+            else {
+                val confidence = if (prediction.predictedClass == "SWING") prediction.probability!! else 1 - prediction.probability!!
+                Text("${prediction.predictedClass.replace('_', ' ')} · ${(confidence * 100).roundToInt()}% · ${prediction.cohort}")
+            }
+        }
+        Text("Ball state: ${ballAssessmentPresentation(item)}", style = MaterialTheme.typography.labelLarge)
+        if (item.label == null) Text("Human label: Unlabeled")
         item.label?.let { label ->
             Text(
                 "Human label: ${label.displayName}" +
@@ -642,7 +678,7 @@ fun SwingLabReviewWorkspace(
                             )
                         },
                         modifier = Modifier.weight(1f),
-                        enabled = !labelSaving
+                        enabled = !labelSaving && (!item.verifierEnabled || item.verifierPrediction != null)
                     ) {
                         Text(label.name.replace('_', ' '), style = MaterialTheme.typography.labelSmall)
                     }
@@ -660,6 +696,14 @@ fun SwingLabReviewWorkspace(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text("Advanced / Debug", style = MaterialTheme.typography.headlineSmall)
+                item.verifierPrediction?.let { prediction ->
+                    SelectionContainer { Text("Swing Verifier v2 (advisory)\nP(SWING)=${prediction.probability}\n" +
+                        "Threshold=0.50; parity=${prediction.parityStatus}\n${prediction.cohort}\n" +
+                        "Predicted ${prediction.inferenceTimestamp}\nModel ${prediction.modelSha256}\n" +
+                        "${prediction.preprocessingVersion}\n${prediction.samplingVersion}\n" +
+                        "Frame extraction ${prediction.timing.extractionMs} ms; preprocessing ${prediction.timing.preprocessingMs} ms; " +
+                        "ONNX ${prediction.timing.inferenceMs} ms; postprocessing ${prediction.timing.postprocessingMs} ms; total ${prediction.timing.totalMs} ms") }
+                }
                 Text("Optional NOT_A_SWING subtype", style = MaterialTheme.typography.titleSmall)
                 SwingLabNotSwingSubtype.entries.chunked(3).forEach { subtypes ->
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {

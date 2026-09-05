@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.security.MessageDigest
 
 plugins {
     id("com.android.application")
@@ -83,3 +84,17 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
 }
+
+val verifySwingVerifierV2Asset by tasks.registering {
+    val model = layout.projectDirectory.file("src/debug/assets/swing_verifier_v2.onnx")
+    inputs.file(model)
+    doLast {
+        val bytes = model.asFile.readBytes()
+        val sha = MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        check(sha == "f99d9474808eed90312c8a5eda52e173a58e37f1ce17e6bbb5a1802e7ed1b2fb") {
+            "Swing Verifier v2 DEBUG asset SHA-256 mismatch: $sha"
+        }
+    }
+}
+tasks.matching { it.name == "preDebugBuild" }.configureEach { dependsOn(verifySwingVerifierV2Asset) }

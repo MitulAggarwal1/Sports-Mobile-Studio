@@ -83,7 +83,8 @@ data class SwingLabReviewDecision(
     val detectorVersion: String,
     val detectorConfiguration: String,
     val labeledAt: String,
-    val notSwingSubtype: String? = null
+    val notSwingSubtype: String? = null,
+    val firstLabeledAt: String = labeledAt
 )
 
 data class SwingLabMissedSwing(
@@ -114,6 +115,8 @@ data class SwingLabBallValidation(
 )
 
 data class SwingLabBatchDataset(
+    val verifierDeploymentTimestamp: String? = null,
+    val verifierPredictions: List<SwingVerifierPrediction> = emptyList(),
     val analyses: List<SwingLabCachedAnalysis> = emptyList(),
     val decisions: List<SwingLabReviewDecision> = emptyList(),
     val missedSwings: List<SwingLabMissedSwing> = emptyList(),
@@ -125,6 +128,7 @@ data class SwingLabBatchDataset(
 interface SwingLabBatchStore {
     suspend fun load(): SwingLabBatchDataset
     suspend fun save(dataset: SwingLabBatchDataset)
+    suspend fun saveVerifierEvaluation(reports: List<VerifierEvaluationReport>) {}
 }
 
 data class SwingLabReviewItem(
@@ -144,7 +148,11 @@ data class SwingLabReviewItem(
     val ballValidation: SwingLabBallValidation? = null,
     val dtlDurationSeconds: Double? = null,
     val dtlVideoIdentity: String? = null,
-    val notSwingSubtype: SwingLabNotSwingSubtype? = null
+    val notSwingSubtype: SwingLabNotSwingSubtype? = null,
+    val firstLabeledAt: String? = null,
+    val analysisTimestamp: String? = null,
+    val verifierPrediction: SwingVerifierPrediction? = null,
+    val verifierEnabled: Boolean = false
 ) {
     val stableId: String
         get() = listOf(
@@ -298,6 +306,9 @@ data class SwingLabReviewLayoutPolicy(
 val SWING_LAB_REVIEW_LAYOUT_POLICY = SwingLabReviewLayoutPolicy()
 
 data class SwingDetectionLabState(
+    val verifierRunningId: String? = null,
+    val verifierParity: String = "NOT_RUN",
+    val verifierEvaluation: List<VerifierEvaluationReport> = emptyList(),
     val savedCaptures: List<SwingLabSavedCapture> = emptyList(),
     val pickerOpen: Boolean = false,
     val importing: Boolean = false,
@@ -335,17 +346,100 @@ class SwingDetectionLabController(
     private val ballValidator: BallStateValidator? = null,
     private val verifierExporter: SwingVerifierDatasetExporter? = null,
     private val reviewLog: (String) -> Unit = {},
-    private val now: () -> String = { Instant.now().toString() }
+    private val now: () -> String = { Instant.now().toString() },
+    private val swingVerifier: SwingVerifierEngine? = null
 ) {
     private val _state = MutableStateFlow(SwingDetectionLabState())
     val state = _state.asStateFlow()
     private val datasetMutex = Mutex()
     private var dataset = SwingLabBatchDataset()
     private var datasetLoaded = false
+    private val verifierMutex = Mutex()
+
+    private fun currentVerifierPrediction(item: SwingLabReviewItem) = dataset.verifierPredictions.lastOrNull {
+        it.cacheKey == SwingVerifierV2.key(stableSwingVerifierCandidateId(item))
+    }
+
+    suspend fun verifyCurrentReviewItem() {
+        val item = _state.value.reviewSession?.current ?: return
+        verifyItem(item)
+    }
+
+    suspend fun verifyAllCandidates() {
+        loadPersistedData()
+        for (item in reviewItems()) verifyItem(item)
+    }
+
+    private suspend fun verifyItem(item: SwingLabReviewItem) {
+        val engine = swingVerifier ?: return
+        loadPersistedData()
+        verifierMutex.withLock {
+            // Successful historical predictions are immutable. Explicit verification can retry an error;
+            // retain the previous error record, and never count a retry after a label as prospective.
+            if (currentVerifierPrediction(item)?.probability != null) return
+            val id = stableSwingVerifierCandidateId(item)
+            _state.update { it.copy(verifierRunningId = id) }
+            try {
+                val result = try { engine.verify(item) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { VerifierInference(error = error.message ?: error.javaClass.simpleName) }
+                // Timestamp only after inference finishes; commit before enabling human labeling.
+                val timestamp = now()
+                val p = result.probability?.takeIf { it.isFinite() && it in 0.0..1.0 && result.error == null }
+                datasetMutex.withLock {
+                    val latest = reviewItems().firstOrNull { stableSwingVerifierCandidateId(it) == id } ?: item
+                    val deployment = requireNotNull(dataset.verifierDeploymentTimestamp)
+                    val prediction = SwingVerifierPrediction(id, item.captureId, probability = p,
+                        predictedClass = p?.let(SwingVerifierV2::predicted) ?: "VERIFIER_ERROR",
+                        inferenceTimestamp = timestamp, candidateGeneratedAt = item.analysisTimestamp ?: timestamp,
+                        deploymentTimestamp = deployment, cohort = verifierCohort(latest, deployment),
+                        labelExistedAtInference = latest.label != null || latest.firstLabeledAt != null,
+                        timing = result.timing, parityStatus = result.parityStatus,
+                        error = if (p == null) result.error ?: "Invalid verifier probability" else null)
+                    val updated = dataset.copy(verifierPredictions = dataset.verifierPredictions + prediction)
+                    batchStore.save(updated)
+                    dataset = updated
+                    _state.update { state -> state.copy(verifierParity = result.parityStatus,
+                        reviewSession = state.reviewSession?.let { review -> review.copy(items = review.items.map {
+                            it.copy(verifierPrediction = currentVerifierPrediction(it))
+                        }) }) }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                _state.update { it.copy(persistenceError = "VERIFIER_ERROR: ${error.message}") }
+            } finally { _state.update { it.copy(verifierRunningId = null) } }
+        }
+    }
+
+    suspend fun validateVerifierFixtures() {
+        val engine = swingVerifier ?: return
+        _state.update { it.copy(verifierParity = "RUNNING") }
+        val status = try { engine.validateFixtures() }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) { "FAIL: ${error.message}" }
+        _state.update { it.copy(verifierParity = status) }
+    }
+
+    suspend fun evaluateVerifierAgainstLabels() {
+        loadPersistedData()
+        val reports = listOf("PROSPECTIVE", "RETROSPECTIVE").map { cohort ->
+            evaluatePersistedVerifier(reviewItems(), dataset.verifierPredictions, cohort)
+        }
+        try {
+            batchStore.saveVerifierEvaluation(reports)
+            _state.update { it.copy(verifierEvaluation = reports) }
+        } catch (error: Exception) {
+            _state.update { it.copy(error = "Could not save verifier evaluation: ${error.message}") }
+        }
+    }
 
     suspend fun loadPersistedData() = datasetMutex.withLock {
         if (!datasetLoaded) {
             dataset = batchStore.load()
+            if (swingVerifier != null && dataset.verifierDeploymentTimestamp == null) {
+                dataset = dataset.copy(verifierDeploymentTimestamp = now())
+                batchStore.save(dataset)
+            }
             datasetLoaded = true
             _state.update {
                 it.copy(
@@ -572,7 +666,13 @@ class SwingDetectionLabController(
             _state.update { it.copy(reviewLabelSaving = false) }
             return
         }
+        if (swingVerifier != null && currentVerifierPrediction(item) == null) {
+            _state.update { it.copy(reviewLabelSaving = false,
+                persistenceError = "Wait for the independent verifier prediction or VERIFIER_ERROR before labeling.") }
+            return
+        }
         reviewLog("LABEL_START candidate=${review.currentIndex} label=${label.name}")
+        val labelTimestamp = now()
         val decision = SwingLabReviewDecision(
             item.captureId,
             item.faceVideoIdentity,
@@ -584,8 +684,9 @@ class SwingDetectionLabController(
             label.name,
             item.detectorVersion,
             item.detectorConfiguration,
-            now(),
-            notSwingSubtype?.name
+            labelTimestamp,
+            notSwingSubtype?.name,
+            item.firstLabeledAt ?: labelTimestamp
         )
         datasetMutex.withLock {
             val updated = dataset.copy(
@@ -618,7 +719,9 @@ class SwingDetectionLabController(
         val updatedItems = review.items.mapIndexed { index, existing ->
             if (index == review.currentIndex) existing.copy(
                 label = label,
-                notSwingSubtype = notSwingSubtype
+                notSwingSubtype = notSwingSubtype,
+                firstLabeledAt = decision.firstLabeledAt,
+                verifierPrediction = currentVerifierPrediction(existing)
             ) else existing
         }
         reviewLog("LABEL_SAVED candidate=${review.currentIndex} label=${label.name}")
@@ -1158,6 +1261,9 @@ class SwingDetectionLabController(
                     label = decision?.label?.let {
                         runCatching { SwingLabDeveloperLabel.valueOf(it) }.getOrNull()
                     },
+                    firstLabeledAt = decision?.firstLabeledAt,
+                    analysisTimestamp = analysis.analysisTimestamp,
+                    verifierEnabled = swingVerifier != null,
                     notSwingSubtype = decision?.notSwingSubtype?.let {
                         runCatching { SwingLabNotSwingSubtype.valueOf(it) }.getOrNull()
                     },
@@ -1165,7 +1271,8 @@ class SwingDetectionLabController(
                     dtlDurationSeconds = savedCapture?.dtlDurationSeconds
                         ?: analysis.dtlDurationSeconds,
                     dtlVideoIdentity = savedCapture?.dtlVideoIdentity ?: analysis.dtlVideoIdentity
-                ).let { it.copy(ballValidation = currentBallValidation(it)) }
+                ).let { it.copy(ballValidation = currentBallValidation(it),
+                    verifierPrediction = currentVerifierPrediction(it)) }
             }
         }
 

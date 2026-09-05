@@ -105,6 +105,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         AndroidSwingLabBatchStore(application),
         ballValidator = swingLabBallValidator,
         verifierExporter = if (BuildConfig.DEBUG) AndroidSwingVerifierDatasetExporter(application) else null,
+        swingVerifier = com.golfcam.app.data.swing.createSwingVerifierEngine(application),
         reviewLog = { message -> if (BuildConfig.DEBUG) Log.d("GolfCamSwingLab", message) }
     )
     private val previewReleaseGate = PreviewReleaseGate()
@@ -177,6 +178,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (BuildConfig.DEBUG) {
             viewModelScope.launch { swingLabController.loadPersistedData() }
+            viewModelScope.launch {
+                var lastCandidate: String? = null
+                swingLabController.state.collect { state ->
+                    val id = state.reviewSession?.current?.stableId
+                    if (id != lastCandidate) {
+                        lastCandidate = id
+                        if (id != null) swingLabController.verifyCurrentReviewItem()
+                    }
+                }
+            }
         }
     }
 
@@ -199,6 +210,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             discoveryJob = job
             job.start()
+        }
+    }
+
+    fun swingVerifierAction(action: String) {
+        if (!BuildConfig.DEBUG) return
+        viewModelScope.launch {
+            when (action) {
+                "fixtures" -> swingLabController.validateVerifierFixtures()
+                "verify" -> swingLabController.verifyAllCandidates()
+                "evaluate" -> swingLabController.evaluateVerifierAgainstLabels()
+            }
         }
     }
 
@@ -885,6 +907,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!BuildConfig.DEBUG || swingLabBatchJob?.isActive == true) return
         swingLabBatchJob = viewModelScope.launch {
             swingLabController.analyzeAllSavedCaptures()
+            swingLabController.verifyAllCandidates()
         }
     }
 

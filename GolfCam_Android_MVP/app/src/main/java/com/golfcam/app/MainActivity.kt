@@ -143,6 +143,7 @@ class MainActivity : ComponentActivity() {
                         viewModel::labelCurrentSwingLabReviewItem,
                     onExportSwingVerifierTrainingSet =
                         viewModel::exportSwingVerifierTrainingSet,
+                    onSwingVerifierAction = viewModel::swingVerifierAction,
                     onValidateCurrentSwingLabBallState =
                         viewModel::validateCurrentSwingLabBallState,
                     onDebugCurrentSwingLabOnnxFrame = viewModel::debugCurrentSwingLabOnnxFrame,

@@ -79,7 +79,7 @@ class AndroidSwingVerifierDatasetExporter(context: Context) : SwingVerifierDatas
                 ) ?: throw IllegalStateException(
                     "Could not decode frame ${index + 1} for ${sample.candidateId}"
                 )
-                val prepared = prepareFrame(raw, rotation)
+                val prepared = prepareSwingVerifierExportFrame(raw, rotation)
                 val name = "frame_${index.toString().padStart(3, '0')}.jpg"
                 try {
                     FileOutputStream(File(destination, name)).use { output ->
@@ -98,7 +98,9 @@ class AndroidSwingVerifierDatasetExporter(context: Context) : SwingVerifierDatas
         }
     }
 
-    private fun prepareFrame(source: Bitmap, rotation: Float): Bitmap {
+}
+
+    internal fun prepareSwingVerifierExportFrame(source: Bitmap, rotation: Float): Bitmap {
         val oriented = if (rotation == 0f) source else Bitmap.createBitmap(
             source, 0, 0, source.width, source.height,
             Matrix().apply { postRotate(rotation) }, true
@@ -110,4 +112,3 @@ class AndroidSwingVerifierDatasetExporter(context: Context) : SwingVerifierDatas
             if (oriented !== source) oriented.recycle()
         }
     }
-}

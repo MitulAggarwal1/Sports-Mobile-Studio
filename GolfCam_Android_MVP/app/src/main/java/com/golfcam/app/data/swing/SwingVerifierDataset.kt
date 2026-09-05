@@ -152,10 +152,7 @@ fun stableSwingVerifierCandidateId(item: SwingLabReviewItem): String {
 }
 
 fun deterministicSwingVerifierFrameTimes(sample: SwingVerifierSample, count: Int): List<Double> {
-    require(count > 0)
-    if (count == 1) return listOf((sample.paddedStartSeconds + sample.paddedEndSeconds) / 2.0)
-    val step = (sample.paddedEndSeconds - sample.paddedStartSeconds) / (count - 1)
-    return List(count) { sample.paddedStartSeconds + step * it }
+    return inclusiveSwingVerifierTimes(sample.paddedStartSeconds, sample.paddedEndSeconds, count)
 }
 
 data class SwingVerifierEvaluation(

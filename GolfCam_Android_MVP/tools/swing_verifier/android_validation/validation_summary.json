@@ -1,0 +1,10 @@
+{
+  "device": "HUAWEI VOG-L29",
+  "api": 29,
+  "fixtureCount": 5,
+  "fixtureParityPassed": true,
+  "maxProbabilityDifference": 1.2672160732418725e-06,
+  "allTensorHashesExact": true,
+  "instrumentation": "SwingVerifierV2DeviceTest: OK (1 test), 3.512 s",
+  "modelSha256": "f99d9474808eed90312c8a5eda52e173a58e37f1ce17e6bbb5a1802e7ed1b2fb"
+}
