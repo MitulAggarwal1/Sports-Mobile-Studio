@@ -443,15 +443,29 @@ class SwingDetectionLabTest {
         val controller = twoCaptureReviewController()
         controller.startReview(unlabeledOnly = false)
 
-        val first = swingLabReviewPreview(controller.state.value.reviewSession!!.current!!) { true }
+        val firstItem = controller.state.value.reviewSession!!.current!!
+        val first = swingLabReviewPreview(firstItem) { true }
+        val firstPlayerId = swingLabReviewPlayerIdentity(
+            firstItem, first, SwingLabReviewPreviewMode.FACE_ON, SwingLabReviewCameraRole.FACE_ON
+        )
         controller.skipReviewItem()
-        val second = swingLabReviewPreview(controller.state.value.reviewSession!!.current!!) { true }
+        val secondItem = controller.state.value.reviewSession!!.current!!
+        val second = swingLabReviewPreview(secondItem) { true }
+        val secondPlayerId = swingLabReviewPlayerIdentity(
+            secondItem, second, SwingLabReviewPreviewMode.FACE_ON, SwingLabReviewCameraRole.FACE_ON
+        )
         controller.previousReviewItem()
-        val previous = swingLabReviewPreview(controller.state.value.reviewSession!!.current!!) { true }
+        val previousItem = controller.state.value.reviewSession!!.current!!
+        val previous = swingLabReviewPreview(previousItem) { true }
+        val previousPlayerId = swingLabReviewPlayerIdentity(
+            previousItem, previous, SwingLabReviewPreviewMode.FACE_ON, SwingLabReviewCameraRole.FACE_ON
+        )
 
         assertEquals("/videos/A-face.mp4", first.localPath)
         assertEquals("/videos/B-face.mp4", second.localPath)
         assertTrue(first.stableId != second.stableId)
+        assertTrue(firstPlayerId != secondPlayerId)
+        assertEquals(firstPlayerId, previousPlayerId)
         assertEquals(first.stableId, previous.stableId)
         assertEquals(first.localPath, previous.localPath)
     }
@@ -460,14 +474,21 @@ class SwingDetectionLabTest {
     fun labelAutoAdvanceLoadsNextCapturePlayback() = runTest {
         val controller = twoCaptureReviewController()
         controller.startReview(unlabeledOnly = false)
-        val firstId = controller.state.value.reviewSession!!.current!!.stableId
+        val firstItem = controller.state.value.reviewSession!!.current!!
+        val firstPreview = swingLabReviewPreview(firstItem) { true }
+        val firstId = swingLabReviewPlayerIdentity(
+            firstItem, firstPreview, SwingLabReviewPreviewMode.FACE_ON, SwingLabReviewCameraRole.FACE_ON
+        )
 
         controller.labelCurrentReviewItem(SwingLabDeveloperLabel.REAL_SWING)
 
         val current = controller.state.value.reviewSession!!.current!!
         assertEquals("B", current.captureId)
-        assertEquals("/videos/B-face.mp4", swingLabReviewPreview(current) { true }.localPath)
-        assertTrue(firstId != current.stableId)
+        val currentPreview = swingLabReviewPreview(current) { true }
+        assertEquals("/videos/B-face.mp4", currentPreview.localPath)
+        assertTrue(firstId != swingLabReviewPlayerIdentity(
+            current, currentPreview, SwingLabReviewPreviewMode.FACE_ON, SwingLabReviewCameraRole.FACE_ON
+        ))
     }
 
     @Test
@@ -485,14 +506,61 @@ class SwingDetectionLabTest {
         controller.analyzeAllSavedCaptures()
         controller.startReview(unlabeledOnly = false)
         val first = swingLabReviewPreview(controller.state.value.reviewSession!!.current!!) { true }
+        val firstItem = controller.state.value.reviewSession!!.current!!
+        val firstPlayerId = swingLabReviewPlayerIdentity(
+            firstItem, first, SwingLabReviewPreviewMode.FACE_ON, SwingLabReviewCameraRole.FACE_ON
+        )
         controller.skipReviewItem()
-        val second = swingLabReviewPreview(controller.state.value.reviewSession!!.current!!) { true }
+        val secondItem = controller.state.value.reviewSession!!.current!!
+        val second = swingLabReviewPreview(secondItem) { true }
+        val secondPlayerId = swingLabReviewPlayerIdentity(
+            secondItem, second, SwingLabReviewPreviewMode.FACE_ON, SwingLabReviewCameraRole.FACE_ON
+        )
 
         assertEquals(0.0, first.startSeconds, 0.0)
         assertEquals(1.8, first.endSeconds, 0.0)
         assertEquals(8.0, second.startSeconds, 0.0)
         assertEquals(10.0, second.endSeconds, 0.0)
         assertTrue(first.stableId != second.stableId)
+        assertTrue(firstPlayerId != secondPlayerId)
+    }
+
+    @Test
+    fun playerIdentityIncludesCameraModeRoleSourceAndRange() = runTest {
+        val controller = twoCaptureReviewController()
+        controller.startReview(unlabeledOnly = false)
+        val item = controller.state.value.reviewSession!!.current!!.copy(
+            dtlDurationSeconds = 12.0,
+            dtlVideoIdentity = "A-dtl-identity"
+        )
+        val face = swingLabReviewPreview(item) { true }
+        val dtl = requireNotNull(swingLabDtlReviewPreview(item) { true })
+
+        val faceOnly = swingLabReviewPlayerIdentity(
+            item, face, SwingLabReviewPreviewMode.FACE_ON, SwingLabReviewCameraRole.FACE_ON
+        )
+        val dtlOnly = swingLabReviewPlayerIdentity(
+            item, dtl, SwingLabReviewPreviewMode.DTL, SwingLabReviewCameraRole.DTL
+        )
+        val bothFace = swingLabReviewPlayerIdentity(
+            item, face, SwingLabReviewPreviewMode.BOTH, SwingLabReviewCameraRole.FACE_ON
+        )
+        val bothDtl = swingLabReviewPlayerIdentity(
+            item, dtl, SwingLabReviewPreviewMode.BOTH, SwingLabReviewCameraRole.DTL
+        )
+        val changedPath = swingLabReviewPlayerIdentity(
+            item,
+            face.copy(localPath = "/different/source.mp4"),
+            SwingLabReviewPreviewMode.FACE_ON,
+            SwingLabReviewCameraRole.FACE_ON
+        )
+
+        assertEquals(4, setOf(faceOnly, dtlOnly, bothFace, bothDtl).size)
+        assertTrue(faceOnly != changedPath)
+        assertTrue(faceOnly.contains(item.faceVideoIdentity))
+        assertTrue(dtlOnly.contains(requireNotNull(item.dtlVideoIdentity)))
+        assertTrue(faceOnly.contains(face.startSeconds.toString()))
+        assertTrue(faceOnly.contains(face.endSeconds.toString()))
     }
 
     @Test

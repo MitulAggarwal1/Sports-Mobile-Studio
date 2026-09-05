@@ -254,6 +254,35 @@ enum class SwingLabReviewPreviewMode(val displayName: String) {
     FACE_ON("Face-On"), DTL("DTL"), BOTH("Both")
 }
 
+enum class SwingLabReviewCameraRole { FACE_ON, DTL }
+
+fun swingLabReviewPlayerIdentity(
+    item: SwingLabReviewItem,
+    preview: SwingLabPreview,
+    mode: SwingLabReviewPreviewMode,
+    role: SwingLabReviewCameraRole
+): String {
+    val sourcePathToken = MessageDigest.getInstance("SHA-256")
+        .digest(preview.localPath.toByteArray())
+        .take(8)
+        .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    val sourceIdentity = when (role) {
+        SwingLabReviewCameraRole.FACE_ON -> item.faceVideoIdentity
+        SwingLabReviewCameraRole.DTL -> item.dtlVideoIdentity ?: sourcePathToken
+    }
+    return listOf(
+        "swing-lab-player-v2",
+        item.captureId,
+        item.candidateIndex.toString(),
+        sourceIdentity,
+        sourcePathToken,
+        preview.startSeconds.toString(),
+        preview.endSeconds.toString(),
+        mode.name,
+        role.name
+    ).joinToString("|")
+}
+
 data class SwingLabReviewLayoutPolicy(
     val normalLoopScrollable: Boolean = false,
     val advancedDebugCollapsedByDefault: Boolean = true,

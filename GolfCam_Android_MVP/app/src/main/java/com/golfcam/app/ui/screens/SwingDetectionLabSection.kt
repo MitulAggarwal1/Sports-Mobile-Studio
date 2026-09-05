@@ -6,6 +6,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import com.golfcam.app.BuildConfig
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
@@ -70,10 +71,12 @@ import com.golfcam.app.data.swing.YoloRawPrediction
 import com.golfcam.app.data.swing.SwingLabDeveloperLabel
 import com.golfcam.app.data.swing.SwingLabNotSwingSubtype
 import com.golfcam.app.data.swing.SwingLabReviewPreviewMode
+import com.golfcam.app.data.swing.SwingLabReviewCameraRole
 import com.golfcam.app.data.swing.SwingLabPreview
 import com.golfcam.app.data.swing.SwingLabSavedCapture
 import com.golfcam.app.data.swing.swingLabReviewPreview
 import com.golfcam.app.data.swing.swingLabDtlReviewPreview
+import com.golfcam.app.data.swing.swingLabReviewPlayerIdentity
 import com.golfcam.app.data.swing.swingLabResultJson
 import com.golfcam.app.domain.SwingCandidate
 import java.io.File
@@ -484,6 +487,12 @@ fun SwingLabReviewWorkspace(
     var subtype by rememberSaveable(item.stableId) { mutableStateOf(item.notSwingSubtype) }
     val reviewed = review.items.count { it.label != null }
     val remaining = review.items.size - reviewed
+    val facePlayerIdentity = swingLabReviewPlayerIdentity(
+        item, facePreview, previewMode, SwingLabReviewCameraRole.FACE_ON
+    )
+    val dtlPlayerIdentity = dtlPreview?.let {
+        swingLabReviewPlayerIdentity(item, it, previewMode, SwingLabReviewCameraRole.DTL)
+    }
 
     Column(
         modifier.fillMaxSize().padding(12.dp),
@@ -512,21 +521,49 @@ fun SwingLabReviewWorkspace(
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when (previewMode) {
-                SwingLabReviewPreviewMode.FACE_ON -> key(facePreview.stableId) {
-                    CandidateVideoPlayer(facePreview, Modifier.fillMaxSize())
+                SwingLabReviewPreviewMode.FACE_ON -> key(facePlayerIdentity) {
+                    CandidateVideoPlayer(
+                        facePreview,
+                        Modifier.fillMaxSize(),
+                        playerIdentity = facePlayerIdentity,
+                        captureId = item.captureId,
+                        cameraRole = SwingLabReviewCameraRole.FACE_ON
+                    )
                 }
                 SwingLabReviewPreviewMode.DTL -> dtlPreview?.let { preview ->
-                    key(preview.stableId) { CandidateVideoPlayer(preview, Modifier.fillMaxSize()) }
+                    val identity = requireNotNull(dtlPlayerIdentity)
+                    key(identity) {
+                        CandidateVideoPlayer(
+                            preview,
+                            Modifier.fillMaxSize(),
+                            playerIdentity = identity,
+                            captureId = item.captureId,
+                            cameraRole = SwingLabReviewCameraRole.DTL
+                        )
+                    }
                 } ?: Text("DTL preview unavailable")
                 SwingLabReviewPreviewMode.BOTH -> Row(
                     Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    key(facePreview.stableId) {
-                        CandidateVideoPlayer(facePreview, Modifier.weight(1f).fillMaxSize())
+                    key(facePlayerIdentity) {
+                        CandidateVideoPlayer(
+                            facePreview,
+                            Modifier.weight(1f).fillMaxSize(),
+                            playerIdentity = facePlayerIdentity,
+                            captureId = item.captureId,
+                            cameraRole = SwingLabReviewCameraRole.FACE_ON
+                        )
                     }
                     dtlPreview?.let { preview ->
-                        key(preview.stableId) {
-                            CandidateVideoPlayer(preview, Modifier.weight(1f).fillMaxSize())
+                        val identity = requireNotNull(dtlPlayerIdentity)
+                        key(identity) {
+                            CandidateVideoPlayer(
+                                preview,
+                                Modifier.weight(1f).fillMaxSize(),
+                                playerIdentity = identity,
+                                captureId = item.captureId,
+                                cameraRole = SwingLabReviewCameraRole.DTL
+                            )
                         }
                     }
                 }
@@ -1147,7 +1184,10 @@ private fun CandidatePreviewDialog(preview: SwingLabPreview, onDismiss: () -> Un
 @Composable
 private fun CandidateVideoPlayer(
     preview: SwingLabPreview,
-    modifier: Modifier
+    modifier: Modifier,
+    playerIdentity: String = preview.stableId,
+    captureId: String? = null,
+    cameraRole: SwingLabReviewCameraRole = SwingLabReviewCameraRole.FACE_ON
 ) {
     if (!preview.available) {
         Text("Video unavailable", color = MaterialTheme.colorScheme.error)
@@ -1155,7 +1195,7 @@ private fun CandidateVideoPlayer(
     }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val player = remember(preview.stableId) {
+    val player = remember(playerIdentity) {
         ExoPlayer.Builder(context).build().apply {
             val startMs = (preview.startSeconds * 1_000.0).roundToLong()
             val endMs = max(startMs + 1L, (preview.endSeconds * 1_000.0).roundToLong())
@@ -1170,19 +1210,43 @@ private fun CandidateVideoPlayer(
                     .build()
             )
             repeatMode = Player.REPEAT_MODE_ONE
+            addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY) {
+                        swingLabPlayerLog(
+                            "media prepared identity=$playerIdentity role=${cameraRole.name} " +
+                                "source=${File(preview.localPath).name}"
+                        )
+                    }
+                }
+            })
             prepare()
+            seekTo(0L) // A clipped MediaItem's preview start is timeline position zero.
             playWhenReady = true
+            swingLabPlayerLog(
+                "player created capture=${captureId ?: "standalone"} " +
+                    "candidate=${preview.candidateIndex} role=${cameraRole.name} " +
+                    "source=${File(preview.localPath).name} " +
+                    "preview=${preview.startSeconds}-${preview.endSeconds} identity=$playerIdentity"
+            )
         }
     }
-    LaunchedEffect(preview.stableId) {
-        Log.d(
-            "GolfCamSwingLab",
-            "Swing review item changed: capture/candidate=${preview.stableId.substringBefore('|')}" +
-                "/${preview.candidateIndex}, source=${File(preview.localPath).name}, " +
-                "preview=${preview.startSeconds}-${preview.endSeconds}"
+    val playerView = remember(playerIdentity) {
+        PlayerView(context).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+            this.player = player
+        }
+    }
+    LaunchedEffect(playerIdentity) {
+        swingLabPlayerLog(
+            "review identity changed capture=${captureId ?: "standalone"} " +
+                "candidate=${preview.candidateIndex} role=${cameraRole.name} " +
+                "source=${File(preview.localPath).name} " +
+                "preview=${preview.startSeconds}-${preview.endSeconds} identity=$playerIdentity"
         )
     }
-    DisposableEffect(player, lifecycleOwner) {
+    DisposableEffect(playerIdentity, player, playerView, lifecycleOwner) {
+        playerView.player = player
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> player.play()
@@ -1193,17 +1257,26 @@ private fun CandidateVideoPlayer(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            if (playerView.player === player) playerView.player = null
             player.stop()
+            player.clearMediaItems()
             player.release()
+            swingLabPlayerLog(
+                "player released capture=${captureId ?: "standalone"} " +
+                    "candidate=${preview.candidateIndex} role=${cameraRole.name} " +
+                    "source=${File(preview.localPath).name} identity=$playerIdentity"
+            )
         }
     }
     AndroidView(
         modifier = modifier,
-        factory = { PlayerView(it).apply { this.player = player } },
-        update = { view ->
-            if (view.player !== player) view.player = player
-        }
+        factory = { playerView },
+        update = { view -> view.player = player }
     )
+}
+
+private fun swingLabPlayerLog(message: String) {
+    if (BuildConfig.DEBUG) Log.d("GolfCamSwingLab", message)
 }
 
 fun swingLabCandidatePresentation(candidate: SwingCandidate): String = String.format(
