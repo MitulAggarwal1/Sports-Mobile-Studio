@@ -36,6 +36,22 @@ struct StatusResponse: Codable, Equatable, Sendable {
     let message: String?
     let ready: Bool?
     let busy: Bool?
+    let recordingStartedAt: Double?
+
+    private enum CodingKeys: String, CodingKey {
+        case role, state, latestAvailable, error, message, ready, busy, recordingStartedAt
+    }
+
+    init(role: CameraRole?, state: String?, latestAvailable: Bool?, error: String?, message: String?, ready: Bool?, busy: Bool?, recordingStartedAt: Double? = nil) {
+        self.role = role
+        self.state = state
+        self.latestAvailable = latestAvailable
+        self.error = error
+        self.message = message
+        self.ready = ready
+        self.busy = busy
+        self.recordingStartedAt = recordingStartedAt
+    }
 
     var isReadyForCapture: Bool {
         guard state?.lowercased() != "error" else { return false }
@@ -47,8 +63,6 @@ struct StatusResponse: Codable, Equatable, Sendable {
         state?.lowercased() == "ready" && latestAvailable == true
     }
 }
-
-struct RecordRequest: Codable, Sendable { let durationMs: Int }
 
 struct RecordResponse: Codable, Equatable, Sendable {
     let accepted: Bool
@@ -92,6 +106,24 @@ struct GolfSession: Identifiable, Equatable, Sendable {
     let faceVideoURL: URL
     let dtlVideoURL: URL
     let fps: Int
+    let faceRecordingStartedAtSeconds: Double?
+    let dtlRecordingStartedAtSeconds: Double?
+
+    init(
+        id: String,
+        faceVideoURL: URL,
+        dtlVideoURL: URL,
+        fps: Int = 30,
+        faceRecordingStartedAtSeconds: Double? = nil,
+        dtlRecordingStartedAtSeconds: Double? = nil
+    ) {
+        self.id = id
+        self.faceVideoURL = faceVideoURL
+        self.dtlVideoURL = dtlVideoURL
+        self.fps = fps
+        self.faceRecordingStartedAtSeconds = faceRecordingStartedAtSeconds
+        self.dtlRecordingStartedAtSeconds = dtlRecordingStartedAtSeconds
+    }
 }
 
 struct LocalCapture: Identifiable, Equatable, Sendable {
@@ -176,9 +208,106 @@ struct CameraURLs: Codable, Equatable, Sendable {
     }
 }
 
+struct DeviceIdentityResponse: Codable, Equatable, Sendable {
+    let deviceId: String
+    let hardwareRevision: String
+    let role: CameraRole?
+    let setupSsid: String
+}
+
+struct DeviceRoleRequest: Codable, Sendable { let role: CameraRole }
+
+struct DeviceRoleUpdateResponse: Codable, Equatable, Sendable {
+    let updated: Bool
+    let device: DeviceIdentityResponse?
+    let message: String?
+}
+
+struct GolfCamSystemMember: Codable, Equatable, Identifiable, Sendable {
+    let deviceId: String
+    var role: CameraRole?
+    var baseURL: URL
+    var id: String { deviceId }
+}
+
+struct GolfCamSystemMembership: Codable, Equatable, Sendable {
+    var camera1: GolfCamSystemMember?
+    var camera2: GolfCamSystemMember?
+
+    var members: [GolfCamSystemMember] { [camera1, camera2].compactMap { $0 } }
+    var hasValidPair: Bool { members.count == 2 && Set(members.map(\.deviceId)).count == 2 }
+    var hasValidRoles: Bool { hasValidPair && Set(members.compactMap(\.role)) == Set(CameraRole.allCases) }
+
+    mutating func add(_ member: GolfCamSystemMember) throws {
+        guard !members.contains(where: { $0.deviceId == member.deviceId }) else {
+            throw GolfCamError.provisioning("\(member.deviceId) is already part of this GolfCam system.")
+        }
+        if camera1 == nil { camera1 = member }
+        else if camera2 == nil { camera2 = member }
+        else { throw GolfCamError.provisioning("This GolfCam system already has two cameras.") }
+    }
+
+    mutating func assign(faceDeviceID: String) throws {
+        guard hasValidPair, members.contains(where: { $0.deviceId == faceDeviceID }) else {
+            throw GolfCamError.provisioning("Choose one system camera as Face-On.")
+        }
+        camera1?.role = camera1?.deviceId == faceDeviceID ? .face : .dtl
+        camera2?.role = camera2?.deviceId == faceDeviceID ? .face : .dtl
+    }
+
+    mutating func remove(deviceID: String) {
+        let remaining = members.filter { $0.deviceId != deviceID }
+        camera1 = remaining.first
+        camera2 = remaining.dropFirst().first
+    }
+
+    var roleURLs: CameraURLs {
+        CameraURLs(
+            face: members.first(where: { $0.role == .face })?.baseURL,
+            dtl: members.first(where: { $0.role == .dtl })?.baseURL
+        )
+    }
+}
+
+struct ProvisioningStatus: Codable, Equatable, Sendable {
+    let deviceId: String
+    let hardwareRevision: String
+    let role: CameraRole?
+    let setupSsid: String
+    let state: String
+    let setupActive: Bool
+    let error: String?
+    let targetSsid: String?
+}
+
+struct ProvisioningNetwork: Codable, Equatable, Identifiable, Sendable {
+    let ssid: String
+    let signal: Int
+    let security: String
+    let inUse: Bool?
+    var id: String { ssid }
+    var isOpen: Bool { security.lowercased() == "open" || security.lowercased() == "none" }
+}
+
+struct ProvisioningNetworksResponse: Codable, Sendable {
+    let networks: [ProvisioningNetwork]
+    let scanMode: String?
+    let manualSsidSupported: Bool?
+}
+
+struct ProvisionWiFiRequest: Codable, Sendable { let ssid: String; let password: String }
+struct ProvisionWiFiResponse: Codable, Sendable {
+    let accepted: Bool
+    let deviceId: String?
+    let ssid: String?
+    let state: String?
+    let error: String?
+}
+
 enum CaptureStage: String, Sendable {
     case preparing
     case recording
+    case finalizing
     case processing
     case downloading
     case ready
@@ -197,6 +326,9 @@ enum GolfCamError: LocalizedError, Equatable, Sendable {
     case undersized(role: CameraRole, bytes: Int64)
     case saving(role: CameraRole, message: String)
     case captureInProgress
+    case noActiveCapture
+    case provisioning(String)
+    case missingTiming(String)
 
     var errorDescription: String? {
         switch self {
@@ -209,6 +341,9 @@ enum GolfCamError: LocalizedError, Equatable, Sendable {
         case .undersized(let role, let bytes): return "Downloading \(role.title) failed: video is only \(bytes) bytes."
         case .saving(let role, let message): return "Saving \(role.title) video failed: \(message)"
         case .captureInProgress: return "A capture is already in progress."
+        case .noActiveCapture: return "No recording is active."
+        case .provisioning(let message): return message
+        case .missingTiming(let camera): return "\(camera) recording timing is missing; synchronized trimming is unavailable."
         }
     }
 }

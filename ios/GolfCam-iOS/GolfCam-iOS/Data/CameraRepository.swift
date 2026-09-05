@@ -2,13 +2,13 @@ import Foundation
 
 protocol CameraRepository: Sendable {
     func discover() async -> [CameraUnit]
-    func startRecording(
-        durationSeconds: Int,
-        progress: @escaping @Sendable (CaptureStage) async -> Void
-    ) async throws -> GolfSession
+    func startRecording(progress: @escaping @Sendable (CaptureStage) async -> Void) async throws
+    func stopRecording(progress: @escaping @Sendable (CaptureStage) async -> Void) async throws -> GolfSession
 }
 
-struct DemoCameraRepository: CameraRepository {
+actor DemoCameraRepository: CameraRepository {
+    private var recording = false
+
     func discover() async -> [CameraUnit] {
         try? await Task.sleep(for: .milliseconds(350))
         return [
@@ -17,17 +17,21 @@ struct DemoCameraRepository: CameraRepository {
         ]
     }
 
-    func startRecording(
-        durationSeconds: Int,
-        progress: @escaping @Sendable (CaptureStage) async -> Void
-    ) async throws -> GolfSession {
+    func startRecording(progress: @escaping @Sendable (CaptureStage) async -> Void) async throws {
+        guard !recording else { throw GolfCamError.captureInProgress }
         await progress(.preparing)
         try await Task.sleep(for: .milliseconds(300))
         await progress(.recording)
-        try await Task.sleep(for: .seconds(durationSeconds))
-        await progress(.processing)
+        recording = true
+    }
+
+    func stopRecording(progress: @escaping @Sendable (CaptureStage) async -> Void) async throws -> GolfSession {
+        guard recording else { throw GolfCamError.noActiveCapture }
+        recording = false
+        await progress(.finalizing)
         try await Task.sleep(for: .milliseconds(300))
         let sample = URL(string: "https://storage.googleapis.com/exoplayer-test-media-0/BigBuckBunny_320x180.mp4")!
-        return GolfSession(id: "demo-session", faceVideoURL: sample, dtlVideoURL: sample, fps: 30)
+        return GolfSession(id: "demo-session", faceVideoURL: sample, dtlVideoURL: sample, fps: 30,
+                           faceRecordingStartedAtSeconds: 0, dtlRecordingStartedAtSeconds: 0)
     }
 }

@@ -44,10 +44,18 @@ REST mode follows the Android workflow:
 4. Probe TCP port 8080 with bounded concurrency.
 5. Call `GET /health`, identify `face` and `dtl`, then cache successful URLs.
 6. Enable Record only when both cameras are healthy and ready.
-7. Submit both `POST /record` requests concurrently with `{"durationMs":10000}`.
-8. Poll both `/status` endpoints until both are ready or the 45-second timeout expires.
-9. Download both `/download/latest` files concurrently into `.part` files, retry transient network failures with 1/2/4-second backoff, reject files smaller than 100,000 bytes, then atomically rename them.
-10. Open the two local files in dual review.
+7. Submit `POST /record/start` to both cameras concurrently and require both to confirm recording with independent start timestamps.
+8. Record until the user presses Stop, then submit `POST /record/stop` to both and poll until both videos are ready.
+9. Download both files concurrently into `.part` files, validate and atomically rename them, then persist `timing.json`.
+10. Analyze Face-On for swing candidates, preview candidates against both synchronized raw files, and export the chosen window into a new processed pair or review the unchanged raw pair.
+
+## Add GolfCam system
+
+The app joins a camera's `GolfCam-Setup-*` network with Apple's Hotspot Configuration API, reads the port-8090 provisioning service, sends home-network credentials without logging or saving the password, rediscovers the camera by persistent `deviceId`, and onboards two distinct cameras. It assigns exactly one Face-On and one DTL role through `PUT /device/role`, verifies both identities, and stores device IDs separately from replaceable IP-address hints.
+
+iOS does not expose a public nearby-Wi-Fi scan API, so the setup SSID printed on the camera must be entered before iOS displays its join prompt. Home Wi-Fi choices still come from the camera's cached scan, with manual secured/open SSID entry available. Saved cameras can be removed, onboarding reset, and Change Wi-Fi reconnects using the saved device identity.
+
+The Hotspot Configuration capability must be enabled for the selected signing team.
 
 The iPhone will show Apple’s local-network permission prompt the first time REST discovery is used. Allow it. The Info.plist enables cleartext only for local networking; it does not globally allow arbitrary HTTP traffic.
 
@@ -77,6 +85,10 @@ The review screen owns two independent `AVPlayer` instances and supports linked 
 Both camera modules are mounted 90° sideways. The stored MP4 remains unchanged; `UprightPlayerSurface` applies a 90° clockwise SwiftUI/Core Animation display transform to each AVPlayer surface. Controls and gesture coordinates are outside that rotated layer.
 
 Review also supports freehand, line, and circle annotations; independent pan/zoom; portrait stacking; and saving either both original MP4s or upright annotated copies to Photos.
+
+## Debug swing-detection lab
+
+Debug builds expose Settings â†’ GolfCam Developer Tools â†’ Swing Detection Lab. It analyzes saved captures sequentially, imports external movies into private storage, resumes candidate review, records real/practice/partial/not-a-swing/bad-detection labels and missed-swing flags, persists results atomically, and exports a deterministic verifier-training manifest. Raw video bytes are never embedded in the dataset JSON.
 
 ## Camera setup and alignment
 

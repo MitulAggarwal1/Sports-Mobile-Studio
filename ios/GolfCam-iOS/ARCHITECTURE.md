@@ -14,9 +14,13 @@ GolfCam iOS uses MVVM and keeps the same product boundaries as the Android refer
 
 ## State and task ownership
 
-`AppViewModel` owns exactly one discovery task and one capture task. Repeated Scan or Record actions are ignored while the corresponding task exists. Capture progress moves through preparing, recording, processing, downloading, and review. Cancellation tears down countdown and network child tasks.
+`AppViewModel` owns exactly one discovery task and one capture transition task. Repeated Scan, Record, or Stop actions are ignored while the corresponding task exists. Capture moves through preparing, recording, finalizing, downloading, Face-On detection, synchronized candidate trimming, and review.
 
-`RestCameraRepository` is an actor, providing a second duplicate-capture guard. Both camera operations use structured concurrency. The poll loop awaits both statuses before its next iteration and is cancelled as soon as both are ready or an error/timeout occurs.
+`RestCameraRepository` is an actor, providing a second duplicate-capture guard. Manual start and stop calls use structured concurrency, partial starts receive best-effort cleanup, both independent recording timestamps are persisted, and finalization stops as soon as both videos are ready or an error/timeout occurs.
+
+`PostStopSwingWorkflow` samples downscaled Face-On frames with AVFoundation, maps a candidate onto one absolute clock window, and exports both local windows into collision-safe processed files without overwriting raw downloads.
+
+`AddGolfCamViewModel` uses `NEHotspotConfiguration`, the port-8090 provisioning API, device-ID rediscovery, role assignment, and post-save identity verification. Membership persists canonical device IDs while URLs remain refreshable network hints.
 
 `CameraDiscovery` is also an actor. It checks cached and manual URLs before scanning, scans in fixed-size batches, and stops after both roles are identified. Manual settings and discovered cache are persisted under separate keys.
 

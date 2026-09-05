@@ -196,6 +196,33 @@ actor CameraDiscovery {
         return DiscoveryResult(cameras: found, urls: urls(from: found), subnet: subnet, scanned: scanned, candidates: candidates.count, portMatches: matches, diagnostics: diagnostics)
     }
 
+    func findDevice(deviceID: String, preferredURLs: [URL] = []) async -> GolfCamSystemMember? {
+        var checked = Set<String>()
+        for url in preferredURLs where checked.insert(url.absoluteString).inserted {
+            if let identity = try? await client.device(at: url).value, identity.deviceId == deviceID {
+                return GolfCamSystemMember(deviceId: deviceID, role: identity.role, baseURL: url)
+            }
+        }
+        guard let subnet = try? subnetProvider.activeWiFiSubnet() else { return nil }
+        let candidates = subnet.candidates().compactMap { URL(string: "http://\($0):8080") }
+        for batchStart in stride(from: 0, to: candidates.count, by: concurrency) {
+            let batch = Array(candidates[batchStart..<min(candidates.count, batchStart + concurrency)])
+            if let match = await withTaskGroup(of: GolfCamSystemMember?.self, returning: GolfCamSystemMember?.self) { group in
+                for url in batch {
+                    group.addTask {
+                        guard await self.portProbe.isOpen(host: url.host ?? "", port: 8080),
+                              let identity = try? await self.client.device(at: url).value,
+                              identity.deviceId == deviceID else { return nil }
+                        return GolfCamSystemMember(deviceId: deviceID, role: identity.role, baseURL: url)
+                    }
+                }
+                for await value in group { if let value { group.cancelAll(); return value } }
+                return nil
+            } { return match }
+        }
+        return nil
+    }
+
     private func check(
         urls: CameraURLs,
         found: inout [CameraRole: CameraUnit],

@@ -17,10 +17,14 @@ final class ModelAndBankTests: XCTestCase {
         try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: true)
         try Data(repeating: 1, count: 10).write(to: complete.appending(path: "face.mp4"))
         try Data(repeating: 2, count: 12).write(to: complete.appending(path: "dtl.mp4"))
+        try JSONEncoder().encode(CaptureTimingMetadata(faceRecordingStartedAtSeconds: 100.25, dtlRecordingStartedAtSeconds: 100.4))
+            .write(to: complete.appending(path: "timing.json"))
         try Data(repeating: 1, count: 10).write(to: partial.appending(path: "face.mp4"))
         let values = await CaptureBank(root: root).captures()
         XCTAssertEqual(values.map(\.id), ["complete"])
         XCTAssertEqual(values.first?.totalBytes, 22)
+        XCTAssertEqual(values.first?.session.faceRecordingStartedAtSeconds, 100.25)
+        XCTAssertEqual(values.first?.session.dtlRecordingStartedAtSeconds, 100.4)
     }
 
     @MainActor

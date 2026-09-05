@@ -9,6 +9,7 @@ struct CaptureView: View {
     let onBank: () -> Void
     let onSettings: () -> Void
     let onAlign: () -> Void
+    let onAddGolfCam: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -41,6 +42,9 @@ struct CaptureView: View {
                     }
                     .buttonStyle(.bordered)
                     .disabled(scanning)
+                    Button(action: onAddGolfCam) {
+                        Label("Add GolfCam System", systemImage: "plus.circle").frame(maxWidth: .infinity).padding(.vertical, 8)
+                    }.buttonStyle(.bordered)
                     HStack {
                         Button(action: onAlign) { Label("Align cameras", systemImage: "viewfinder").frame(maxWidth: .infinity).padding(.vertical, 14) }
                             .buttonStyle(.bordered).disabled(scanning)

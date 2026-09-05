@@ -7,15 +7,19 @@ struct RootView: View {
         Group {
             switch viewModel.state {
             case .discovering(let message):
-                CaptureView(cameras: [], scanning: true, status: message, onScan: viewModel.scan, onRecord: viewModel.record, onBank: viewModel.openBank, onSettings: { viewModel.showSettings = true }, onAlign: viewModel.openAlignment)
+                CaptureView(cameras: [], scanning: true, status: message, onScan: viewModel.scan, onRecord: viewModel.record, onBank: viewModel.openBank, onSettings: { viewModel.showSettings = true }, onAlign: viewModel.openAlignment, onAddGolfCam: { viewModel.showAddGolfCam = true })
             case .ready(let cameras, let summary):
-                CaptureView(cameras: cameras, scanning: false, status: summary, onScan: viewModel.scan, onRecord: viewModel.record, onBank: viewModel.openBank, onSettings: { viewModel.showSettings = true }, onAlign: viewModel.openAlignment)
-            case .recording(let cameras, let remaining):
-                RecordingView(cameras: cameras, stage: .recording, secondsRemaining: remaining, detail: "Both cameras are recording")
+                CaptureView(cameras: cameras, scanning: false, status: summary, onScan: viewModel.scan, onRecord: viewModel.record, onBank: viewModel.openBank, onSettings: { viewModel.showSettings = true }, onAlign: viewModel.openAlignment, onAddGolfCam: { viewModel.showAddGolfCam = true })
+            case .recording(let cameras, let elapsed):
+                RecordingView(cameras: cameras, stage: .recording, secondsRemaining: elapsed, detail: "Both cameras are recording", onStop: viewModel.stopRecording)
             case .working(let cameras, let stage, let detail):
                 RecordingView(cameras: cameras, stage: stage, secondsRemaining: nil, detail: detail)
             case .review(let session):
                 ReviewView(session: session, onDone: viewModel.leaveReview)
+            case .swingSelection(_, _, let detection, let review, let error):
+                PostStopSwingView(detection: detection, review: review, error: error, onUse: viewModel.useCandidate,
+                                  onPrevious: viewModel.previousCandidate, onNext: viewModel.nextCandidate,
+                                  onRetry: viewModel.retryPostStopDetection, onRaw: viewModel.reviewRawCapture)
             case .error(let message):
                 ErrorView(message: message, retry: viewModel.scan)
             }
@@ -24,7 +28,10 @@ struct RootView: View {
         .sheet(isPresented: $viewModel.showSettings) {
             SettingsView(
                 settings: viewModel.settings,
+                membership: viewModel.systemMembership,
                 testResults: viewModel.testResults,
+                swingLab: viewModel.swingLab,
+                onManageSystem: viewModel.openSystemManagement,
                 onSave: viewModel.saveSettings,
                 onTest: viewModel.testCamera,
                 onRestore: viewModel.restoreDefaults,
@@ -36,6 +43,9 @@ struct RootView: View {
         }
         .fullScreenCover(isPresented: $viewModel.showAlignment) {
             CameraAlignmentView(settings: viewModel.settings)
+        }
+        .sheet(isPresented: $viewModel.showAddGolfCam, onDismiss: viewModel.finishAddGolfCam) {
+            AddGolfCamView(viewModel: viewModel.makeAddGolfCamViewModel())
         }
     }
 }

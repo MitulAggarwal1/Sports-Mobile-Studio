@@ -5,6 +5,7 @@ struct RecordingView: View {
     let stage: CaptureStage
     let secondsRemaining: Int?
     let detail: String
+    var onStop: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 28) {
@@ -24,6 +25,13 @@ struct RecordingView: View {
             .frame(width: 180, height: 180)
             Text(stage.rawValue.capitalized).font(.largeTitle.bold())
             Text(detail).foregroundStyle(.secondary)
+            if stage == .recording, let onStop {
+                Button(action: onStop) {
+                    Label("Stop recording", systemImage: "stop.circle.fill")
+                        .frame(maxWidth: 360).padding(.vertical, 14)
+                }
+                .buttonStyle(.borderedProminent).tint(.red)
+            }
             HStack {
                 ForEach(cameras) { camera in
                     Label(camera.role.shortTitle, systemImage: "video.fill")

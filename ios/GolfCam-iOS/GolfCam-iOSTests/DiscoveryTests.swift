@@ -75,7 +75,11 @@ private struct MockCameraClient: CameraHTTPClient {
         return HTTPResult(statusCode: 200, value: StatusResponse(role: role, state: "ready", latestAvailable: true, error: nil, message: nil, ready: true, busy: false))
     }
 
-    func record(at baseURL: URL, request: RecordRequest) async throws -> HTTPResult<RecordResponse> {
+    func startRecording(at baseURL: URL) async throws -> HTTPResult<RecordResponse> {
+        HTTPResult(statusCode: 202, value: RecordResponse(accepted: true, sessionId: "test", error: nil))
+    }
+
+    func stopRecording(at baseURL: URL) async throws -> HTTPResult<RecordResponse> {
         HTTPResult(statusCode: 202, value: RecordResponse(accepted: true, sessionId: "test", error: nil))
     }
 

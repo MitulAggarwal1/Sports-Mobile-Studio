@@ -3,8 +3,9 @@ import Foundation
 enum AppState: Equatable {
     case discovering(String)
     case ready(cameras: [CameraUnit], summary: String)
-    case recording(cameras: [CameraUnit], secondsRemaining: Int)
+    case recording(cameras: [CameraUnit], elapsedSeconds: Int)
     case working(cameras: [CameraUnit], stage: CaptureStage, detail: String)
+    case swingSelection(cameras: [CameraUnit], raw: GolfSession, detection: SwingDetectionResult?, review: PostStopCandidateReview?, error: String?)
     case review(GolfSession)
     case error(String)
 }
@@ -15,9 +16,12 @@ final class AppViewModel: ObservableObject {
     @Published var showSettings = false
     @Published var showVideoBank = false
     @Published var showAlignment = false
+    @Published var showAddGolfCam = false
     @Published private(set) var captures: [LocalCapture] = []
     @Published private(set) var testResults: [CameraRole: String] = [:]
     @Published private(set) var settings: GolfCamSettings
+    @Published private(set) var systemMembership: GolfCamSystemMembership
+    let swingLab: SwingDetectionLabController
 
     private let settingsStore: SettingsStore
     private let client: CameraHTTPClient
@@ -27,6 +31,8 @@ final class AppViewModel: ObservableObject {
     private var discoveryTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
     private var countdownTask: Task<Void, Never>?
+    private var activeRepository: (any CameraRepository)?
+    private let swingWorkflow = PostStopSwingWorkflow()
     private var reviewReturnsToBank = false
 
     init(
@@ -38,8 +44,10 @@ final class AppViewModel: ObservableObject {
         let store = settingsStore ?? SettingsStore()
         self.settingsStore = store
         self.settings = store.settings
+        self.systemMembership = store.systemMembership()
         self.client = client
         self.captureBank = captureBank
+        self.swingLab = SwingDetectionLabController(bank: captureBank)
         self.discovery = discovery ?? CameraDiscovery(client: client)
     }
 
@@ -63,13 +71,27 @@ final class AppViewModel: ObservableObject {
                 return
             }
             state = .discovering("Checking cached cameras")
-            let configured = CameraURLs(face: settings.url(for: .face), dtl: settings.url(for: .dtl))
-            let result = await discovery.discover(cached: settingsStore.cachedURLs(), configured: configured) { phase in
+            systemMembership = settingsStore.systemMembership()
+            let configured = systemMembership.hasValidRoles ? systemMembership.roleURLs : CameraURLs(face: settings.url(for: .face), dtl: settings.url(for: .dtl))
+            var cached = settingsStore.cachedURLs()
+            if cached.face == nil { cached.face = configured.face }
+            if cached.dtl == nil { cached.dtl = configured.dtl }
+            let result = await discovery.discover(cached: cached, configured: configured) { phase in
                 await MainActor.run { self.state = .discovering(phase.message) }
             }
             guard !Task.isCancelled else { return }
             activeURLs = result.urls
             settingsStore.cache(result.urls)
+            var refreshedMembership = systemMembership
+            for camera in result.cameras.values {
+                guard let identity = try? await client.device(at: camera.baseURL).value else { continue }
+                if refreshedMembership.camera1?.deviceId == identity.deviceId { refreshedMembership.camera1?.baseURL = camera.baseURL }
+                if refreshedMembership.camera2?.deviceId == identity.deviceId { refreshedMembership.camera2?.baseURL = camera.baseURL }
+            }
+            if refreshedMembership != systemMembership {
+                systemMembership = refreshedMembership
+                try? settingsStore.saveSystemMembership(refreshedMembership)
+            }
             let cameras = CameraRole.allCases.map { role in
                 result.cameras[role] ?? CameraUnit(
                     role: role,
@@ -96,8 +118,6 @@ final class AppViewModel: ObservableObject {
         captureTask = Task { [weak self] in
             guard let self else { return }
             defer {
-                countdownTask?.cancel()
-                countdownTask = nil
                 captureTask = nil
             }
             do {
@@ -107,35 +127,46 @@ final class AppViewModel: ObservableObject {
                 } else {
                     repository = RestCameraRepository(urls: urls, client: client, captureBank: captureBank)
                 }
-                let duration = currentSettings.operatingMode == .rest ? 10 : currentSettings.recordingDurationSeconds
-                let session = try await repository.startRecording(durationSeconds: duration) { stage in
-                    await MainActor.run { self.apply(stage: stage, cameras: cameras, duration: duration) }
+                activeRepository = repository
+                try await repository.startRecording { stage in
+                    await MainActor.run { self.apply(stage: stage, cameras: cameras) }
                 }
                 guard !Task.isCancelled else { return }
-                state = .review(session)
+                state = .recording(cameras: cameras, elapsedSeconds: 0)
+                startElapsedTimer(cameras: cameras)
             } catch is CancellationError {
+                activeRepository = nil
                 return
             } catch {
+                activeRepository = nil
                 state = .error(error.localizedDescription)
             }
         }
     }
 
-    private func apply(stage: CaptureStage, cameras: [CameraUnit], duration: Int) {
+    func stopRecording() {
+        guard captureTask == nil, let repository = activeRepository, case .recording(let cameras, _) = state else { return }
+        captureTask = Task { [weak self] in
+            guard let self else { return }
+            defer { captureTask = nil; activeRepository = nil; countdownTask?.cancel(); countdownTask = nil }
+            do {
+                let session = try await repository.stopRecording { stage in
+                    await MainActor.run { self.apply(stage: stage, cameras: cameras) }
+                }
+                await detectSwing(session: session, cameras: cameras)
+            } catch is CancellationError { return }
+            catch { state = .error(error.localizedDescription) }
+        }
+    }
+
+    private func apply(stage: CaptureStage, cameras: [CameraUnit]) {
         switch stage {
         case .preparing:
             state = .working(cameras: cameras, stage: stage, detail: "Starting both cameras…")
         case .recording:
-            if countdownTask == nil {
-                state = .recording(cameras: cameras, secondsRemaining: duration)
-                countdownTask = Task { [weak self] in
-                    for remaining in stride(from: duration - 1, through: 0, by: -1) {
-                        try? await Task.sleep(for: .seconds(1))
-                        guard let self, !Task.isCancelled else { return }
-                        if case .recording = self.state { self.state = .recording(cameras: cameras, secondsRemaining: remaining) }
-                    }
-                }
-            }
+            state = .recording(cameras: cameras, elapsedSeconds: 0)
+        case .finalizing:
+            state = .working(cameras: cameras, stage: stage, detail: "Stopping both cameras and finalizing video…")
         case .processing:
             countdownTask?.cancel()
             countdownTask = nil
@@ -146,6 +177,79 @@ final class AppViewModel: ObservableObject {
             state = .working(cameras: cameras, stage: stage, detail: "Downloading both videos…")
         case .ready: break
         }
+    }
+
+    private func startElapsedTimer(cameras: [CameraUnit]) {
+        countdownTask?.cancel()
+        countdownTask = Task { [weak self] in
+            var elapsed = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1)); elapsed += 1
+                guard let self, !Task.isCancelled else { return }
+                if case .recording = state { state = .recording(cameras: cameras, elapsedSeconds: elapsed) }
+            }
+        }
+    }
+
+    private func detectSwing(session: GolfSession, cameras: [CameraUnit]) async {
+        state = .working(cameras: cameras, stage: .processing, detail: "Analyzing Face-On video for swings…")
+        do {
+            let detection = try await swingWorkflow.detectFaceOn(session: session)
+            let review = try await swingWorkflow.prepareCandidateReview(session: session, detection: detection)
+            state = .swingSelection(cameras: cameras, raw: session, detection: detection, review: review, error: nil)
+        } catch {
+            state = .swingSelection(cameras: cameras, raw: session, detection: nil, review: nil, error: error.localizedDescription)
+        }
+    }
+
+    func retryPostStopDetection() {
+        guard case .swingSelection(let cameras, let raw, _, _, _) = state else { return }
+        Task { await detectSwing(session: raw, cameras: cameras) }
+    }
+
+    func previousCandidate() {
+        guard case .swingSelection(let cameras, let raw, let detection, var review?, let error) = state else { return }
+        review.currentIndex = max(0, review.currentIndex - 1)
+        state = .swingSelection(cameras: cameras, raw: raw, detection: detection, review: review, error: error)
+    }
+
+    func nextCandidate() {
+        guard case .swingSelection(let cameras, let raw, let detection, var review?, let error) = state else { return }
+        review.currentIndex = min(review.items.count - 1, review.currentIndex + 1)
+        state = .swingSelection(cameras: cameras, raw: raw, detection: detection, review: review, error: error)
+    }
+
+    func useCandidate(_ index: Int) {
+        guard case .swingSelection(let cameras, let raw, _, let review?, _) = state,
+              let preview = review.items.first(where: { $0.candidateIndex == index }) else { return }
+        state = .working(cameras: cameras, stage: .processing, detail: "Creating frame-accurate synchronized clips…")
+        Task {
+            do {
+                let result = try await swingWorkflow.trimCandidate(session: raw, preview: preview)
+                state = .review(await swingWorkflow.trimmedSession(from: result))
+            } catch { state = .swingSelection(cameras: cameras, raw: raw, detection: nil, review: review, error: error.localizedDescription) }
+        }
+    }
+
+    func reviewRawCapture() {
+        guard case .swingSelection(_, let raw, _, _, _) = state else { return }
+        state = .review(raw)
+    }
+
+    func makeAddGolfCamViewModel() -> AddGolfCamViewModel { AddGolfCamViewModel(store: settingsStore, cameraClient: client) }
+
+    func openSystemManagement() {
+        showSettings = false
+        Task { @MainActor in
+            await Task.yield()
+            showAddGolfCam = true
+        }
+    }
+
+    func finishAddGolfCam() {
+        settings = settingsStore.settings
+        systemMembership = settingsStore.systemMembership()
+        scan()
     }
 
     func testCamera(_ role: CameraRole) {
