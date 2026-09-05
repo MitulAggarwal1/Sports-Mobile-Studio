@@ -1,0 +1,35 @@
+{
+  "status": "pass",
+  "totalCandidates": 182,
+  "totalFramesExpected": 1820,
+  "train": {
+    "candidateCount": 149,
+    "captureGroupCount": 23,
+    "classCounts": {
+      "NOT_SWING": 95,
+      "SWING": 54
+    },
+    "humanLabelCounts": {
+      "NOT_A_SWING": 95,
+      "PRACTICE_SWING": 13,
+      "REAL_SWING": 41
+    }
+  },
+  "validation": {
+    "candidateCount": 33,
+    "captureGroupCount": 6,
+    "classCounts": {
+      "NOT_SWING": 20,
+      "SWING": 13
+    },
+    "humanLabelCounts": {
+      "NOT_A_SWING": 20,
+      "PRACTICE_SWING": 6,
+      "REAL_SWING": 7
+    }
+  },
+  "captureGroupsDisjoint": true,
+  "identicalFrameHashesAcrossSplits": 0,
+  "identicalCandidateSequencesAcrossSplits": 0,
+  "candidateIdsUnique": true
+}

@@ -1,0 +1,65 @@
+{
+  "status": "pass",
+  "candidateCount": 33,
+  "classMatchCount": 33,
+  "confusionMatrices": {
+    "onnx": {
+      "fn": 1,
+      "fp": 0,
+      "tn": 20,
+      "tp": 12
+    },
+    "pytorch": {
+      "fn": 1,
+      "fp": 0,
+      "tn": 20,
+      "tp": 12
+    }
+  },
+  "maxAbsoluteProbabilityDifference": 9.358299028122685e-06,
+  "meanAbsoluteProbabilityDifference": 1.3963885020795907e-06,
+  "input": {
+    "dtype": "float32",
+    "name": "frames",
+    "shape": [
+      1,
+      10,
+      3,
+      160,
+      160
+    ]
+  },
+  "output": {
+    "dtype": "float32",
+    "name": "swing_logit",
+    "shape": [
+      1
+    ]
+  },
+  "architecture": {
+    "aggregation": "mean_max",
+    "backbone": "mobilenet_v3_small_imagenet1k_v1",
+    "classNames": [
+      "NOT_SWING",
+      "SWING"
+    ],
+    "classifierDimensions": [
+      1152,
+      128,
+      1
+    ],
+    "featureDim": 576,
+    "frameCount": 10,
+    "imageSize": 160,
+    "schemaVersion": 1
+  },
+  "opset": 17,
+  "onnxSha256": "f99d9474808eed90312c8a5eda52e173a58e37f1ce17e6bbb5a1802e7ed1b2fb",
+  "checkpointSha256": "c53a1dfc72efa9da462d7e80aaead3383edfc03cfa970e174487747a7a8737e8",
+  "versions": {
+    "onnx": "1.17.0",
+    "onnxruntime": "1.22.0",
+    "torch": "2.7.1+cpu",
+    "torchvision": "0.22.1+cpu"
+  }
+}

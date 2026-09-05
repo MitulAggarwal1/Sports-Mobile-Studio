@@ -1,0 +1,29 @@
+{
+  "augmentation": [
+    "random resized crop scale 0.90-1.00 ratio 0.95-1.05",
+    "horizontal translation up to 3%",
+    "brightness/contrast +/-10%",
+    "no horizontal flip"
+  ],
+  "backbone": "torchvision MobileNetV3-Small IMAGENET1K_V1 pretrained",
+  "backboneFrozen": true,
+  "batchSizeCandidates": 8,
+  "candidateIsLearningUnit": true,
+  "classWeightSource": "training split only",
+  "device": "cpu",
+  "earlyStoppingPatience": 8,
+  "epochsMaximum": 30,
+  "fineTuning": "not attempted; frozen variants were sufficient for this bounded experiment",
+  "imageSize": 160,
+  "learningRate": 0.001,
+  "loss": "BCEWithLogitsLoss",
+  "optimizer": "AdamW",
+  "orderedFramesPerCandidate": 10,
+  "seed": 20260905,
+  "torchVersion": "2.7.1+cpu",
+  "variants": [
+    "mean",
+    "mean_max"
+  ],
+  "weightDecay": 0.0001
+}
