@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import NetworkExtension
 
@@ -213,7 +214,9 @@ final class AddGolfCamViewModel: ObservableObject {
         configuration.joinOnce = true
         try await withCheckedThrowingContinuation { continuation in
             NEHotspotConfigurationManager.shared.apply(configuration) { error in
-                if let hotspot = error as? NEHotspotConfigurationError, hotspot.code == .alreadyAssociated {
+                if let hotspot = error as NSError?,
+                   hotspot.domain == NEHotspotConfigurationErrorDomain,
+                   hotspot.code == NEHotspotConfigurationError.alreadyAssociated.rawValue {
                     continuation.resume()
                 } else if let error { continuation.resume(throwing: error) }
                 else { continuation.resume() }

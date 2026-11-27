@@ -55,3 +55,83 @@ workflows:
       - build/ios-simulator/Build/Products/Debug-iphonesimulator/GolfCam-iOS.app.dSYM
       - build/ios-simulator-xcodebuild.log
       - /tmp/xcodebuild_logs/*.log
+
+  golfcam-ios-testflight:
+    name: GolfCam iOS Internal TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    working_directory: ios/GolfCam-iOS
+    integrations:
+      app_store_connect: "configure-private-integration"
+    environment:
+      xcode: "26.2"
+      groups:
+        - private-signing-variables
+      vars:
+        BUNDLE_ID: com.golfcam.ios
+        APPLE_TEAM_ID: "YOUR_TEAM_ID"
+        XCODE_PROJECT: GolfCam-iOS.xcodeproj
+        XCODE_SCHEME: GolfCam-iOS
+
+    scripts:
+      - name: Fetch or create distribution signing assets
+        script: |
+          set -eu
+          if [[ -z "${CERTIFICATE_PRIVATE_KEY:+configured}" ]]; then
+            echo "Set CERTIFICATE_PRIVATE_KEY in private-signing-variables." >&2
+            exit 1
+          fi
+          keychain initialize
+          profiles="$(mktemp -d)"
+          app-store-connect fetch-signing-files "$BUNDLE_ID" --strict-match-identifier \
+            --type IOS_APP_STORE --create --profiles-dir "$profiles"
+          keychain add-certificates
+
+          for profile in "$profiles"/*.mobileprovision; do
+            security cms -D -i "$profile" > "$profiles/check.plist"
+            read_field() { /usr/libexec/PlistBuddy -c "Print $1" "$profiles/check.plist"; }
+            if [[ "$(read_field :TeamIdentifier:0)" == "$APPLE_TEAM_ID" &&
+                  "$(read_field :Entitlements:com.apple.developer.networking.HotspotConfiguration)" == true ]]; then
+              # Install the selected profile where Xcode 26 looks for it.
+              destination="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+              mkdir -p "$destination"
+              installed="$destination/$(read_field :UUID).mobileprovision"
+              cp "$profile" "$installed"
+              xcode-project use-profiles --project "$XCODE_PROJECT" --profile "$installed" \
+                --custom-export-options='{"testFlightInternalTestingOnly":true,"manageAppVersionAndBuildNumber":false}'
+              exit 0
+            fi
+          done
+          echo "Refresh the App Store profile for $BUNDLE_ID with Hotspot Configuration enabled." >&2
+          exit 1
+
+      - name: Archive and export the numbered Release IPA
+        script: |
+          set -eu
+          xcode-project build-ipa --project "$XCODE_PROJECT" --scheme "$XCODE_SCHEME" --config Release \
+            --archive-xcargs "CURRENT_PROJECT_VERSION=${PROJECT_BUILD_NUMBER:?}" \
+            --archive-flags=-onlyUsePackageVersionsFromResolvedFile \
+            --ipa-directory build/testflight
+
+      - name: Check the exported iPhone app before upload
+        script: |
+          set -eu
+          unpacked="$(mktemp -d)"
+          unzip -q build/testflight/*.ipa -d "$unpacked"
+          app="$unpacked/Payload/GolfCam-iOS.app"
+          codesign --verify --deep --strict "$app"
+          codesign -d --entitlements :- "$app" > "$unpacked/entitlements.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.networking.HotspotConfiguration' "$unpacked/entitlements.plist")" = true
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$PROJECT_BUILD_NUMBER"
+          test -f "$app/Frameworks/MobileVLCKit.framework/MobileVLCKit"
+          test -f "$app/PrivacyInfo.xcprivacy"
+
+    artifacts:
+      - '**/build/testflight/*.ipa'
+      - '**/*.xcarchive/dSYMs/*.dSYM'
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false  # External beta review
+        submit_to_app_store: false

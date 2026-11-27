@@ -108,4 +108,10 @@ After the first Xcode build, verify on the real iPhone:
 - linked sliders, frame stepping, speeds, impact sync, pinch zoom, split/maximise, and both orientations behave correctly;
 - display rotation is clockwise and upright in split and full-screen views.
 
-The app icon asset intentionally contains an Xcode placeholder slot. Add final 1024×1024 artwork before App Store distribution.
+## Internal TestFlight build
+
+Use the manual **GolfCam iOS Internal TestFlight** workflow on the iOS build branch. It builds the shared Release scheme with Xcode 26.2 and uses Codemagic's project build number for `CFBundleVersion`. If version 1.0 already has builds from another uploader, ensure the next project build number exceeds the highest uploaded number.
+
+In the Codemagic app's environment variables, create or reuse the group `golfcam-ios-signing`. Store a persistent RSA distribution certificate private key as the secret `CERTIFICATE_PRIVATE_KEY`. The existing `SportsMobileStudio` integration supplies App Store Connect authentication. The workflow uses the certificate key to reuse or create a distribution identity and fetch or create an App Store profile. If it reports a missing Hotspot entitlement, regenerate the profile for `com.golfcam.ios` with Hotspot Configuration enabled.
+
+After Apple processes the upload, open **Sports Mobile Studio → TestFlight**, complete any export compliance prompt, and add the build and your Apple Account to an internal testing group. Open the invitation in TestFlight on your iPhone, install GolfCam, select REST mode in Settings, and run the physical-device checks above.
