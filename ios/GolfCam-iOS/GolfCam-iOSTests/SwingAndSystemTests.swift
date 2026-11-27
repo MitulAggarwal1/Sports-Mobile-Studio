@@ -13,6 +13,38 @@ final class SwingAndSystemTests: XCTestCase {
         XCTAssertEqual(membership.roleURLs.dtl?.host, "10.0.0.1")
     }
 
+    func testAssignmentFollowsDeviceIdentityInEitherSlot() throws {
+        let face = GolfCamSystemMember(deviceId: "GC-AAAA", role: .face, baseURL: URL(string: "http://10.0.0.1:8080")!)
+        let dtl = GolfCamSystemMember(deviceId: "GC-BBBB", role: .dtl, baseURL: URL(string: "http://10.0.0.2:8080")!)
+        for (first, second) in [(face, dtl), (dtl, face)] {
+            var membership = GolfCamSystemMembership(camera1: first, camera2: second)
+            try membership.assign(faceDeviceID: dtl.deviceId)
+            XCTAssertEqual(membership.roleURLs, CameraURLs(face: dtl.baseURL, dtl: face.baseURL))
+            try membership.assign(faceDeviceID: face.deviceId)
+            XCTAssertEqual(membership, GolfCamSystemMembership(camera1: first, camera2: second))
+        }
+    }
+
+    func testInvalidAssignmentsLeaveMembershipIntact() {
+        let first = GolfCamSystemMember(deviceId: "GC-AAAA", role: .dtl, baseURL: URL(string: "http://10.0.0.1:8080")!)
+        let second = GolfCamSystemMember(deviceId: "GC-BBBB", role: .face, baseURL: URL(string: "http://10.0.0.2:8080")!)
+        let pair = GolfCamSystemMembership(camera1: first, camera2: second)
+        let cases = [
+            (GolfCamSystemMembership(), first.deviceId),
+            (GolfCamSystemMembership(camera1: first, camera2: nil), first.deviceId),
+            (GolfCamSystemMembership(camera1: nil, camera2: second), second.deviceId),
+            (GolfCamSystemMembership(camera1: first, camera2: first), first.deviceId),
+            (pair, "GC-UNKNOWN"),
+            (pair, "")
+        ]
+        for (original, faceID) in cases {
+            var membership = original
+            XCTAssertThrowsError(try membership.assign(faceDeviceID: faceID))
+            XCTAssertEqual(membership, original)
+        }
+    }
+
+    @MainActor
     func testSetupSSIDValidation() {
         XCTAssertEqual(AddGolfCamViewModel.deviceID(forSetupSSID: "GolfCam-Setup-ABCD1234"), "GC-ABCD1234")
         XCTAssertNil(AddGolfCamViewModel.deviceID(forSetupSSID: "Other-ABCD1234"))

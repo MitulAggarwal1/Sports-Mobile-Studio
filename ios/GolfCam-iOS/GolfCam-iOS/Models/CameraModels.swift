@@ -251,8 +251,10 @@ struct GolfCamSystemMembership: Codable, Equatable, Sendable {
         guard hasValidPair, members.contains(where: { $0.deviceId == faceDeviceID }) else {
             throw GolfCamError.provisioning("Choose one system camera as Face-On.")
         }
-        camera1?.role = camera1?.deviceId == faceDeviceID ? .face : .dtl
-        camera2?.role = camera2?.deviceId == faceDeviceID ? .face : .dtl
+        let firstRole: CameraRole = camera1?.deviceId == faceDeviceID ? .face : .dtl
+        let secondRole: CameraRole = camera2?.deviceId == faceDeviceID ? .face : .dtl
+        camera1?.role = firstRole
+        camera2?.role = secondRole
     }
 
     mutating func remove(deviceID: String) {
