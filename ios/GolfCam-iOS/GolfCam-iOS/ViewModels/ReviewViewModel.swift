@@ -116,14 +116,18 @@ final class ReviewViewModel: ObservableObject {
     }
 
     private func observe(_ player: AVPlayer, role: CameraRole) {
-        let token = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1 / 30, preferredTimescale: 600), queue: .main) { [weak self, weak player] time in
-            guard let self, let player else { return }
-            let current = time.seconds
-            if current.isFinite { self.positions[role] = current }
-            let duration = player.currentItem?.duration.seconds ?? 0
-            if duration.isFinite && duration > 0 { self.durations[role] = duration }
-            if player.timeControlStatus == .paused && self.facePlayer.timeControlStatus == .paused && self.dtlPlayer.timeControlStatus == .paused {
-                self.isPlaying = false
+        let token = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1 / 30, preferredTimescale: 600), queue: .main) { [weak self] time in
+            guard let self else { return }
+            // AVPlayer delivers this observer on the main queue.
+            MainActor.assumeIsolated {
+                let player = self.player(for: role)
+                let current = time.seconds
+                if current.isFinite { self.positions[role] = current }
+                let duration = player.currentItem?.duration.seconds ?? 0
+                if duration.isFinite && duration > 0 { self.durations[role] = duration }
+                if player.timeControlStatus == .paused && self.facePlayer.timeControlStatus == .paused && self.dtlPlayer.timeControlStatus == .paused {
+                    self.isPlaying = false
+                }
             }
         }
         observers.append((player, token))

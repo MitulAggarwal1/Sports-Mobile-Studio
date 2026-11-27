@@ -5,6 +5,8 @@ import UIKit
 enum ReviewExportMode: Sendable { case original, annotated }
 
 actor ReviewVideoExporter {
+    private var activeExports: [URL: AVAssetExportSession] = [:]
+
     func export(
         session: GolfSession,
         annotations: [VideoAnnotation],
@@ -30,8 +32,8 @@ actor ReviewVideoExporter {
             let source: URL
             if mode == .annotated {
                 source = FileManager.default.temporaryDirectory.appending(path: "GolfCam-\(UUID().uuidString).mp4")
-                try await render(input: localInput, output: source, annotations: annotations.filter { $0.role == item.0 })
                 temporary.append(source)
+                try await render(input: localInput, output: source, annotations: annotations.filter { $0.role == item.0 })
             } else {
                 source = localInput
             }
@@ -50,7 +52,7 @@ actor ReviewVideoExporter {
     }
 
     private func saveToPhotos(_ url: URL) async throws {
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             PHPhotoLibrary.shared().performChanges {
                 PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
             } completionHandler: { saved, error in
@@ -103,17 +105,26 @@ actor ReviewVideoExporter {
         exporter.outputFileType = .mp4
         exporter.shouldOptimizeForNetworkUse = true
         exporter.videoComposition = videoComposition
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                exporter.exportAsynchronously {
-                    switch exporter.status {
-                    case .completed: continuation.resume()
-                    case .cancelled: continuation.resume(throwing: CancellationError())
-                    default: continuation.resume(throwing: exporter.error ?? DraftError("Annotated video export failed."))
-                    }
-                }
+        activeExports[output] = exporter
+        defer { activeExports.removeValue(forKey: output) }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (finished: CheckedContinuation<Void, Never>) in
+                guard !Task.isCancelled else { finished.resume(); return }
+                exporter.exportAsynchronously { finished.resume() }
             }
-        } onCancel: { exporter.cancelExport() }
+        } onCancel: {
+            Task { await self.cancelExport(at: output) }
+        }
+        try Task.checkCancellation()
+        switch exporter.status {
+        case .completed: return
+        case .cancelled: throw CancellationError()
+        default: throw exporter.error ?? DraftError("Annotated video export failed.")
+        }
+    }
+
+    private func cancelExport(at output: URL) {
+        activeExports[output]?.cancelExport()
     }
 
     private func annotationLayer(_ annotations: [VideoAnnotation], size: CGSize) -> CALayer {

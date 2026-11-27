@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import os
 import Darwin
 
 struct ActiveSubnet: Equatable, Sendable {
@@ -65,12 +66,14 @@ struct NetworkPortProbe: PortProbing {
     func isOpen(host: String, port: UInt16) async -> Bool {
         await withCheckedContinuation { continuation in
             let connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-            let lock = NSLock()
-            var completed = false
+            let completed = OSAllocatedUnfairLock(initialState: false)
             let finish: @Sendable (Bool) -> Void = { result in
-                lock.lock(); defer { lock.unlock() }
-                guard !completed else { return }
-                completed = true
+                let first = completed.withLock { completed in
+                    if completed { return false }
+                    completed = true
+                    return true
+                }
+                guard first else { return }
                 connection.cancel()
                 continuation.resume(returning: result)
             }
@@ -207,7 +210,7 @@ actor CameraDiscovery {
         let candidates = subnet.candidates().compactMap { URL(string: "http://\($0):8080") }
         for batchStart in stride(from: 0, to: candidates.count, by: concurrency) {
             let batch = Array(candidates[batchStart..<min(candidates.count, batchStart + concurrency)])
-            if let match = await withTaskGroup(of: GolfCamSystemMember?.self, returning: GolfCamSystemMember?.self) { group in
+            let match = await withTaskGroup(of: GolfCamSystemMember?.self, returning: GolfCamSystemMember?.self) { group in
                 for url in batch {
                     group.addTask {
                         guard await self.portProbe.isOpen(host: url.host ?? "", port: 8080),
@@ -218,7 +221,8 @@ actor CameraDiscovery {
                 }
                 for await value in group { if let value { group.cancelAll(); return value } }
                 return nil
-            } { return match }
+            }
+            if let match { return match }
         }
         return nil
     }

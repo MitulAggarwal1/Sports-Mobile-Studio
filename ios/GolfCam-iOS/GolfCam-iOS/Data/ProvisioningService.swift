@@ -212,7 +212,7 @@ final class AddGolfCamViewModel: ObservableObject {
     private static func join(ssid: String) async throws {
         let configuration = NEHotspotConfiguration(ssid: ssid, passphrase: developmentSetupPassword, isWEP: false)
         configuration.joinOnce = true
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             NEHotspotConfigurationManager.shared.apply(configuration) { error in
                 if let hotspot = error as NSError?,
                    hotspot.domain == NEHotspotConfigurationErrorDomain,

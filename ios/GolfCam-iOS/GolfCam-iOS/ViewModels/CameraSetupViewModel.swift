@@ -124,7 +124,7 @@ final class CameraSetupViewModel: ObservableObject {
             } catch is CancellationError {
                 return
             } catch {
-                update(role) { $0.loading = false; $0.error = setupMessage(error) }
+                update(role) { $0.loading = false; $0.error = self.setupMessage(error) }
             }
         }
     }
@@ -168,7 +168,7 @@ final class CameraSetupViewModel: ObservableObject {
                     $0.confirmation = "Settings saved"
                 }
             } catch {
-                update(role) { $0.saving = false; $0.error = setupMessage(error) }
+                update(role) { $0.saving = false; $0.error = self.setupMessage(error) }
             }
         }
     }

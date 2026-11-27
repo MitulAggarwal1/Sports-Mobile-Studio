@@ -26,6 +26,7 @@ struct PostStopSwingView: View {
                                     item.candidate.endSeconds, item.candidate.peakMotionSeconds, item.candidate.score))
                             .foregroundStyle(.secondary)
                         CandidatePairPlayer(preview: item)
+                            .id(item.candidateIndex)
                         HStack {
                             Button("Previous Candidate", action: onPrevious).disabled(!review.hasPrevious)
                             Spacer()
@@ -91,15 +92,33 @@ private struct CandidatePairPlayer: View {
         syncTask = Task { @MainActor in
             while !Task.isCancelled, playing {
                 let canonical = preview.faceOn.recordingStartedAtSeconds + face.currentTime().seconds
-                if canonical >= preview.canonicalEndSeconds { seekToStart(); face.play(); dtl.play() }
-                let expected = canonical - preview.dtl.recordingStartedAtSeconds
-                if abs(dtl.currentTime().seconds - expected) > 0.08 {
-                    dtl.seek(to: CMTime(seconds: expected, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                if canonical >= preview.canonicalEndSeconds {
+                    face.pause()
+                    dtl.pause()
+                    _ = await face.seek(to: CMTime(seconds: preview.faceOn.startSeconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                    guard !Task.isCancelled else { return }
+                    _ = await dtl.seek(to: CMTime(seconds: preview.dtl.startSeconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                    guard !Task.isCancelled else { return }
+                    face.play()
+                    dtl.play()
+                } else {
+                    let expected = canonical - preview.dtl.recordingStartedAtSeconds
+                    if abs(dtl.currentTime().seconds - expected) > 0.08 {
+                        _ = await dtl.seek(to: CMTime(seconds: expected, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                    }
                 }
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }
     }
 
-    private func pause() { playing = false; syncTask?.cancel(); face.pause(); dtl.pause() }
+    private func pause() {
+        playing = false
+        syncTask?.cancel()
+        syncTask = nil
+        face.pause()
+        dtl.pause()
+        face.currentItem?.cancelPendingSeeks()
+        dtl.currentItem?.cancelPendingSeeks()
+    }
 }
