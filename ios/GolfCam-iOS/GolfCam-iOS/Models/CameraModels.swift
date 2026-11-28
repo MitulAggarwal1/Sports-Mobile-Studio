@@ -133,7 +133,37 @@ struct LocalCapture: Identifiable, Equatable, Sendable {
     let dtlBytes: Int64
     let session: GolfSession
 
+    var savedSwing: SavedSwing?
+
     var totalBytes: Int64 { faceBytes + dtlBytes }
+}
+
+struct SavedSwing: Codable, Equatable, Sendable {
+    let faceFile: String
+    let dtlFile: String
+    let faceStart: Double?
+    let dtlStart: Double?
+    let duration: Double
+    let originalDuration: Double
+
+    func session(for raw: GolfSession) -> GolfSession? {
+        let directory = raw.faceVideoURL.deletingLastPathComponent().appendingPathComponent("processed")
+        guard [faceFile, dtlFile].allSatisfy({ !$0.contains("/") && $0.hasSuffix(".mp4") }) else { return nil }
+        let face = directory.appendingPathComponent(faceFile)
+        let dtl = directory.appendingPathComponent(dtlFile)
+        guard FileManager.default.fileExists(atPath: face.path), FileManager.default.fileExists(atPath: dtl.path) else { return nil }
+        return GolfSession(id: faceFile, faceVideoURL: face, dtlVideoURL: dtl, fps: raw.fps,
+                           faceRecordingStartedAtSeconds: faceStart, dtlRecordingStartedAtSeconds: dtlStart)
+    }
+}
+
+struct ReviewMedia: Equatable, Sendable {
+    let raw: GolfSession
+    var swing: GolfSession?
+    var swingDuration: Double?
+    var originalDuration: Double?
+
+    func session(showSwing: Bool) -> GolfSession { showSwing ? swing ?? raw : raw }
 }
 
 enum OperatingMode: String, CaseIterable, Codable, Sendable {

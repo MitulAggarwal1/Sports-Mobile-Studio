@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @State private var draft: GolfCamSettings
     @State private var showCameraSetup = false
+    let verified: CameraURLs
     let membership: GolfCamSystemMembership
     let testResults: [CameraRole: String]
     let swingLab: SwingDetectionLabController
@@ -15,6 +16,7 @@ struct SettingsView: View {
     init(
         settings: GolfCamSettings,
         membership: GolfCamSystemMembership,
+        verified: CameraURLs,
         testResults: [CameraRole: String],
         swingLab: SwingDetectionLabController,
         onManageSystem: @escaping () -> Void,
@@ -24,6 +26,7 @@ struct SettingsView: View {
         onDone: @escaping () -> Void
     ) {
         _draft = State(initialValue: settings)
+        self.verified = verified
         self.membership = membership
         self.testResults = testResults
         self.swingLab = swingLab
@@ -51,22 +54,24 @@ struct SettingsView: View {
                         ForEach(membership.members) { member in
                             VStack(alignment: .leading) {
                                 Text(member.role?.title ?? "Unassigned camera")
-                                Text("\(member.deviceId) • \(member.baseURL.absoluteString)").font(.caption).foregroundStyle(.secondary)
+                                Text("\(member.deviceId) • Last saved: \(member.baseURL.absoluteString)").font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
                     Button(membership.members.isEmpty ? "Add GolfCam System" : "Manage saved cameras", action: onManageSystem)
                 }
                 Section("Face-On camera") {
-                    TextField("Base URL", text: $draft.faceURL).textInputAutocapitalization(.never).keyboardType(.URL)
+                    addressNote(.face)
+                    TextField("Saved fallback URL", text: $draft.faceURL).textInputAutocapitalization(.never).keyboardType(.URL)
                     rotationPicker(role: .face)
-                    Button("Test REST Camera") { onSave(draft); onTest(.face) }
+                    Button("Test saved URL") { onSave(draft); onTest(.face) }
                     if let result = testResults[.face] { Text(result).font(.footnote).foregroundStyle(.secondary) }
                 }
                 Section("Down-the-Line camera") {
-                    TextField("Base URL", text: $draft.dtlURL).textInputAutocapitalization(.never).keyboardType(.URL)
+                    addressNote(.dtl)
+                    TextField("Saved fallback URL", text: $draft.dtlURL).textInputAutocapitalization(.never).keyboardType(.URL)
                     rotationPicker(role: .dtl)
-                    Button("Test REST Camera") { onSave(draft); onTest(.dtl) }
+                    Button("Test saved URL") { onSave(draft); onTest(.dtl) }
                     if let result = testResults[.dtl] { Text(result).font(.footnote).foregroundStyle(.secondary) }
                 }
                 if draft.operatingMode == .rest {
@@ -96,7 +101,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showCameraSetup) { CameraSetupView(settings: draft) }
+            .sheet(isPresented: $showCameraSetup) { CameraSetupView(settings: setupSettings) }
             .navigationTitle("Settings")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
@@ -106,6 +111,20 @@ struct SettingsView: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    private var setupSettings: GolfCamSettings {
+        var current = draft
+        if let face = verified.face { current.faceURL = face.absoluteString }
+        if let dtl = verified.dtl { current.dtlURL = dtl.absoluteString }
+        return current
+    }
+
+    private func addressNote(_ role: CameraRole) -> some View {
+        VStack(alignment: .leading) {
+            Text(verified[role].map { "Last verified by scan: " + $0.absoluteString } ?? "No address verified by this scan")
+            Text("Saved fallback address").foregroundStyle(.secondary)
+        }.font(.footnote)
     }
 
     private func rotationPicker(role: CameraRole) -> some View {

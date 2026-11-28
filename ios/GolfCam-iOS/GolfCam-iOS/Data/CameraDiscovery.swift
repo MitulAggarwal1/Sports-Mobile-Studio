@@ -96,7 +96,7 @@ enum DiscoveryPhase: Equatable, Sendable {
     case checkingCached
     case checkingConfigured
     case determiningNetwork
-    case scanning(current: Int, total: Int)
+    case scanning(subnet: String, current: Int, total: Int)
     case found(CameraRole)
     case complete
 
@@ -105,7 +105,7 @@ enum DiscoveryPhase: Equatable, Sendable {
         case .checkingCached: return "Checking cached cameras"
         case .checkingConfigured: return "Checking configured URLs"
         case .determiningNetwork: return "Determining network"
-        case .scanning(let current, let total): return "Scanning \(current)/\(total)"
+        case .scanning(let subnet, let current, let total): return "Scanning \(subnet) · \(current)/\(total)"
         case .found(.face): return "Face-On found"
         case .found(.dtl): return "DTL found"
         case .complete: return "Camera scan complete"
@@ -183,7 +183,7 @@ actor CameraDiscovery {
             }
             scanned += batch.count
             matches += openHosts.count
-            await progress(.scanning(current: scanned, total: candidates.count))
+            await progress(.scanning(subnet: subnet.cidr, current: scanned, total: candidates.count))
             let scanURLs = openHosts.compactMap { URL(string: "http://\($0):8080") }
             for url in scanURLs {
                 guard let unit = await identify(url: url) else { continue }

@@ -3,6 +3,8 @@ import SwiftUI
 struct CameraSetupView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model: CameraSetupViewModel
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var confirmDiscard = false
 
     init(settings: GolfCamSettings) {
@@ -12,9 +14,10 @@ struct CameraSetupView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 16) { cards }
-                    VStack(spacing: 16) { cards }
+                Group {
+                    if sizeClass == .regular && !typeSize.isAccessibilitySize {
+                        HStack(alignment: .top, spacing: 16) { cards }
+                    } else { VStack(spacing: 16) { cards } }
                 }
                 .padding()
             }

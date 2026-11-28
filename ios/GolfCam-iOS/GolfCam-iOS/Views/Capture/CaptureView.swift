@@ -45,7 +45,7 @@ struct CaptureView: View {
                     Button(action: onAddGolfCam) {
                         Label("Add GolfCam System", systemImage: "plus.circle").frame(maxWidth: .infinity).padding(.vertical, 8)
                     }.buttonStyle(.bordered)
-                    HStack {
+                    VStack(spacing: 8) {
                         Button(action: onAlign) { Label("Align cameras", systemImage: "viewfinder").frame(maxWidth: .infinity).padding(.vertical, 14) }
                             .buttonStyle(.bordered).disabled(scanning)
                         PrimaryActionButton(

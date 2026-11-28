@@ -1,8 +1,39 @@
 import SwiftUI
 
 struct ReviewView: View {
+    let media: ReviewMedia
+    let onDone: () -> Void
+    @State private var showSwing: Bool
+    @State private var rawAnnotations: [VideoAnnotation] = []
+    @State private var swingAnnotations: [VideoAnnotation] = []
+
+    init(media: ReviewMedia, onDone: @escaping () -> Void) {
+        self.media = media
+        self.onDone = onDone
+        _showSwing = State(initialValue: media.swing != nil)
+    }
+
+    var body: some View {
+        let session = media.session(showSwing: showSwing)
+        ReviewPlayback(session: session, annotations: showSwing ? $swingAnnotations : $rawAnnotations,
+                       title: showSwing ? "Detected swing" : "Raw recording",
+                       duration: showSwing ? media.swingDuration : media.originalDuration,
+                       originalDuration: showSwing ? media.originalDuration : nil,
+                       switchTitle: media.swing == nil ? nil : (showSwing ? "Review raw recording" : "Review detected swing"),
+                       onSwitch: { showSwing.toggle() }, onDone: onDone)
+            .id(showSwing)
+    }
+}
+
+private struct ReviewPlayback: View {
     @StateObject private var model: ReviewViewModel
-    @State private var annotations: [VideoAnnotation] = []
+    @Binding var annotations: [VideoAnnotation]
+    let title: String
+    let duration: Double?
+    let originalDuration: Double?
+    let switchTitle: String?
+    let onSwitch: () -> Void
+    @State private var transportOptions = false
     @State private var annotationToolsVisible = false
     @State private var drawingTool: AnnotationKind?
     @State private var drawingColor = RGBAColor.yellow
@@ -12,43 +43,76 @@ struct ReviewView: View {
     private let exporter = ReviewVideoExporter()
     let onDone: () -> Void
 
-    init(session: GolfSession, onDone: @escaping () -> Void) {
+    init(session: GolfSession, annotations: Binding<[VideoAnnotation]>, title: String, duration: Double?,
+         originalDuration: Double?, switchTitle: String?, onSwitch: @escaping () -> Void, onDone: @escaping () -> Void) {
+        self._annotations = annotations
+        self.title = title
+        self.duration = duration
+        self.originalDuration = originalDuration
+        self.switchTitle = switchTitle
+        self.onSwitch = onSwitch
         _model = StateObject(wrappedValue: ReviewViewModel(session: session))
         self.onDone = onDone
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 0) {
-                GolfCamHeader(
-                    title: "Swing Review",
-                    leading: { model.pause(); onDone() },
-                    trailing: AnyView(
-                        Button {
-                            model.maximised = nil
-                        } label: {
-                            Label("Split view", systemImage: "rectangle.split.2x1")
-                        }.opacity(model.maximised == nil ? 0 : 1)
-                    )
-                )
-                if let role = model.maximised {
-                    PlayerPanel(role: role, model: model, compact: false, annotations: annotations, drawingTool: drawingTool, drawingColor: drawingColor, onAnnotation: { annotations.append($0) })
-                } else {
-                    Group {
-                        if geometry.size.height > geometry.size.width {
-                            VStack(spacing: 1) { playerPanels(compact: true) }
-                        } else {
-                            HStack(spacing: 1) { playerPanels(compact: geometry.size.width < 650) }
-                        }
+        VStack(spacing: 0) {
+            HStack {
+                Button { model.pause(); onDone() } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
+                    .accessibilityLabel("Back")
+                VStack(alignment: .leading) {
+                    Text(title).font(.headline)
+                    if let value = duration ?? model.durations[.face], value > 0 {
+                        Text("\(value, specifier: "%.2f") s").font(.caption).monospacedDigit()
                     }
                 }
-                if annotationToolsVisible {
-                    AnnotationToolbar(tool: $drawingTool, color: $drawingColor, hasAnnotations: !annotations.isEmpty, onUndo: { _ = annotations.popLast() }, onClear: { annotations.removeAll() }, onResetZoom: model.resetViewport)
+                Spacer()
+                if let switchTitle {
+                    Menu {
+                        Button(switchTitle) { model.pause(); onSwitch() }
+                        if let originalDuration { Text("Raw recording · \(originalDuration, specifier: "%.2f") s") }
+                    } label: { Label("Source", systemImage: "rectangle.stack").fixedSize() }
                 }
-                ReviewTransport(model: model, compact: geometry.size.height < 500, annotationToolsVisible: annotationToolsVisible, onAnnotate: { annotationToolsVisible.toggle(); if !annotationToolsVisible { drawingTool = nil } }, onSave: export)
+            }.padding(.horizontal, 8)
+            if let role = model.maximised {
+                panel(role)
+            } else {
+                HStack(spacing: 2) { panel(.face); panel(.dtl) }
             }
+            if annotationToolsVisible {
+                AnnotationToolbar(tool: $drawingTool, color: $drawingColor, hasAnnotations: !annotations.isEmpty, onUndo: { _ = annotations.popLast() }, onClear: { annotations.removeAll() }, onResetZoom: model.resetViewport)
+            }
+            ReviewTransport(model: model, options: { transportOptions = true })
         }
         .background(Color.black.ignoresSafeArea())
+        .sheet(isPresented: $transportOptions) {
+            NavigationStack {
+                Form {
+                    Section("Playback") {
+                        Toggle("Linked sliders", isOn: $model.linked)
+                        ForEach(CameraRole.allCases) { role in
+                            Button("Mark \(role.shortTitle) impact") { model.markImpact(role) }
+                        }
+                        Button("Sync impacts") { model.synchronize() }
+                            .disabled(model.impactMarkers.count < 2)
+                    }
+                    Section("Editing") {
+                        Button(annotationToolsVisible ? "Finish annotation" : "Annotate") {
+                            annotationToolsVisible.toggle()
+                            if !annotationToolsVisible { drawingTool = nil }
+                            transportOptions = false
+                        }
+                        Button("Reset zoom", action: model.resetViewport)
+                    }
+                    Section("Save to Photos") {
+                        Button("Save both videos") { transportOptions = false; export(.original) }
+                        Button("Save annotated copies") { transportOptions = false; export(.annotated) }
+                    }
+                }
+                .navigationTitle("Review controls").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { transportOptions = false } }
+            }.presentationDetents([.medium, .large])
+        }
         .onDisappear { model.pause() }
         .alert("GolfCam export", isPresented: Binding(get: { exportMessage != nil }, set: { if !$0 { exportMessage = nil } })) {
             Button("OK") { exportMessage = nil }
@@ -60,9 +124,9 @@ struct ReviewView: View {
         }
     }
 
-    @ViewBuilder private func playerPanels(compact: Bool) -> some View {
-        PlayerPanel(role: .face, model: model, compact: compact, annotations: annotations, drawingTool: drawingTool, drawingColor: drawingColor, onAnnotation: { annotations.append($0) })
-        PlayerPanel(role: .dtl, model: model, compact: compact, annotations: annotations, drawingTool: drawingTool, drawingColor: drawingColor, onAnnotation: { annotations.append($0) })
+    private func panel(_ role: CameraRole) -> some View {
+        PlayerPanel(role: role, model: model, annotations: annotations, drawingTool: drawingTool,
+                    drawingColor: drawingColor, onAnnotation: { annotations.append($0) })
     }
 
     private func export(_ mode: ReviewExportMode) {
@@ -81,16 +145,16 @@ struct ReviewView: View {
 }
 
 private struct PlayerPanel: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let role: CameraRole
     @ObservedObject var model: ReviewViewModel
-    let compact: Bool
     let annotations: [VideoAnnotation]
     let drawingTool: AnnotationKind?
     let drawingColor: RGBAColor
     let onAnnotation: (VideoAnnotation) -> Void
 
     var body: some View {
-        VStack(spacing: compact ? 4 : 8) {
+        VStack(spacing: 2) {
             ZStack(alignment: .top) {
                 UprightPlayerSurface(
                     player: model.player(for: role),
@@ -102,29 +166,24 @@ private struct PlayerPanel: View {
                 )
                 VideoAnnotationLayer(role: role, zoom: model.zoom[role] ?? 1, pan: model.pan[role] ?? .zero, annotations: annotations, tool: drawingTool, color: drawingColor, onAdded: onAnnotation)
                 HStack {
-                    Text(role.title).font(.caption.bold()).padding(.horizontal, 9).padding(.vertical, 5).background(.black.opacity(0.65), in: .capsule)
+                    Text(role.shortTitle).font(.caption.bold()).padding(.horizontal, 9).padding(.vertical, 5).background(.black.opacity(0.65), in: .capsule)
                     Spacer()
-                    Button { model.maximised = role } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                        .padding(8).background(.black.opacity(0.65), in: .circle)
-                        .accessibilityLabel("Maximise \(role.title)")
+                    Button { model.maximised = model.maximised == nil ? role : nil } label: {
+                        Image(systemName: model.maximised == nil ? "arrow.up.left.and.arrow.down.right" : "rectangle.split.2x1")
+                            .frame(width: 44, height: 44)
+                    }
+                        .background(.black.opacity(0.65), in: .circle)
+                        .accessibilityLabel(model.maximised == nil ? "Expand \(role.title)" : "Show both angles")
                 }.padding(8)
             }
             Slider(
                 value: Binding(get: { model.positions[role] ?? 0 }, set: { model.seek(role: role, seconds: $0) }),
                 in: 0...max(0.01, model.durations[role] ?? 0.01)
-            ).tint(GolfCamStyle.green).padding(.horizontal, 8)
-            HStack {
+            ).accessibilityLabel("\(role.title) position").tint(GolfCamStyle.green).padding(.horizontal, 8)
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout())
+            layout {
                 Text(time(model.positions[role] ?? 0)).monospacedDigit()
-                Spacer()
-                if compact {
-                    Button { model.markImpact(role) } label: { Image(systemName: "scope") }
-                        .accessibilityLabel(model.impactMarkers[role] == nil ? "Set impact" : "Impact set")
-                } else {
-                    Button { model.markImpact(role) } label: {
-                        Label(model.impactMarkers[role] == nil ? "Impact" : "Impact set", systemImage: "scope")
-                    }
-                }
-                Spacer()
+                if !typeSize.isAccessibilitySize { Spacer() }
                 Text(time(model.durations[role] ?? 0)).monospacedDigit()
             }.font(.caption).padding(.horizontal, 8)
         }
@@ -139,39 +198,27 @@ private struct PlayerPanel: View {
 
 private struct ReviewTransport: View {
     @ObservedObject var model: ReviewViewModel
-    let compact: Bool
-    let annotationToolsVisible: Bool
-    let onAnnotate: () -> Void
-    let onSave: (ReviewExportMode) -> Void
+    let options: () -> Void
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: compact ? 12 : 22) {
-                Button { model.restart() } label: { Label("Start", systemImage: "backward.end.fill") }
-                Button { model.step(-1) } label: { Label("Previous frame", systemImage: "backward.frame.fill") }.labelStyle(.iconOnly)
-                Button { model.togglePlayback() } label: {
-                    Image(systemName: model.isPlaying ? "pause.fill" : "play.fill").font(.title2).frame(width: 38)
-                }.accessibilityLabel(model.isPlaying ? "Pause both" : "Play both")
-                Button { model.step(1) } label: { Label("Next frame", systemImage: "forward.frame.fill") }.labelStyle(.iconOnly)
-                Menu {
-                    ForEach([0.25, 0.5, 1.0], id: \.self) { speed in
-                        Button("\(speed, specifier: "%g")×") { model.setRate(Float(speed)) }
-                    }
-                } label: { Text("\(Double(model.playbackRate), specifier: "%g")×").monospacedDigit() }
-            }
-            HStack(spacing: 18) {
-                Toggle("Linked sliders", isOn: $model.linked).toggleStyle(.switch)
-                Button("Sync impacts") { model.synchronize() }
-                    .disabled(model.impactMarkers[.face] == nil || model.impactMarkers[.dtl] == nil)
-                Button("Reset zoom", action: model.resetViewport)
-                Button(annotationToolsVisible ? "Done drawing" : "Annotate", action: onAnnotate)
-                Menu("Save") {
-                    Button("Save originals") { onSave(.original) }
-                    Button("Save annotated copies") { onSave(.annotated) }
+        HStack(spacing: 0) {
+            control("Start", "backward.end.fill", model.restart)
+            control("Previous frame", "backward.frame.fill") { model.step(-1) }
+            control(model.isPlaying ? "Pause" : "Play", model.isPlaying ? "pause.fill" : "play.fill", model.togglePlayback)
+            control("Next frame", "forward.frame.fill") { model.step(1) }
+            Menu {
+                ForEach([0.25, 0.5, 1.0], id: \.self) { speed in
+                    Button("\(speed, specifier: "%g")×") { model.setRate(Float(speed)) }
                 }
-            }.font(.subheadline)
-        }
-        .padding(.horizontal).padding(.vertical, compact ? 6 : 10)
-        .background(.ultraThinMaterial)
+            } label: {
+                Text("\(Double(model.playbackRate), specifier: "%g")×").fixedSize().frame(minWidth: 44, minHeight: 44)
+            }.accessibilityLabel("Playback speed")
+            control("Review controls", "slider.horizontal.3", options)
+        }.frame(maxWidth: .infinity).background(.ultraThinMaterial)
+    }
+
+    private func control(_ title: String, _ image: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: image).frame(minWidth: 44, minHeight: 44) }
+            .accessibilityLabel(title)
     }
 }

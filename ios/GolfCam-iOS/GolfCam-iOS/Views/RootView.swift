@@ -15,11 +15,11 @@ struct RootView: View {
             case .working(let cameras, let stage, let detail):
                 RecordingView(cameras: cameras, stage: stage, secondsRemaining: nil, detail: detail)
             case .review(let session):
-                ReviewView(session: session, onDone: viewModel.leaveReview)
+                ReviewView(media: session, onDone: viewModel.leaveReview)
             case .swingSelection(_, _, let detection, let review, let error):
                 PostStopSwingView(detection: detection, review: review, error: error, onUse: viewModel.useCandidate,
                                   onPrevious: viewModel.previousCandidate, onNext: viewModel.nextCandidate,
-                                  onRetry: viewModel.retryPostStopDetection, onRaw: viewModel.reviewRawCapture)
+                                  onRetry: viewModel.retryPostStopDetection, onRaw: viewModel.reviewRawCapture, onDone: viewModel.scan)
             case .error(let message):
                 ErrorView(message: message, retry: viewModel.scan)
             }
@@ -29,6 +29,7 @@ struct RootView: View {
             SettingsView(
                 settings: viewModel.settings,
                 membership: viewModel.systemMembership,
+                verified: viewModel.activeURLs,
                 testResults: viewModel.testResults,
                 swingLab: viewModel.swingLab,
                 onManageSystem: viewModel.openSystemManagement,
@@ -42,7 +43,7 @@ struct RootView: View {
             VideoBankView(captures: viewModel.captures, onRefresh: viewModel.refreshBank, onOpen: viewModel.open)
         }
         .fullScreenCover(isPresented: $viewModel.showAlignment) {
-            CameraAlignmentView(settings: viewModel.settings)
+            CameraAlignmentView(addresses: viewModel.activeURLs, settings: viewModel.settings)
         }
         .sheet(isPresented: $viewModel.showAddGolfCam, onDismiss: viewModel.finishAddGolfCam) {
             AddGolfCamView(viewModel: viewModel.makeAddGolfCamViewModel())

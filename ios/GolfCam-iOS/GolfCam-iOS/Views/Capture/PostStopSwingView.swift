@@ -10,11 +10,16 @@ struct PostStopSwingView: View {
     let onNext: () -> Void
     let onRetry: () -> Void
     let onRaw: () -> Void
+    let onDone: () -> Void
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    Text("Review detected swings").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                    if let detection {
+                        Text("Raw recording · \(detection.sourceDurationSeconds, specifier: "%.2f") s").foregroundStyle(.secondary)
+                    }
                     if let error { Text(error).foregroundStyle(.red) }
                     if detection == nil {
                         ContentUnavailableView("Detection failed", systemImage: "waveform.path.ecg.rectangle", description: Text("The raw recordings are safe."))
@@ -25,23 +30,25 @@ struct PostStopSwingView: View {
                         Text(String(format: "%.2f–%.2f s  •  peak %.2f s  •  score %.2f", item.candidate.startSeconds,
                                     item.candidate.endSeconds, item.candidate.peakMotionSeconds, item.candidate.score))
                             .foregroundStyle(.secondary)
+                        Text("Detected swing · \(item.canonicalEndSeconds - item.canonicalStartSeconds, specifier: "%.2f") s").font(.headline)
                         CandidatePairPlayer(preview: item)
                             .id(item.candidateIndex)
                         HStack {
-                            Button("Previous Candidate", action: onPrevious).disabled(!review.hasPrevious)
+                            Button("Previous", action: onPrevious).disabled(!review.hasPrevious)
                             Spacer()
-                            Button("Next Candidate", action: onNext).disabled(!review.hasNext)
+                            Button("Next", action: onNext).disabled(!review.hasNext)
                         }
                         PrimaryActionButton(title: "Use this swing", systemImage: "scissors", enabled: true) { onUse(item.candidateIndex) }
                     }
-                    HStack {
+                    VStack(alignment: .leading) {
                         Button("Review raw recording", action: onRaw).buttonStyle(.bordered)
                         Button("Retry detection", action: onRetry).buttonStyle(.bordered)
+                        Button("Return to camera setup", action: onDone).buttonStyle(.bordered)
                     }
                 }
                 .padding().frame(maxWidth: 800).frame(maxWidth: .infinity)
             }
-            .navigationTitle("Review detected swing")
+            .toolbar(.hidden, for: .navigationBar)
         }
         .preferredColorScheme(.dark)
     }

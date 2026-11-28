@@ -25,8 +25,11 @@ struct VideoBankView: View {
                                 Image(systemName: "play.rectangle.fill").font(.title).foregroundStyle(GolfCamStyle.green)
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(capture.capturedAt.formatted(date: .abbreviated, time: .shortened)).font(.headline)
-                                    Text("Face + DTL • \(ByteCountFormatter.string(fromByteCount: capture.totalBytes, countStyle: .file))")
+                                    Text("Raw recording • Face + DTL • \(ByteCountFormatter.string(fromByteCount: capture.totalBytes, countStyle: .file))")
                                         .font(.caption).foregroundStyle(.secondary)
+                                    if let saved = capture.savedSwing {
+                                        Text("Detected swing · \(saved.duration, specifier: "%.2f") s").font(.caption)
+                                    }
                                     Text(capture.id).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
                                 }
                                 Spacer()

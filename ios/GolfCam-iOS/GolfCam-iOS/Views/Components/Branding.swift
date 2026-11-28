@@ -39,7 +39,11 @@ struct CameraStatusCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(camera.role.title).font(.headline)
                 Text(camera.hostname).font(.caption).foregroundStyle(.secondary)
-                Text(camera.baseURL.absoluteString).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                if camera.healthy {
+                    Text(camera.baseURL.absoluteString).font(.caption2).foregroundStyle(.secondary)
+                } else {
+                    Text("No verified address").font(.caption2).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 4) {
@@ -68,6 +72,7 @@ struct PrimaryActionButton: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(GolfCamStyle.green)
+        .foregroundStyle(.black)
         .disabled(!enabled)
     }
 }

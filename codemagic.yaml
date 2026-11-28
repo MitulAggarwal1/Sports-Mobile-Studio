@@ -74,6 +74,15 @@ workflows:
         XCODE_SCHEME: GolfCam-iOS
 
     scripts:
+      - name: Check the next TestFlight build number
+        script: |
+          set -euo pipefail
+          [[ "$PROJECT_BUILD_NUMBER" =~ ^[1-9][0-9]*$ && "$PROJECT_BUILD_NUMBER" -gt 7 ]]
+          app_id=$(app-store-connect apps list --bundle-id-identifier "$BUNDLE_ID" --json |
+            jq -ser --arg id "$BUNDLE_ID" 'if length == 1 and (.[0] | length) == 1 and .[0][0].attributes.bundleId == $id then .[0][0].id else error("Expected one matching App Store Connect app") end')
+          app-store-connect apps builds "$app_id" --build-version-number "$PROJECT_BUILD_NUMBER" --json |
+            jq -se 'if . == [[]] then true else error("Expected an empty build list for the proposed number") end'
+
       - name: Fetch or create distribution signing assets
         script: |
           set -eu

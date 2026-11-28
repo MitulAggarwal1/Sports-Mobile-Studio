@@ -7,7 +7,7 @@ enum AppState: Equatable {
     case recording(cameras: [CameraUnit], elapsedSeconds: Int)
     case working(cameras: [CameraUnit], stage: CaptureStage, detail: String)
     case swingSelection(cameras: [CameraUnit], raw: GolfSession, detection: SwingDetectionResult?, review: PostStopCandidateReview?, error: String?)
-    case review(GolfSession)
+    case review(ReviewMedia)
     case error(String)
 }
 
@@ -28,7 +28,7 @@ final class AppViewModel: ObservableObject {
     private let client: CameraHTTPClient
     private let discovery: CameraDiscovery
     private let captureBank: CaptureBank
-    private var activeURLs = CameraURLs()
+    private(set) var activeURLs = CameraURLs()
     private var discoveryTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
     private var countdownTask: Task<Void, Never>?
@@ -58,10 +58,14 @@ final class AppViewModel: ObservableObject {
         countdownTask?.cancel()
     }
 
+    private var candidateSelection: AppState?
+
     func start() { if discoveryTask == nil { scan() } }
 
     func scan() {
         guard discoveryTask == nil else { return }
+        activeURLs = CameraURLs()
+        testResults = [:]
         discoveryTask = Task { [weak self] in
             guard let self else { return }
             defer { discoveryTask = nil }
@@ -104,7 +108,6 @@ final class AppViewModel: ObservableObject {
                     error: "Not found"
                 )
             }
-            for camera in cameras { testResults[camera.role] = camera.ready ? "Healthy • Ready" : camera.error ?? "Camera offline" }
             let found = cameras.filter(\.healthy).map { "\($0.role.title) found" }
             let summary = (found + result.diagnostics.suffix(1)).joined(separator: " • ")
             state = .ready(cameras: cameras, summary: summary.isEmpty ? "No cameras found" : summary)
@@ -114,6 +117,7 @@ final class AppViewModel: ObservableObject {
     func record() {
         guard captureTask == nil, case .ready(let cameras, _) = state, cameras.count == 2, cameras.allSatisfy(\.ready) else { return }
         reviewReturnsToBank = false
+        candidateSelection = nil
         let currentSettings = settings
         let urls = activeURLs
         captureTask = Task { [weak self] in
@@ -221,20 +225,28 @@ final class AppViewModel: ObservableObject {
     }
 
     func useCandidate(_ index: Int) {
-        guard case .swingSelection(let cameras, let raw, _, let review?, _) = state,
+        guard case .swingSelection(let cameras, let raw, let detection, let review?, _) = state,
               let preview = review.items.first(where: { $0.candidateIndex == index }) else { return }
-        state = .working(cameras: cameras, stage: .processing, detail: "Creating frame-accurate synchronized clips…")
+        candidateSelection = state
+        state = .working(cameras: cameras, stage: .processing, detail: "Creating paired swing clips…")
         Task {
             do {
                 let result = try await swingWorkflow.trimCandidate(session: raw, preview: preview)
-                state = .review(await swingWorkflow.trimmedSession(from: result))
-            } catch { state = .swingSelection(cameras: cameras, raw: raw, detection: nil, review: review, error: error.localizedDescription) }
+                let clip = await swingWorkflow.trimmedSession(from: result)
+                let saved = SavedSwing(faceFile: clip.faceVideoURL.lastPathComponent, dtlFile: clip.dtlVideoURL.lastPathComponent,
+                                       faceStart: clip.faceRecordingStartedAtSeconds, dtlStart: clip.dtlRecordingStartedAtSeconds,
+                                       duration: result.faceOnOutput.outputDurationSeconds,
+                                       originalDuration: result.plan.faceOnTrim.sourceDurationSeconds)
+                if raw.faceVideoURL.isFileURL { try await captureBank.saveSwing(saved, for: raw) }
+                state = .review(ReviewMedia(raw: raw, swing: clip, swingDuration: saved.duration, originalDuration: saved.originalDuration))
+            } catch { state = .swingSelection(cameras: cameras, raw: raw, detection: detection, review: review, error: error.localizedDescription) }
         }
     }
 
     func reviewRawCapture() {
-        guard case .swingSelection(_, let raw, _, _, _) = state else { return }
-        state = .review(raw)
+        guard case .swingSelection(_, let raw, let detection, _, _) = state else { return }
+        candidateSelection = state
+        state = .review(ReviewMedia(raw: raw, originalDuration: detection?.sourceDurationSeconds))
     }
 
     func makeAddGolfCamViewModel() -> AddGolfCamViewModel { AddGolfCamViewModel(store: settingsStore, cameraClient: client) }
@@ -285,13 +297,20 @@ final class AppViewModel: ObservableObject {
     func open(_ capture: LocalCapture) {
         reviewReturnsToBank = true
         showVideoBank = false
-        state = .review(capture.session)
+        candidateSelection = nil
+        let saved = capture.savedSwing
+        state = .review(ReviewMedia(raw: capture.session, swing: saved?.session(for: capture.session),
+                                    swingDuration: saved?.duration, originalDuration: saved?.originalDuration))
     }
 
     func leaveReview() {
         if reviewReturnsToBank {
             reviewReturnsToBank = false
+            scan()
             openBank()
+        } else if let selection = candidateSelection {
+            candidateSelection = nil
+            state = selection
         } else { scan() }
     }
 }
