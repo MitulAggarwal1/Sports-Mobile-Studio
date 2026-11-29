@@ -2,6 +2,34 @@ import XCTest
 @testable import GolfCam_iOS
 
 final class ModelAndBankTests: XCTestCase {
+    func testTimelineMapsBothSignsAndClampsToSamePhysicalInstant() throws {
+        let laterDTL = try XCTUnwrap(ReviewTimeline(offset: -0.35, faceDuration: 6.66, dtlDuration: 6.86))
+        XCTAssertEqual(laterDTL.pair(from: .face, seconds: 0).face, 0.35)
+        XCTAssertEqual(laterDTL.pair(from: .dtl, seconds: 3).face, 3.35)
+        XCTAssertEqual(laterDTL.pair(from: .dtl, seconds: 6.86).dtl, 6.31, accuracy: 0.000001)
+        let earlierDTL = try XCTUnwrap(ReviewTimeline(offset: 0.35, faceDuration: 6.66, dtlDuration: 6.86))
+        XCTAssertEqual(earlierDTL.pair(from: .face, seconds: 0).dtl, 0.35)
+        XCTAssertEqual(earlierDTL.pair(from: .face, seconds: 6.66).face, 6.51, accuracy: 0.000001)
+        XCTAssertFalse(earlierDTL.needsCorrection(face: 2, dtl: 2.36, frameSeconds: 1 / 60))
+        XCTAssertTrue(earlierDTL.needsCorrection(face: 2, dtl: 2.38, frameSeconds: 1 / 60))
+        XCTAssertNil(ReviewTimeline(offset: 25, faceDuration: 6.66, dtlDuration: 6.86))
+        XCTAssertNil(ReviewTimeline(offset: .nan, faceDuration: 6.66, dtlDuration: 6.86))
+    }
+
+    func testPhoneObservationsRejectConflictingClocksAndWideIntervals() throws {
+        var timing = CaptureTimingMetadata(faceRecordingStartedAtSeconds: 500, dtlRecordingStartedAtSeconds: 400,
+                                           observedOffsetLow: -0.08, observedOffsetHigh: -0.02)
+        XCTAssertTrue(timing.conflictsWithPhone)
+        XCTAssertEqual(try XCTUnwrap(timing.effectiveDTLStart), 500.05, accuracy: 0.000001)
+        timing.observedOffsetHigh = 0.8
+        XCTAssertNil(timing.effectiveDTLStart)
+        let missing = try JSONDecoder().decode(CaptureTimingMetadata.self, from: Data("{}".utf8))
+        XCTAssertNil(missing.measuredOffset)
+        let legacy = try JSONDecoder().decode(CaptureTimingMetadata.self,
+            from: Data(#"{"faceRecordingStartedAtSeconds":35,"dtlRecordingStartedAtSeconds":35.25}"#.utf8))
+        XCTAssertEqual(legacy.measuredOffset, -0.25)
+        XCTAssertEqual(legacy.effectiveDTLStart, 35.25)
+    }
     func testActualHealthJSONDecodes() throws {
         let json = #"{"apiVersion":"1","hostname":"golfcam1","ok":true,"role":"face"}"#.data(using: .utf8)!
         let value = try JSONDecoder().decode(HealthResponse.self, from: json)

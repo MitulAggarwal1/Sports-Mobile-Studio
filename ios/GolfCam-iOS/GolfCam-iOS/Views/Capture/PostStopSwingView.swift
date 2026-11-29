@@ -55,77 +55,32 @@ struct PostStopSwingView: View {
 }
 
 private struct CandidatePairPlayer: View {
-    let preview: PostStopCandidatePreview
-    @State private var face: AVPlayer
-    @State private var dtl: AVPlayer
-    @State private var playing = false
-    @State private var syncTask: Task<Void, Never>?
+    @StateObject private var model: ReviewViewModel
 
     init(preview: PostStopCandidatePreview) {
-        self.preview = preview
-        _face = State(initialValue: AVPlayer(url: preview.faceOn.url))
-        _dtl = State(initialValue: AVPlayer(url: preview.dtl.url))
+        let session = GolfSession(id: preview.id, faceVideoURL: preview.faceOn.url, dtlVideoURL: preview.dtl.url,
+                                  faceRecordingStartedAtSeconds: preview.faceOn.recordingStartedAtSeconds,
+                                  dtlRecordingStartedAtSeconds: preview.dtl.recordingStartedAtSeconds)
+        _model = StateObject(wrappedValue: ReviewViewModel(session: session, loop: preview.faceOn.startSeconds...preview.faceOn.endSeconds))
     }
 
     var body: some View {
         VStack(spacing: 10) {
             HStack(spacing: 8) {
-                player("FACE-ON", face)
-                player("DTL", dtl)
+                ForEach(CameraRole.allCases) { role in
+                    VStack(alignment: .leading) {
+                        Text(role.shortTitle).font(.caption.bold())
+                        PlayerControllerView(player: model.player(for: role)).aspectRatio(16 / 9, contentMode: .fit).clipped()
+                    }.frame(maxWidth: .infinity)
+                }
             }
-            Button(playing ? "Pause" : "Play") { playing ? pause() : play() }
+            Button(model.isPlaying ? "Pause" : "Play", action: model.togglePlayback)
+                .disabled(model.timeline == nil)
                 .buttonStyle(.borderedProminent).frame(maxWidth: .infinity)
+            if let error = model.playbackError { Text(error).font(.caption) }
         }
         .padding(10).background(GolfCamStyle.panel, in: .rect(cornerRadius: 14))
-        .onAppear { seekToStart() }
-        .onDisappear { pause(); face.replaceCurrentItem(with: nil); dtl.replaceCurrentItem(with: nil) }
-    }
-
-    private func player(_ label: String, _ player: AVPlayer) -> some View {
-        VStack(alignment: .leading) {
-            Text(label).font(.caption.bold())
-            PlayerControllerView(player: player).aspectRatio(16 / 9, contentMode: .fit).clipped()
-        }.frame(maxWidth: .infinity)
-    }
-
-    private func seekToStart() {
-        face.seek(to: CMTime(seconds: preview.faceOn.startSeconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-        dtl.seek(to: CMTime(seconds: preview.dtl.startSeconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-    }
-
-    private func play() {
-        playing = true; face.play(); dtl.play()
-        syncTask?.cancel()
-        syncTask = Task { @MainActor in
-            while !Task.isCancelled, playing {
-                let canonical = preview.faceOn.recordingStartedAtSeconds + face.currentTime().seconds
-                if canonical >= preview.canonicalEndSeconds {
-                    face.pause()
-                    dtl.pause()
-                    _ = await face.seek(to: CMTime(seconds: preview.faceOn.startSeconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-                    guard !Task.isCancelled else { return }
-                    _ = await dtl.seek(to: CMTime(seconds: preview.dtl.startSeconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-                    guard !Task.isCancelled else { return }
-                    face.play()
-                    dtl.play()
-                } else {
-                    let expected = canonical - preview.dtl.recordingStartedAtSeconds
-                    if abs(dtl.currentTime().seconds - expected) > 0.08 {
-                        _ = await dtl.seek(to: CMTime(seconds: expected, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-                    }
-                }
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-        }
-    }
-
-    private func pause() {
-        playing = false
-        syncTask?.cancel()
-        syncTask = nil
-        face.pause()
-        dtl.pause()
-        face.currentItem?.cancelPendingSeeks()
-        dtl.currentItem?.cancelPendingSeeks()
+        .task { await model.prepare() }
+        .onDisappear { model.pause() }
     }
 }

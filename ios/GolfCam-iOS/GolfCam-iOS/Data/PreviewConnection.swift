@@ -27,6 +27,29 @@ struct PreviewSample {
     let displayedFrames: Int
     let buffering: Bool
     let failed: Bool
+    var bytes = 0
+    var decoded = 0
+    var state = "opening"
+
+    var diagnostic: String {
+        let stage: String
+        if displayedFrames > 0 { stage = "Video output" }
+        else if decoded > 0 { stage = "Decoded video, waiting for display" }
+        else if bytes > 0 { stage = "Receiving media, waiting for decode" }
+        else { stage = "No media observed. Check RTSP negotiation and camera startup." }
+        return "\(stage) · \(state) · \(bytes) B · \(decoded) decoded · \(displayedFrames) displayed"
+    }
+}
+
+struct PreviewGeometry {
+    static func fitted(video: CGSize, rotation: Int, inside panel: CGSize) -> CGSize {
+        let turned = rotation % 180 != 0
+        let width = turned ? video.height : video.width
+        let height = turned ? video.width : video.height
+        guard width > 0, height > 0, panel.width > 0, panel.height > 0 else { return .zero }
+        let scale = min(panel.width / width, panel.height / height)
+        return CGSize(width: width * scale, height: height * scale)
+    }
 }
 
 @MainActor
@@ -42,37 +65,41 @@ final class PreviewConnection {
     private var task: Task<Void, Never>?
 
     @discardableResult
-    func connect(make: @escaping @MainActor () -> any PreviewPlayback,
+    func connect(make: @escaping @MainActor (Bool) -> any PreviewPlayback,
                  report: @escaping @MainActor (PreviewStatus, String) -> Void,
                  wait: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) -> Task<Void, Never> {
         stop()
         let connection = Task {
+            var softwareDecoder = false
             for attempt in 1...3 {
                 guard !Task.isCancelled else { return }
                 report(.connecting, "Opening stream (attempt \(attempt)/3)")
-                let session = make()
+                let usingSoftware = softwareDecoder
+                let session = make(usingSoftware)
                 playback = session
                 session.start()
                 var lastFrames = 0
                 var quietTicks = 0
-                var reason = "No video frames received"
-                // Allow 15 seconds for the Pi to start its on-demand encoder.
-                while quietTicks < (lastFrames == 0 ? 30 : 12) {
+                var reason = "Waiting for camera startup"
+                // Cold on-demand startup and a stalled previously-live stream have separate deadlines.
+                while quietTicks < (lastFrames == 0 ? 50 : 12) {
                     do { try await wait(.milliseconds(500)) } catch { return }
                     guard !Task.isCancelled else { return }
                     let sample = session.sample()
-                    if sample.failed { reason = "Stream ended or RTSP connection failed"; break }
+                    reason = (usingSoftware ? "Software decoder requested · " : "") + sample.diagnostic
+                    softwareDecoder = usingSoftware || (sample.displayedFrames == 0 && (sample.bytes > 0 || sample.decoded > 0))
+                    if sample.failed { break }
                     if sample.displayedFrames > lastFrames {
                         lastFrames = sample.displayedFrames
                         quietTicks = 0
-                        report(.live, "")
+                        report(.live, reason)
                     } else {
                         quietTicks += 1
                         if lastFrames > 0 && quietTicks >= 4 {
-                            reason = "Video frames stopped arriving"
+                            reason = "Display stalled · " + reason
                             report(.buffering, reason)
-                        } else if lastFrames == 0 && sample.buffering {
-                            report(.buffering, "Waiting for the first frame")
+                        } else if lastFrames == 0 {
+                            report(sample.buffering ? .buffering : .connecting, reason)
                         }
                     }
                 }

@@ -232,7 +232,7 @@ final class AppViewModel: ObservableObject {
         Task {
             do {
                 let result = try await swingWorkflow.trimCandidate(session: raw, preview: preview)
-                let clip = await swingWorkflow.trimmedSession(from: result)
+                let clip = await swingWorkflow.trimmedSession(from: result, raw: raw)
                 let saved = SavedSwing(faceFile: clip.faceVideoURL.lastPathComponent, dtlFile: clip.dtlVideoURL.lastPathComponent,
                                        faceStart: clip.faceRecordingStartedAtSeconds, dtlStart: clip.dtlRecordingStartedAtSeconds,
                                        duration: result.faceOnOutput.outputDurationSeconds,

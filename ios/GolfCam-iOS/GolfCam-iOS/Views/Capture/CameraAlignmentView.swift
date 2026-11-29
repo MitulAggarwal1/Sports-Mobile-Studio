@@ -6,30 +6,44 @@ struct CameraAlignmentView: View {
     @Environment(\.scenePhase) private var scenePhase
     let addresses: CameraURLs
     let settings: GolfCamSettings
-    @State private var paused = false
+    @State private var paused: Set<CameraRole> = []
+    @State private var sizes: [CameraRole: CGSize] = [:]
     @State private var showGuides = true
-    @State private var refreshID = UUID()
     @State private var leaving = false
+    private let configuredSize = CGSize(width: 640, height: 360)
 
     var body: some View {
         NavigationStack {
-            GeometryReader { geometry in
-                Group {
-                    if leaving {
-                        ProgressView("Releasing camera previews…").frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if geometry.size.height > geometry.size.width {
-                        VStack(spacing: 1) { previews }
-                    } else {
-                        HStack(spacing: 1) { previews }
+            VStack(spacing: 4) {
+                if leaving {
+                    ProgressView("Releasing camera previews…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    GeometryReader { geometry in
+                        let width = geometry.size.width, height = geometry.size.height
+                        let row = area(in: CGSize(width: width / 2, height: height))
+                        let column = area(in: CGSize(width: width, height: height / 2))
+                        let layout = row >= column ? AnyLayout(HStackLayout(spacing: 2)) : AnyLayout(VStackLayout(spacing: 2))
+                        layout {
+                            ForEach(CameraRole.allCases) { role in
+                                AlignmentPreview(role: role, source: addresses.previewURL(for: role, mode: settings.operatingMode),
+                                    rotation: settings.previewRotation(for: role), paused: paused.contains(role) || scenePhase != .active,
+                                    showGuides: showGuides, size: sizes[role], onSize: { size in
+                                        if sizes[role] != size { sizes[role] = size }
+                                    }, togglePause: {
+                                        if paused.contains(role) { paused.remove(role) } else { paused.insert(role) }
+                                    })
+                            }
+                        }
                     }
                 }
-                .safeAreaInset(edge: .bottom) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack { playbackButtons; releaseButton }
-                        VStack { HStack { playbackButtons }; releaseButton }
+                HStack {
+                    Button(paused.count == 2 ? "Resume both" : "Pause both") {
+                        paused = paused.count == 2 ? [] : Set(CameraRole.allCases)
                     }
-                    .padding().background(.ultraThinMaterial)
-                }
+                    Spacer()
+                    Button("Ready to record", action: releaseAndDismiss)
+                        .buttonStyle(.borderedProminent).tint(GolfCamStyle.green)
+                }.padding(.horizontal).disabled(leaving)
             }
             .navigationTitle("Alignment")
             .navigationBarTitleDisplayMode(.inline)
@@ -42,34 +56,17 @@ struct CameraAlignmentView: View {
         .preferredColorScheme(.dark)
     }
 
-    @ViewBuilder private var previews: some View {
-        ForEach(CameraRole.allCases) { role in
-            AlignmentPreview(
-                role: role,
-                source: addresses.previewURL(for: role, mode: settings.operatingMode),
-                rotation: settings.previewRotation(for: role),
-                paused: paused || scenePhase != .active,
-                showGuides: showGuides,
-                refreshID: refreshID
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    private func area(in panel: CGSize) -> CGFloat {
+        CameraRole.allCases.reduce(0) { total, role in
+            let available = CGSize(width: panel.width, height: max(0, panel.height - 48))
+            let size = PreviewGeometry.fitted(video: sizes[role] ?? configuredSize, rotation: settings.previewRotation(for: role), inside: available)
+            return total + size.width * size.height
         }
-    }
-
-    @ViewBuilder private var playbackButtons: some View {
-        Button { refreshID = UUID() } label: { Label("Retry", systemImage: "arrow.clockwise") }.disabled(paused || leaving)
-        Button { paused.toggle() } label: { Label(paused ? "Resume" : "Pause", systemImage: paused ? "play.fill" : "pause.fill") }.disabled(leaving)
-    }
-
-    private var releaseButton: some View {
-        Button(leaving ? "Releasing…" : "Ready to record", action: releaseAndDismiss)
-            .buttonStyle(.borderedProminent).tint(GolfCamStyle.green).disabled(leaving)
     }
 
     private func releaseAndDismiss() {
         guard !leaving else { return }
         leaving = true
-        paused = true
         Task {
             try? await Task.sleep(for: .seconds(settings.operatingMode == .rest ? 11 : 0))
             dismiss()
@@ -83,43 +80,79 @@ private struct AlignmentPreview: View {
     let rotation: Int
     let paused: Bool
     let showGuides: Bool
-    let refreshID: UUID
-
+    let size: CGSize?
+    let onSize: (CGSize) -> Void
+    let togglePause: () -> Void
     @State private var status = PreviewStatus.connecting
     @State private var detail = ""
+    @State private var port = ""
+    @State private var refreshID = UUID()
+    @State private var diagnostics = false
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(role.title).font(.headline)
-                Text(paused ? "Paused" : source == nil ? PreviewStatus.unavailable.rawValue : status.rawValue)
-                    .font(.caption.bold()).foregroundStyle(!paused && status == .live ? GolfCamStyle.green : Color.primary)
-                if let source {
-                    Text(source.scheme == "rtsp" ? source.absoluteString : "Demo video").font(.caption2)
-                    if !paused && !detail.isEmpty { Text(detail).font(.caption) }
-                } else {
-                    Text("No verified REST address. Scan again.").font(.caption)
+            HStack(spacing: 3) {
+                VStack(alignment: .leading) {
+                    Text(role.shortTitle).font(.headline)
+                    Text(paused ? "Paused" : source == nil ? "No address" : status.rawValue)
+                        .foregroundStyle(!paused && status == .live ? GolfCamStyle.green : Color.primary)
+                        .font(.caption)
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
-            ZStack {
+                Spacer()
+                Menu {
+                    Button(paused ? "Resume" : "Pause", action: togglePause)
+                    Button("Retry this camera") { retry() }.disabled(paused || source == nil)
+                    Button("Connection details") { diagnostics = true }
+                } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
+                .accessibilityLabel("\(role.title) preview controls")
+            }.padding(.horizontal, 5)
+            GeometryReader { geo in
                 if let source, !paused {
-                    GeometryReader { geometry in
-                        let turned = rotation == 90 || rotation == 270
-                        VLCPreviewSurface(url: source) { state, message in
-                            if status != state { status = state }
-                            if detail != message { detail = message }
+                    let turned = rotation % 180 != 0
+                    let fitted = size.map { PreviewGeometry.fitted(video: $0, rotation: rotation, inside: geo.size) } ?? geo.size
+                    ZStack {
+                        VLCPreviewSurface(url: source, onSize: onSize) { state, message in
+                            status = state
+                            detail = message
                         }
+                        .id(source)
                         .id(refreshID)
-                        .frame(width: turned ? geometry.size.height : geometry.size.width,
-                               height: turned ? geometry.size.width : geometry.size.height)
+                        .frame(width: turned ? fitted.height : fitted.width, height: turned ? fitted.width : fitted.height)
                         .rotationEffect(.degrees(Double(rotation)))
-                        .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+                        if showGuides && size != nil && status == .live {
+                            AlignmentGuides(role: role).frame(width: fitted.width, height: fitted.height).allowsHitTesting(false)
+                        }
+                    }.position(x: geo.size.width / 2, y: geo.size.height / 2)
+                    .task(id: refreshID) {
+                        guard source.scheme == "rtsp", let host = source.host, let number = source.port,
+                              let rtspPort = UInt16(exactly: number) else { return }
+                        port = "Checking TCP port \(number)…"
+                        let open = await NetworkPortProbe(timeout: .seconds(2)).isOpen(host: host, port: rtspPort)
+                        if !Task.isCancelled { port = open ? "TCP \(number) accepted a connection" : "TCP \(number) unreachable during probe" }
                     }
                 }
-                if showGuides { AlignmentGuides(role: role).allowsHitTesting(false) }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity).background(.black).clipped()
+            }.frame(maxWidth: .infinity, maxHeight: .infinity).clipped().background(.black)
         }
+        .onChange(of: paused) { _, _ in status = .connecting; detail = ""; port = "" }
+        .sheet(isPresented: $diagnostics) {
+            NavigationStack {
+                Form {
+                    Text(source?.absoluteString ?? "No verified camera address. Scan again.")
+                    if !port.isEmpty { Text(port) }
+                    Text(paused ? "Paused" : detail.isEmpty ? status.rawValue : detail)
+                    if let size { Text("\(Int(size.width)) × \(Int(size.height)) · \(rotation)°") }
+                    Text(role == .face ? "Keep your body, club and feet inside the guide." : "Keep your body and club inside the guide.")
+                    Button("Retry this camera") { retry() }.disabled(paused || source == nil)
+                }.navigationTitle(role.title)
+                .toolbar { Button("Done") { diagnostics = false } }
+            }.presentationDetents([.medium, .large])
+        }
+    }
+
+    private func retry() {
+        status = .connecting
+        detail = ""
+        refreshID = UUID()
     }
 }
 
@@ -138,40 +171,65 @@ private struct AlignmentGuides: View {
                 context.stroke(feet, with: .color(color), lineWidth: 2)
             }
         }
-        .overlay(alignment: .bottom) {
-            Text(role == .face ? "Keep full body, club and feet inside the guide" : "Keep body and club inside the guide")
-                .font(.caption).padding(6).background(.black.opacity(0.65), in: .capsule).padding()
-        }
     }
 }
 
 private struct VLCPreviewSurface: UIViewRepresentable {
     let url: URL
+    let onSize: @MainActor (CGSize) -> Void
     let report: @MainActor (PreviewStatus, String) -> Void
 
     func makeCoordinator() -> PreviewConnection { PreviewConnection() }
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+    func makeUIView(context: Context) -> PreviewDrawable {
+        let view = PreviewDrawable()
+        let connection = context.coordinator
         view.backgroundColor = .black
-        context.coordinator.connect(make: { VLCPlayback(url: url, view: view) }, report: report)
+        view.onAttach = { [weak view] in
+            guard let view else { return }
+            connection.connect(make: { software in
+                VLCPlayback(url: url, view: view, software: software, onSize: onSize)
+            }, report: report)
+        }
         return view
     }
 
-    func updateUIView(_ view: UIView, context: Context) {}
+    func updateUIView(_ view: PreviewDrawable, context: Context) {}
 
-    static func dismantleUIView(_ view: UIView, coordinator: PreviewConnection) { coordinator.stop() }
+    static func dismantleUIView(_ view: PreviewDrawable, coordinator: PreviewConnection) {
+        view.onAttach = nil
+        coordinator.stop()
+    }
+}
+
+private final class PreviewDrawable: UIView {
+    var onAttach: (() -> Void)?
+    override func didMoveToWindow() { super.didMoveToWindow(); attachIfReady() }
+    override func layoutSubviews() { super.layoutSubviews(); attachIfReady() }
+
+    private func attachIfReady() {
+        guard window != nil, !bounds.isEmpty, let attach = onAttach else { return }
+        onAttach = nil
+        attach()
+    }
 }
 
 @MainActor
 private final class VLCPlayback: PreviewPlayback {
     private let player = VLCMediaPlayer()
     private let media: VLCMedia
+    private let onSize: (CGSize) -> Void
+    private var lastSize = CGSize.zero
 
-    init(url: URL, view: UIView) {
+    init(url: URL, view: UIView, software: Bool, onSize: @escaping (CGSize) -> Void) {
+        self.onSize = onSize
         media = VLCMedia(url: url)
         media.addOption(":network-caching=250")
         if url.scheme == "rtsp" { media.addOption(":rtsp-tcp") }
+        if software {
+            media.addOption(":codec=avcodec,none")
+            media.addOption(":avcodec-hw=none")
+        }
         player.drawable = view
         player.media = media
         player.currentAudioTrackIndex = -1
@@ -180,9 +238,26 @@ private final class VLCPlayback: PreviewPlayback {
     func start() { player.play() }
 
     func sample() -> PreviewSample {
-        PreviewSample(displayedFrames: Int(media.statistics.displayedPictures),
-                      buffering: player.state == .buffering || player.state == .playing,
-                      failed: player.state == .error || player.state == .ended)
+        let size = player.videoSize
+        if size.width > 0 && size.height > 0 && size != lastSize {
+            lastSize = size
+            onSize(size)
+        }
+        let stats = media.statistics
+        let state: String
+        switch player.state {
+        case .opening: state = "opening"
+        case .buffering: state = "buffering"
+        case .playing: state = "playing"
+        case .error: state = "VLC error"
+        case .ended: state = "ended"
+        default: state = "VLC state \(player.state.rawValue)"
+        }
+        return PreviewSample(displayedFrames: Int(stats.displayedPictures),
+                             buffering: player.state == .buffering || player.state == .playing,
+                             failed: player.state == .error || player.state == .ended,
+                             bytes: max(Int(stats.readBytes), Int(stats.demuxReadBytes)),
+                             decoded: Int(stats.decodedVideo), state: state)
     }
 
     func stop() {

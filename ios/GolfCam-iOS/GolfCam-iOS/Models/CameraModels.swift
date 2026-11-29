@@ -108,6 +108,7 @@ struct GolfSession: Identifiable, Equatable, Sendable {
     let fps: Int
     let faceRecordingStartedAtSeconds: Double?
     let dtlRecordingStartedAtSeconds: Double?
+    let captureTiming: CaptureTimingMetadata?
 
     init(
         id: String,
@@ -115,7 +116,8 @@ struct GolfSession: Identifiable, Equatable, Sendable {
         dtlVideoURL: URL,
         fps: Int = 30,
         faceRecordingStartedAtSeconds: Double? = nil,
-        dtlRecordingStartedAtSeconds: Double? = nil
+        dtlRecordingStartedAtSeconds: Double? = nil,
+        captureTiming: CaptureTimingMetadata? = nil
     ) {
         self.id = id
         self.faceVideoURL = faceVideoURL
@@ -123,6 +125,71 @@ struct GolfSession: Identifiable, Equatable, Sendable {
         self.fps = fps
         self.faceRecordingStartedAtSeconds = faceRecordingStartedAtSeconds
         self.dtlRecordingStartedAtSeconds = dtlRecordingStartedAtSeconds
+        self.captureTiming = captureTiming
+    }
+
+    var mediaOffset: Double? {
+        guard let face = faceRecordingStartedAtSeconds, let dtl = dtlRecordingStartedAtSeconds,
+              (face - dtl).isFinite else { return nil }
+        return face - dtl
+    }
+
+    var correctionKey: String? {
+        guard faceVideoURL.isFileURL else { return nil }
+        let directory = faceVideoURL.deletingLastPathComponent()
+        let capture = directory.lastPathComponent == "processed" ? directory.deletingLastPathComponent() : directory
+        return "impactCorrection." + capture.lastPathComponent
+    }
+}
+
+// The Pi publishes time.time() from just before Popen, on its own clock.
+// Phone uptime observations bracket publication, including polling and network delay.
+struct CaptureTimingMetadata: Codable, Equatable, Sendable {
+    let faceRecordingStartedAtSeconds: Double?
+    let dtlRecordingStartedAtSeconds: Double?
+    var observedOffsetLow: Double? = nil
+    var observedOffsetHigh: Double? = nil
+
+    var measuredOffset: Double? {
+        guard let f = faceRecordingStartedAtSeconds, let d = dtlRecordingStartedAtSeconds,
+              f.isFinite, d.isFinite, (f - d).isFinite else { return nil }
+        return f - d
+    }
+
+    var conflictsWithPhone: Bool {
+        guard let offset = measuredOffset, let low = observedOffsetLow, let high = observedOffsetHigh else { return false }
+        // Publication follows process creation. Allow scheduling jitter before rejecting Pi clocks.
+        return offset < low - 0.05 || offset > high + 0.05
+    }
+
+    var effectiveDTLStart: Double? {
+        guard conflictsWithPhone else { return dtlRecordingStartedAtSeconds }
+        guard let low = observedOffsetLow, let high = observedOffsetHigh, high >= low,
+              high - low <= 0.2, let face = faceRecordingStartedAtSeconds else { return nil }
+        return face - (low + high) / 2
+    }
+}
+
+// Both positions refer to the same instant when DTL time = Face time + offset.
+struct ReviewTimeline {
+    let offset: Double
+    let faceRange: ClosedRange<Double>
+
+    init?(offset: Double, faceDuration: Double, dtlDuration: Double) {
+        let lower = max(0, -offset)
+        let upper = min(faceDuration, dtlDuration - offset)
+        guard offset.isFinite, faceDuration.isFinite, dtlDuration.isFinite, upper > lower else { return nil }
+        self.offset = offset
+        faceRange = lower...upper
+    }
+
+    func pair(from role: CameraRole, seconds: Double) -> (face: Double, dtl: Double) {
+        let face = min(faceRange.upperBound, max(faceRange.lowerBound, role == .face ? seconds : seconds - offset))
+        return (face, face + offset)
+    }
+
+    func needsCorrection(face: Double, dtl: Double, frameSeconds: Double) -> Bool {
+        faceRange.contains(face) && abs((face + offset) - dtl) > frameSeconds
     }
 }
 
@@ -153,7 +220,8 @@ struct SavedSwing: Codable, Equatable, Sendable {
         let dtl = directory.appendingPathComponent(dtlFile)
         guard FileManager.default.fileExists(atPath: face.path), FileManager.default.fileExists(atPath: dtl.path) else { return nil }
         return GolfSession(id: faceFile, faceVideoURL: face, dtlVideoURL: dtl, fps: raw.fps,
-                           faceRecordingStartedAtSeconds: faceStart, dtlRecordingStartedAtSeconds: dtlStart)
+                           faceRecordingStartedAtSeconds: faceStart, dtlRecordingStartedAtSeconds: dtlStart,
+                           captureTiming: raw.captureTiming)
     }
 }
 

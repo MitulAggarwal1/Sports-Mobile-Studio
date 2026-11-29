@@ -67,6 +67,8 @@ private struct ReviewPlayback: View {
                     }
                 }
                 Spacer()
+                Button(model.timingLabel) { transportOptions = true }.font(.caption)
+                    .accessibilityHint("Shows synchronization measurements")
                 if let switchTitle {
                     Menu {
                         Button(switchTitle) { model.pause(); onSwitch() }
@@ -95,6 +97,25 @@ private struct ReviewPlayback: View {
                         }
                         Button("Sync impacts") { model.synchronize() }
                             .disabled(model.impactMarkers.count < 2)
+                        if model.correction != nil { Button("Restore automatic timing") { model.resetCorrection() } }
+                    }
+                    Section("Synchronization") {
+                        Text(model.timingDescription)
+                        let timing = model.session.captureTiming
+                        ForEach(CameraRole.allCases) { role in
+                            let stamp = role == .face ? timing?.faceRecordingStartedAtSeconds : timing?.dtlRecordingStartedAtSeconds
+                            LabeledContent("\(role.shortTitle) launch (Unix s)", value: stamp.map { String(format: "%.6f", $0) } ?? "Unavailable")
+                        }
+                        LabeledContent("Camera launch Δ (FO − DTL)", value: offset(timing?.measuredOffset))
+                        if let low = timing?.observedOffsetLow, let high = timing?.observedOffsetHigh {
+                            LabeledContent("Phone observation", value: "\(offset(low)) … \(offset(high))")
+                        }
+                        LabeledContent("Media origin Δ", value: offset(model.session.mediaOffset))
+                        LabeledContent("Applied DTL seek offset", value: model.linked ? offset(model.timeline?.offset) : "Independent")
+                        ForEach(CameraRole.allCases) { role in
+                            LabeledContent(role.shortTitle, value: model.rates[role].map { String(format: "%.2f fps", $0) } ?? "Frame rate unavailable")
+                        }
+                        Text("The camera API supplies no first-frame wall-clock timestamp. Frame stepping uses video sample times when available.")
                     }
                     Section("Editing") {
                         Button(annotationToolsVisible ? "Finish annotation" : "Annotate") {
@@ -113,7 +134,11 @@ private struct ReviewPlayback: View {
                 .toolbar { Button("Done") { transportOptions = false } }
             }.presentationDetents([.medium, .large])
         }
+        .task { await model.prepare() }
         .onDisappear { model.pause() }
+        .overlay(alignment: .top) {
+            if let error = model.playbackError { Text(error).font(.caption).padding(5).background(.regularMaterial) }
+        }
         .alert("GolfCam export", isPresented: Binding(get: { exportMessage != nil }, set: { if !$0 { exportMessage = nil } })) {
             Button("OK") { exportMessage = nil }
         } message: { Text(exportMessage ?? "") }
@@ -127,6 +152,10 @@ private struct ReviewPlayback: View {
     private func panel(_ role: CameraRole) -> some View {
         PlayerPanel(role: role, model: model, annotations: annotations, drawingTool: drawingTool,
                     drawingColor: drawingColor, onAnnotation: { annotations.append($0) })
+    }
+
+    private func offset(_ value: Double?) -> String {
+        value.map { String(format: "%+.1f ms", $0 * 1000) } ?? "Unavailable"
     }
 
     private func export(_ mode: ReviewExportMode) {
@@ -205,6 +234,7 @@ private struct ReviewTransport: View {
             control("Start", "backward.end.fill", model.restart)
             control("Previous frame", "backward.frame.fill") { model.step(-1) }
             control(model.isPlaying ? "Pause" : "Play", model.isPlaying ? "pause.fill" : "play.fill", model.togglePlayback)
+                .disabled(model.linked && model.timeline == nil)
             control("Next frame", "forward.frame.fill") { model.step(1) }
             Menu {
                 ForEach([0.25, 0.5, 1.0], id: \.self) { speed in

@@ -193,11 +193,12 @@ actor PostStopSwingWorkflow {
         }
     }
 
-    func trimmedSession(from result: TwoCameraTrimResult) -> GolfSession {
+    func trimmedSession(from result: TwoCameraTrimResult, raw: GolfSession) -> GolfSession {
         GolfSession(id: "\(result.plan.canonicalWindow.candidate.startSeconds)-trimmed",
                     faceVideoURL: result.faceOnOutput.outputURL, dtlVideoURL: result.dtlOutput.outputURL,
                     faceRecordingStartedAtSeconds: result.plan.faceOnTrim.recordingStartedAtSeconds + result.faceOnOutput.actualLocalStartSeconds,
-                    dtlRecordingStartedAtSeconds: result.plan.dtlTrim.recordingStartedAtSeconds + result.dtlOutput.actualLocalStartSeconds)
+                    dtlRecordingStartedAtSeconds: result.plan.dtlTrim.recordingStartedAtSeconds + result.dtlOutput.actualLocalStartSeconds,
+                    captureTiming: raw.captureTiming)
     }
 
     private static func trim(role: CameraRole, input: URL, output: URL, window: CameraTrimWindow) async throws -> TrimmedCameraVideo {
@@ -208,8 +209,13 @@ actor PostStopSwingWorkflow {
         exporter.outputURL = output
         exporter.outputFileType = .mp4
         exporter.shouldOptimizeForNetworkUse = false
-        exporter.timeRange = CMTimeRange(start: CMTime(seconds: window.localStartSeconds, preferredTimescale: 600),
-                                         duration: CMTime(seconds: window.durationSeconds, preferredTimescale: 600))
+        let videoFrames = try await presentationTimes(in: asset)
+        // Subtracting Unix timestamps can lose a fraction of a microsecond at a frame boundary.
+        guard let first = videoFrames.first(where: { $0 >= window.localStartSeconds - 0.000001 && $0 < window.localEndSeconds }) else {
+            throw GolfCamError.saving(role: role, message: "No source frame in the selected window.")
+        }
+        exporter.timeRange = CMTimeRange(start: CMTime(seconds: first, preferredTimescale: 1_000_000),
+                                         end: CMTime(seconds: window.localEndSeconds, preferredTimescale: 1_000_000))
         if let track = try await asset.loadTracks(withMediaType: .video).first {
             let naturalSize = try await track.load(.naturalSize)
             let preferredTransform = try await track.load(.preferredTransform)
@@ -217,7 +223,11 @@ actor PostStopSwingWorkflow {
             let composition = AVMutableVideoComposition()
             composition.renderSize = CGSize(width: abs(transformed.width), height: abs(transformed.height))
             let nominalRate = try await track.load(.nominalFrameRate)
-            composition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, Int32(nominalRate.rounded()))))
+            if nominalRate.isFinite && nominalRate > 0 {
+                composition.frameDuration = CMTime(seconds: 1 / Double(nominalRate), preferredTimescale: 1_000_000)
+            } else {
+                composition.frameDuration = CMTime(value: 1, timescale: 30)
+            }
             let instruction = AVMutableVideoCompositionInstruction()
             instruction.timeRange = try await track.load(.timeRange)
             let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
@@ -228,10 +238,36 @@ actor PostStopSwingWorkflow {
         }
         await exporter.export()
         guard exporter.status == .completed else { throw exporter.error ?? GolfCamError.saving(role: role, message: "Video export failed.") }
-        let duration = try await AVURLAsset(url: output).load(.duration).seconds
+        let exported = AVURLAsset(url: output)
+        let duration = try await exported.load(.duration).seconds
+        guard let outputFirst = try await presentationTimes(in: exported).first else {
+            throw GolfCamError.saving(role: role, message: "Export contains no video frames.")
+        }
+        let origin = first - outputFirst
         return TrimmedCameraVideo(camera: role, outputURL: output,
                                   requestedLocalStartSeconds: window.localStartSeconds, requestedLocalEndSeconds: window.localEndSeconds,
-                                  actualLocalStartSeconds: window.localStartSeconds, actualLocalEndSeconds: window.localStartSeconds + duration,
+                                  actualLocalStartSeconds: origin, actualLocalEndSeconds: origin + duration,
                                   outputDurationSeconds: duration)
     }
+}
+
+// Keep the original PTS cadence, including variable intervals and reordered H.264 packets.
+func presentationTimes(in asset: AVAsset) async throws -> [Double] {
+    guard let track = try await asset.loadTracks(withMediaType: .video).first else { return [] }
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+    output.alwaysCopiesSampleData = false
+    guard reader.canAdd(output) else { throw CocoaError(.fileReadCorruptFile) }
+    reader.add(output)
+    guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
+    var times: [Double] = []
+    while let buffer = output.copyNextSampleBuffer() {
+        try Task.checkCancellation()
+        let flags = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[String: Any]]
+        if flags?.first?[kCMSampleAttachmentKey_DoNotDisplay as String] as? Bool == true { continue }
+        let pts = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
+        if pts.isFinite && pts >= 0 { times.append(pts) }
+    }
+    guard reader.status == .completed else { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
+    return times.sorted()
 }

@@ -169,7 +169,12 @@ actor RestCameraRepository: CameraRepository {
     private let client: CameraHTTPClient
     private let captureBank: CaptureBank
     private var captureActive = false
-    private var recordingTimestamps: [CameraRole: Double] = [:]
+    private var starts: [CameraRole: StartObservation] = [:]
+    private struct StartObservation {
+        let timestamp: Double?
+        let lower: Double
+        let upper: Double
+    }
     private let pollInterval: Duration
     private let timeout: Duration
 
@@ -201,43 +206,60 @@ actor RestCameraRepository: CameraRepository {
 
     func startRecording(progress: @escaping @Sendable (CaptureStage) async -> Void) async throws {
         guard !captureActive else { throw GolfCamError.captureInProgress }
-        captureActive = true
         guard let faceURL = urls.face, let dtlURL = urls.dtl else { throw GolfCamError.invalidURL("Missing camera URL") }
+        captureActive = true
         await progress(.preparing)
         do {
-            async let face = startWithBusyRetry(role: .face, url: faceURL)
-            async let dtl = startWithBusyRetry(role: .dtl, url: dtlURL)
-            let (faceResult, dtlResult) = try await (face, dtl)
-            let results = [(CameraRole.face, faceResult), (.dtl, dtlResult)]
-            for (role, response) in results where response.statusCode != 202 || !response.value.accepted {
-                throw GolfCamError.camera(stage: "Preparing", role: role, message: response.value.error ?? "record start rejected")
-            }
-            recordingTimestamps = try await confirmRecording(faceURL: faceURL, dtlURL: dtlURL)
+            starts = try await paired(faceURL, dtlURL) { try await self.startAndConfirm(role: $0, url: $1) }
             await progress(.recording)
         } catch {
-            async let faceCleanup = try? client.stopRecording(at: faceURL)
-            async let dtlCleanup = try? client.stopRecording(at: dtlURL)
-            _ = await (faceCleanup, dtlCleanup)
+            _ = try? await paired(faceURL, dtlURL) { _, url in try? await self.client.stopRecording(at: url) }
             captureActive = false
-            recordingTimestamps = [:]
+            starts = [:]
             throw error
+        }
+    }
+
+    private func paired<T: Sendable>(_ face: URL, _ dtl: URL,
+                                     operation: @escaping @Sendable (CameraRole, URL) async throws -> T) async throws -> [CameraRole: T] {
+        try await withThrowingTaskGroup(of: (CameraRole, T).self) { group in
+            for (role, url) in [(CameraRole.face, face), (.dtl, dtl)] {
+                group.addTask { (role, try await operation(role, url)) }
+            }
+            var results: [CameraRole: T] = [:]
+            for try await (role, result) in group { results[role] = result }
+            return results
         }
     }
 
     func stopRecording(progress: @escaping @Sendable (CaptureStage) async -> Void) async throws -> GolfSession {
         guard captureActive else { throw GolfCamError.noActiveCapture }
-        defer { captureActive = false; recordingTimestamps = [:] }
+        defer { captureActive = false; starts = [:] }
         guard let faceURL = urls.face, let dtlURL = urls.dtl else { throw GolfCamError.invalidURL("Missing camera URL") }
         await progress(.finalizing)
-        async let faceStop = stopWithRetries(role: .face, url: faceURL)
-        async let dtlStop = stopWithRetries(role: .dtl, url: dtlURL)
-        _ = try await (faceStop, dtlStop)
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { try await self.pollUntilReady(faceURL: faceURL, dtlURL: dtlURL, progress: progress) }
+        let stamps = try await finalizeRecordings(faceURL: faceURL, dtlURL: dtlURL, progress: progress)
+        return try await downloadPair(faceURL: faceURL, dtlURL: dtlURL, finalStamps: stamps, progress: progress)
+    }
+
+    private func finalizeRecordings(faceURL: URL, dtlURL: URL,
+                                    progress: @escaping @Sendable (CaptureStage) async -> Void) async throws -> [CameraRole: Double] {
+        _ = try await paired(faceURL, dtlURL) { try await self.stopWithRetries(role: $0, url: $1) }
+        return try await withThrowingTaskGroup(of: (CameraRole, Double?).self) { group in
+            var stamps: [CameraRole: Double] = [:]
+            for (role, url) in [(CameraRole.face, faceURL), (.dtl, dtlURL)] {
+                group.addTask { (role, try await self.pollUntilReady(role: role, url: url, progress: progress)) }
+            }
             group.addTask { try await Task.sleep(for: self.timeout); throw GolfCamError.timeout }
-            _ = try await group.next()
+            for _ in CameraRole.allCases {
+                if let (role, stamp) = try await group.next() { stamps[role] = stamp }
+            }
             group.cancelAll()
+            return stamps
         }
+    }
+
+    private func downloadPair(faceURL: URL, dtlURL: URL, finalStamps: [CameraRole: Double],
+                              progress: @escaping @Sendable (CaptureStage) async -> Void) async throws -> GolfSession {
         await progress(.downloading)
         let captureID = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
         let directory = captureBank.root.appending(path: captureID, directoryHint: .isDirectory)
@@ -245,21 +267,27 @@ actor RestCameraRepository: CameraRepository {
         let facePart = directory.appending(path: "face.mp4.part")
         let dtlPart = directory.appending(path: "dtl.mp4.part")
         do {
-            async let faceBytes = client.downloadLatest(from: faceURL, to: facePart, role: .face)
-            async let dtlBytes = client.downloadLatest(from: dtlURL, to: dtlPart, role: .dtl)
-            _ = try await (faceBytes, dtlBytes)
+            _ = try await paired(faceURL, dtlURL) { role, url in
+                try await self.client.downloadLatest(from: url, to: role == .face ? facePart : dtlPart, role: role)
+            }
             let face = try finalize(part: facePart, role: .face)
             let dtl = try finalize(part: dtlPart, role: .dtl)
-            let timing = CaptureTimingMetadata(
-                faceRecordingStartedAtSeconds: recordingTimestamps[.face],
-                dtlRecordingStartedAtSeconds: recordingTimestamps[.dtl]
+            var timing = CaptureTimingMetadata(
+                faceRecordingStartedAtSeconds: finalStamps[.face] ?? starts[.face]?.timestamp,
+                dtlRecordingStartedAtSeconds: finalStamps[.dtl] ?? starts[.dtl]?.timestamp
             )
+            if let f = starts[.face], let d = starts[.dtl],
+               f.timestamp != nil, d.timestamp != nil,
+               f.timestamp == timing.faceRecordingStartedAtSeconds, d.timestamp == timing.dtlRecordingStartedAtSeconds {
+                timing.observedOffsetLow = f.lower - d.upper
+                timing.observedOffsetHigh = f.upper - d.lower
+            }
             try JSONEncoder().encode(timing).write(to: directory.appending(path: "timing.json"), options: .atomic)
             await progress(.ready)
             return GolfSession(
                 id: captureID, faceVideoURL: face, dtlVideoURL: dtl, fps: 30,
                 faceRecordingStartedAtSeconds: timing.faceRecordingStartedAtSeconds,
-                dtlRecordingStartedAtSeconds: timing.dtlRecordingStartedAtSeconds
+                dtlRecordingStartedAtSeconds: timing.effectiveDTLStart, captureTiming: timing
             )
         } catch {
             try? FileManager.default.removeItem(at: directory)
@@ -268,44 +296,48 @@ actor RestCameraRepository: CameraRepository {
     }
 
     private func pollUntilReady(
-        faceURL: URL,
-        dtlURL: URL,
+        role: CameraRole,
+        url: URL,
         progress: @escaping @Sendable (CaptureStage) async -> Void
-    ) async throws {
+    ) async throws -> Double? {
         while !Task.isCancelled {
-            async let face = client.status(at: faceURL)
-            async let dtl = client.status(at: dtlURL)
-            let (faceResult, dtlResult) = try await (face, dtl)
-            let statuses = [(CameraRole.face, faceResult.value), (.dtl, dtlResult.value)]
-            for (role, status) in statuses where status.state?.lowercased() == "error" {
+            let status = try await client.status(at: url).value
+            if status.state?.lowercased() == "error" {
                 let detail = status.error ?? status.message ?? "camera entered error state"
                 if Self.isCameraBusy(detail) { throw CameraResourceBusyError(role: role, detail: detail) }
                 throw GolfCamError.camera(stage: "Polling", role: role, message: detail)
             }
-            if statuses.allSatisfy({ $0.1.hasLatestVideo }) { return }
-            await progress(statuses.contains(where: { $0.1.state?.lowercased() == "processing" }) ? .processing : .recording)
+            if status.hasLatestVideo { return status.recordingStartedAt }
+            if status.state?.lowercased() == "processing" { await progress(.processing) }
             try await Task.sleep(for: pollInterval)
         }
         throw CancellationError()
     }
 
-    private func confirmRecording(faceURL: URL, dtlURL: URL) async throws -> [CameraRole: Double] {
-        for _ in 0..<12 {
-            async let face = client.status(at: faceURL)
-            async let dtl = client.status(at: dtlURL)
-            let (faceResult, dtlResult) = try await (face, dtl)
-            let faceStatus = faceResult.value
-            let dtlStatus = dtlResult.value
-            let values = [(CameraRole.face, faceStatus), (.dtl, dtlStatus)]
-            for (role, status) in values where status.state?.lowercased() == "error" {
+    private func startAndConfirm(role: CameraRole, url: URL) async throws -> StartObservation {
+        var lower = ProcessInfo.processInfo.systemUptime
+        let response = try await startWithBusyRetry(role: role, url: url)
+        guard response.statusCode == 202, response.value.accepted else {
+            throw GolfCamError.camera(stage: "Preparing", role: role, message: response.value.error ?? "record start rejected")
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        repeat {
+            let requested = ProcessInfo.processInfo.systemUptime
+            let status = try await client.status(at: url).value
+            let received = ProcessInfo.processInfo.systemUptime
+            if status.state?.lowercased() == "error" {
                 throw GolfCamError.camera(stage: "Starting", role: role, message: status.error ?? status.message ?? "camera error")
             }
-            if values.allSatisfy({ $0.1.state?.lowercased() == "recording" && $0.1.recordingStartedAt != nil }) {
-                return Dictionary(uniqueKeysWithValues: values.map { ($0.0, $0.1.recordingStartedAt!) })
+            if status.state?.lowercased() == "recording" {
+                if status.recordingStartedAt != nil || received >= deadline {
+                    return StartObservation(timestamp: status.recordingStartedAt, lower: lower, upper: received)
+                }
+                lower = requested
             }
-            try await Task.sleep(for: .milliseconds(250))
-        }
-        throw GolfCamError.camera(stage: "Starting", role: .face, message: "both cameras did not confirm recording with timestamps")
+            if received >= deadline { break }
+            try await Task.sleep(for: .milliseconds(40))
+        } while true
+        throw GolfCamError.camera(stage: "Starting", role: role, message: "Camera did not confirm recording")
     }
 
     private func startWithBusyRetry(role: CameraRole, url: URL) async throws -> HTTPResult<RecordResponse> {
@@ -365,11 +397,6 @@ actor RestCameraRepository: CameraRepository {
             return CameraUnit(role: role, baseURL: url, hostname: h.hostname, healthy: h.ok, ready: h.ok && s.isReadyForCapture && error == nil, state: s.state ?? "unknown", error: error)
         } catch { return nil }
     }
-}
-
-struct CaptureTimingMetadata: Codable, Equatable, Sendable {
-    let faceRecordingStartedAtSeconds: Double?
-    let dtlRecordingStartedAtSeconds: Double?
 }
 
 private struct CameraResourceBusyError: Error, Sendable {
