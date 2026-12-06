@@ -2,16 +2,17 @@
 
 ## Export the frozen v2 checkpoint
 
-Run from the repository root with the training Python environment plus
-`onnx==1.17.0` and `onnxruntime==1.22.0` installed (retain the training environment's
-NumPy version). No training or pretrained-weight download occurs:
+Run the commands on this page from `GolfCam_Android_MVP`. The recorded CPU export used
+PyTorch 2.7.1, torchvision 0.22.1, ONNX 1.17.0 and ONNX Runtime 1.22.0.
+The tooling also imports NumPy, Pillow and matplotlib. Install pytest for the test suite.
+Export uses the frozen checkpoint and writes to the scratch directory below.
 
 ```powershell
 python tools/swing_verifier/export_onnx.py `
   --checkpoint tools/swing_verifier/runs/v2/model_checkpoint.pt `
   --manifest training-manifest.json `
   --dataset swing-verifier-dataset `
-  --output tools/swing_verifier/runs/v2/swing_verifier_v2.onnx
+  --output build/verifier-reproduction/swing_verifier_v2.onnx
 ```
 
 The exporter requires v2 metadata, all checkpoint keys and tensor dimensions, and
@@ -21,11 +22,11 @@ candidate. Acceptance requires maximum probability error <= 1e-4, 33/33 class
 matches at 0.50, and TP=12, TN=20, FP=0, FN=1 in both engines. Failed parity exits
 nonzero and does not publish the staged model. The two JSON reports next to the
 output contain every prediction, acceptance results, environment versions, and
-checkpoint/ONNX SHA-256 hashes. Existing training outputs are never rewritten.
+checkpoint/ONNX SHA-256 hashes.
 Repeat exports are byte deterministic within the recorded dependency environment;
 cross-version byte identity is not promised.
 
-### Android inference contract for the next step
+### Android debug inference contract
 
 - Use one contiguous float32 input named `frames`, shape `[1,10,3,160,160]`
   (batch, ordered frame, RGB channel, height, width), without dynamic dimensions.
@@ -36,8 +37,8 @@ cross-version byte identity is not promised.
 - Convert RGB bytes to float32, divide by 255, then normalize each channel by
   `(value - mean) / std`, with mean `[0.485,0.456,0.406]` and std
   `[0.229,0.224,0.225]`. Store CHW planes for each frame. Do not stretch directly
-  to 160x160. Android's decoder/resizer must be checked against these reference
-  tensors when integrated; this export verifies desktop CPU execution only.
+  to 160x160. The separate [physical Android fixture record](ANDROID_V2_VALIDATION.md)
+  compares the debug decoder/resizer and inference output with the Python references.
 - Read float32 output `swing_logit`, shape `[1]`. Apply
   `P(SWING) = 1 / (1 + exp(-logit))`. Predict `SWING` at probability >= 0.50,
   otherwise `NOT_SWING`. Do not apply softmax or sigmoid twice.
@@ -51,28 +52,25 @@ cross-version byte identity is not promised.
 Verify with `python -m pytest tools/swing_verifier`,
 `python -m py_compile tools/swing_verifier/export_onnx.py`, and `git diff --check`.
 
-The future verifier has one job: decide whether a motion candidate visually contains a golf swing.
-Its output is `SWING` or `NOT_SWING`. It does not classify real versus practice swings, inspect ball
-movement, or choose trim timing.
+The verifier predicts whether a face-on motion candidate contains a swing. Both real and practice
+swings count as positive. Ball-state analysis and trim timing have their own implementations.
 
 Android exports ten deterministic Face-On JPEG frames per eligible candidate plus `metadata.json`.
 Original detailed labels remain in metadata. `REAL_SWING` and `PRACTICE_SWING` map to `SWING`;
 `NOT_A_SWING` maps to `NOT_SWING`. `PARTIAL_SWING` and `BAD_DETECTION` remain recorded but are
 excluded from the binary v1 manifest.
 
-Prepare a leakage-safe manifest:
+To inspect a regenerated group-wise split alongside the checked-in manifest, run:
 
 ```bash
-python tools/swing_verifier/prepare_manifest.py path/to/swing-verifier-dataset/metadata.json --output training-manifest.json
+python tools/swing_verifier/prepare_manifest.py swing-verifier-dataset/metadata.json --output comparison-manifest.json
 ```
 
-Splits are deterministic and group-wise by `captureGroupId`; candidates or frames from one recording
-can never cross train/validation boundaries. The next model step should load the frame paths from this
-manifest, aggregate frame features per candidate, and train a lightweight binary classifier. Evaluate
-only on the held-out capture groups using precision, recall, F1, the confusion matrix, and subtype error
-counts from `evaluate.py`.
+Splits are deterministic and group-wise by `captureGroupId`. Training reads the split from the
+supplied manifest and checks image integrity and overlap before fitting a candidate classifier.
+The [v2 results](runs/v2/README.md) give the class counts, confusion matrix, thresholds and deployment evidence.
 
-## Train Swing Verifier v1
+## Train a comparison on the supplied manifest
 
 Run from the `GolfCam_Android_MVP` directory in Windows PowerShell:
 
@@ -80,21 +78,22 @@ Run from the `GolfCam_Android_MVP` directory in Windows PowerShell:
 python tools/swing_verifier/train.py `
   --manifest training-manifest.json `
   --dataset swing-verifier-dataset `
-  --output tools/swing_verifier/runs/v1
+  --output build/verifier-training-comparison
 ```
 
 The supplied manifest is authoritative: `train.py` never regenerates or changes split membership.
 It first rejects missing/corrupt frames, non-ten-frame candidates, label mapping errors, duplicate IDs,
 and capture-group leakage. One example and prediction is always one ordered ten-frame candidate.
 
-V1 compares exactly two frozen ImageNet MobileNetV3-Small representations: mean temporal feature
+The training script compares two frozen ImageNet MobileNetV3-Small representations: mean temporal feature
 pooling and concatenated mean+max pooling. It writes both head checkpoints, the selected full
 checkpoint, candidate-level predictions, baselines, threshold analysis, plots, integrity results, and
-an experiment report beneath the requested output directory. ONNX is attempted only when the
-optional `onnx` Python package is already installed; Android integration is deliberately out of scope.
+an experiment report beneath the requested output directory. Its generated prose contains fixed v1
+headings and comments about ten validation examples. Use the numeric outputs for the split actually
+supplied. The dedicated v2 exporter above performs the frozen-checkpoint parity checks.
 
 Run the offline tooling tests with:
 
 ```powershell
-python -B -m unittest discover -s tools/swing_verifier -p "test_*.py" -v
+python -m pytest -q tools/swing_verifier
 ```

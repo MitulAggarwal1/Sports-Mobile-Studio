@@ -1,56 +1,48 @@
-# GolfCam Swing Verifier v1 experiment
+# Swing Verifier v2 validation
 
-## Scope
+**32 of 33 validation candidates were classified correctly at a threshold of 0.50.** The selected mean + max pooling head missed one practice swing. A candidate is one ordered sequence of ten face-on frames. Each sequence has a binary target of `SWING` (real or practice) or `NOT_SWING`.
 
-Candidate-level SWING vs NOT_SWING only. Ten ordered Face-On frames form one example.
-No Android integration or changes to detector, ball logic, labels, or split membership.
+## Split and model selection
 
-## Integrity
+| Split | Capture groups | Candidates | Swing | Non-swing |
+| --- | ---: | ---: | ---: | ---: |
+| Training | 23 | 149 | 54 | 95 |
+| Validation | 6 | 33 | 13 | 20 |
 
-Status: **pass**. 182 candidates and 1820 verified frame references.
-Train: 149 candidates / 23 capture groups / {'NOT_SWING': 95, 'SWING': 54}.
-Validation: 33 candidates / 6 capture groups / {'NOT_SWING': 20, 'SWING': 13}.
+All 1,820 frame references were verified. Capture groups and frame hashes are disjoint across splits. Both variants used a frozen ImageNet MobileNetV3-Small backbone, ten 160 × 160 RGB inputs and a 128-unit classification head. The selected head concatenates temporal mean and max to produce 1,152 features. There is no independent test split. [Integrity report](integrity_report.json) · [Training configuration](training_config.json)
 
-## Architecture and variants
+| Method | Validation correct | Swing F1 |
+| --- | ---: | ---: |
+| Always non-swing | 20/33 | 0.000 |
+| Motion-score threshold selected on training data (0.3843) | 26/33 | 0.759 |
+| Frozen visual features, mean | 30/33 | 0.889 |
+| Frozen visual features, mean + max | 32/33 | 0.960 |
 
-Frozen torchvision MobileNetV3-Small IMAGENET1K_V1 pretrained at 160 px. Compared exactly mean pooling and mean+max pooling with the same 128-unit head.
+The mean-only run trained for 24 epochs and reached 0.980 training accuracy. The mean + max run trained for 30 and reached 1.000. Its selected checkpoint's training and validation losses were 0.020864 and 0.157324. The small six-group validation set was used to compare heads and checkpoints. It cannot establish performance on new golfers, venues or sessions. [Run metrics](metrics.json) · [Learning curves](learning_curves.png)
 
-- `mean`: train accuracy 0.980, validation accuracy 0.909, validation F1 0.889, epochs 24.
-- `mean_max`: train accuracy 1.000, validation accuracy 0.970, validation F1 0.960, epochs 30.
+## Errors and threshold sensitivity
 
-## Selected validation result at 0.50
+| Human label | Predicted swing | Predicted non-swing |
+| --- | ---: | ---: |
+| Swing | 12 | 1 |
+| Non-swing | 0 | 20 |
 
-Selected `mean_max`. Metrics: {"accuracy": 0.9696969696969697, "confusionMatrix": {"fn": 1, "fp": 0, "tn": 20, "tp": 12}, "f1": 0.9600000000000001, "notSwingRecall": 1.0, "swingPrecision": 1.0, "swingRecall": 0.9230769230769231, "threshold": 0.5}.
+Swing precision was 1.000, recall 0.923 and F1 0.960 at 0.50. The missed practice swing scored approximately 0.182. Lowering the threshold to 0.30 introduced two false positives while leaving the false negative. [Per-candidate predictions](predictions.json) · [Confusion matrix](confusion_matrix.json)
 
-## Baselines
+| Threshold | False positives | False negatives | Correct | Swing F1 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.30 | 2 | 1 | 30/33 | 0.889 |
+| 0.40 | 1 | 1 | 31/33 | 0.923 |
+| 0.50 | 0 | 1 | 32/33 | 0.960 |
+| 0.60 | 0 | 1 | 32/33 | 0.960 |
+| 0.70 | 0 | 1 | 32/33 | 0.960 |
 
-Always NOT_SWING: {"accuracy": 0.6060606060606061, "confusionMatrix": {"fn": 13, "fp": 0, "tn": 20, "tp": 0}, "f1": 0.0, "notSwingRecall": 1.0, "swingPrecision": 0.0, "swingRecall": 0.0, "threshold": 0.5}.
-Motion-score only: {"selection": "Threshold selected using training candidates only (maximum train F1, then recall)", "threshold": 0.3843, "train": {"accuracy": 0.6241610738255033, "confusionMatrix": {"fn": 4, "fp": 52, "tn": 43, "tp": 50}, "f1": 0.6410256410256411, "notSwingRecall": 0.45263157894736844, "swingPrecision": 0.49019607843137253, "swingRecall": 0.9259259259259259, "threshold": 0.3843}, "validation": {"accuracy": 0.7878787878787878, "confusionMatrix": {"fn": 2, "fp": 5, "tn": 15, "tp": 11}, "f1": 0.7586206896551724, "notSwingRecall": 0.75, "swingPrecision": 0.6875, "swingRecall": 0.8461538461538461, "threshold": 0.3843}}.
+The deployment threshold is fixed at 0.50. A prospective test needs later captures and human labels assigned independently of the prediction. [Threshold sweep](threshold_analysis.csv)
 
-## Threshold analysis
+## Export and Android checks
 
-| Threshold | SWING recall | SWING precision | NOT_SWING recall | Accuracy | F1 |
-|---:|---:|---:|---:|---:|---:|
-| 0.30 | 0.923 | 0.857 | 0.900 | 0.909 | 0.889 |
-| 0.40 | 0.923 | 0.923 | 0.950 | 0.939 | 0.923 |
-| 0.50 | 0.923 | 1.000 | 1.000 | 0.970 | 0.960 |
-| 0.60 | 0.923 | 1.000 | 1.000 | 0.970 | 0.960 |
-| 0.70 | 0.923 | 1.000 | 1.000 | 0.970 | 0.960 |
+The training-time report recorded that ONNX export was unavailable in that environment. A subsequent export produced an opset-17 graph with input `frames` of shape `[1,10,3,160,160]` and one logit. On the same 33 validation candidates, ONNX Runtime and PyTorch agreed on all classes. The maximum absolute probability difference was 9.3583 × 10⁻⁶. The checkpoint is 4,435,937 bytes. The training run reported 62.7 ms mean CPU inference per candidate on its host. This is a host benchmark. [Export report](onnx_export_report.json) · [Paired probabilities](onnx_parity_predictions.json)
 
-## Errors at 0.50
+The physical Android report covers five selected fixtures on a Huawei VOG-L29, API 29. Full input tensor hashes matched and the maximum absolute probability difference was 1.2672 × 10⁻⁶. The handset reproduced the same false negative. Advisory inference and fixtures are in the Android debug source set. [Physical device records](../../android_validation/device_parity_report.json) · [Fixture methodology](../../ANDROID_V2_VALIDATION.md)
 
-False positives: 0; false negatives: 1.
-- One practice swing was classified as a non-swing. Identifying session details are withheld.
-
-## Overfitting and recommendation
-
-Clear overfitting tendency: training loss is near zero while validation loss is materially higher; perfect validation accuracy is based on only 10 candidates.
-Best-checkpoint train/validation loss: 0.020864 / 0.157324.
-The held-out set contains only 10 candidates from 5 capture groups. Treat all metrics as preliminary and inspect every prediction before deciding on integration.
-**Recommendation: COLLECT_MORE_DATA: do not integrate v1 yet. The visual model clearly beats both baselines, but validation has only 10 candidates from 5 capture groups and two probabilities are close to the 0.50 boundary. Expand golfer, range, lighting, clothing, camera-position, and hard-negative coverage, then rerun the unchanged grouped protocol.**
-
-## ONNX and inference
-
-Checkpoint size: 4435937 bytes. Mean CPU candidate inference on this laptop: 62.7 ms. ONNX: {"reason": "onnx Python package is not installed", "status": "not_exported"}.
-
-See `predictions.json`, `metrics.json`, `threshold_analysis.json`, `confusion_matrix.png`, and `learning_curves.png` for complete machine-readable results.
+**Reading the original artifacts.** The training report generator reused v1 wording about ten validation candidates and the initial ONNX status. The tables here use the v2 predictions, numeric metrics and later export/device records. The original experiment outputs remain available for inspection. [v1 comparison](../v1/README.md) · [ML results across the project](../../../../../docs/ml-results.md)

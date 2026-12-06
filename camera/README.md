@@ -17,9 +17,8 @@ service. Invalid updates are rejected without changing the file or effective
 configuration, and settings cannot be changed while the camera is recording
 or processing.
 
-The Android app will eventually edit these settings through `PUT /config`.
-Authentication has not been implemented yet, so this endpoint is currently
-intended only for use on a trusted local network.
+The [Android camera configuration client](../GolfCam_Android_MVP/app/src/main/java/com/golfcam/app/data/CameraConfigRepository.kt)
+reads and updates these settings. The prototype uses unauthenticated HTTP on a trusted local network.
 
 `GET /device` returns the canonical non-secret identity from
 `/var/lib/golfcam/device.json`. `PUT /device/role` accepts only `face`, `dtl`, or
@@ -30,10 +29,11 @@ unassigned or the identity file is unavailable. Actual Wi-Fi credentials,
 device secrets, and populated production environment files must never be
 committed to the repository.
 
-Run the configuration tests from the repository root with:
+Run the host-side camera and provisioning tests from the repository root with Flask, pytest,
+NumPy, OpenCV and the FFmpeg executable available.
 
 ```text
-python -m unittest discover -s camera/tests -v
+python -m pytest -q camera/tests
 ```
 
 ## Manual recording API
