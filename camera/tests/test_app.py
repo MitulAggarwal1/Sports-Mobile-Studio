@@ -1,7 +1,10 @@
 import json
 import os
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -75,12 +78,12 @@ class CameraConfigTests(unittest.TestCase):
                     "state": "ready",
                     "error": None,
                     "recordingStartedAt": None,
+                    "firstFrameCapturedAt": None,
+                    "previewError": None,
                     "recordingFinishedAt": None,
                 }
             )
         app_module.recording_stop_requested.clear()
-        with app_module.recording_process_lock:
-            app_module.recording_process = None
 
         self.client = app_module.app.test_client()
 
@@ -185,6 +188,8 @@ class CameraConfigTests(unittest.TestCase):
             "--bitrate": "12000000",
             "--denoise": "cdn_off",
             "--autofocus-mode": "auto",
+            "--metadata": str(app_module.PTS_FILE.with_suffix(".metadata.json")),
+            "--metadata-format": "json",
         }
         for option, expected_value in expected_options.items():
             with self.subTest(option=option):
@@ -197,6 +202,8 @@ class CameraConfigTests(unittest.TestCase):
         self.assertEqual(command[command.index("-t") + 1], "0")
 
     def test_manual_start_transitions_to_recording_and_duplicate_is_409(self):
+        with app_module.state_lock:
+            app_module.camera_state["firstFrameCapturedAt"] = 1798303322.185287
         with mock.patch.object(app_module.threading, "Thread") as thread:
             first = self.client.post("/record/start")
             duplicate = self.client.post("/record/start")
@@ -205,6 +212,7 @@ class CameraConfigTests(unittest.TestCase):
         self.assertEqual(first.get_json()["mode"], "manual")
         self.assertEqual(duplicate.status_code, 409)
         self.assertEqual(self.client.get("/status").get_json()["state"], "recording")
+        self.assertIsNone(self.client.get("/status").get_json()["firstFrameCapturedAt"])
         thread.return_value.start.assert_called_once_with()
 
     def test_stop_while_recording_requests_process_shutdown(self):
@@ -234,19 +242,223 @@ class CameraConfigTests(unittest.TestCase):
         with mock.patch.object(app_module.time, "time", side_effect=[1004.3468504, 1021.5]):
             app_module.set_state("recording")
             recording = self.client.get("/status").get_json()
+            with app_module.state_lock:
+                app_module.camera_state["firstFrameCapturedAt"] = 1005.6
             app_module.set_state("ready")
             ready = self.client.get("/status").get_json()
 
         self.assertTrue(recording["busy"])
         self.assertEqual(recording["recordingStartedAt"], 1004.3468504)
+        self.assertIsNone(recording["firstFrameCapturedAt"])
+        self.assertEqual(ready["recordingStartedAt"], recording["recordingStartedAt"])
+        self.assertEqual(ready["firstFrameCapturedAt"], 1005.6)
         self.assertFalse(ready["busy"])
         self.assertEqual(ready["recordingFinishedAt"], 1021.5)
+
+    def test_first_frame_uses_unix_seconds_and_checks_pts_in_milliseconds(self):
+        pts = Path(self.runtime_directory.name) / "latest.pts"
+        metadata = pts.with_suffix(".metadata.json")
+        first = 1_798_303_322_185_287_000
+        frames = [{"FrameWallClock": first + ns} for ns in (0, 33_333_333, 99_999_999)]
+        metadata.write_text(json.dumps(frames))
+        pts.write_text("# timecode format v2\n0\n33.333\n100\n")
+        self.assertEqual(app_module.read_first_frame_timestamp(metadata, pts), first / 1e9)
+
+    def test_unusable_frame_metadata_leaves_timestamp_unavailable(self):
+        pts = Path(self.runtime_directory.name) / "latest.pts"
+        metadata = pts.with_suffix(".metadata.json")
+        first = 1_798_303_322_185_287_000
+        frames = [{"FrameWallClock": first}, {"FrameWallClock": first + 33_000_000}]
+        self.assertIsNone(app_module.read_first_frame_timestamp(metadata, pts))
+        for data, times in [
+            ("[", "0\n33"), ([{}, {}], "0\n33"), (frames[:1], "0\n33"),
+            (frames, "0\nnan"), (frames, "1\n33"), (frames, "0\n35"),
+            (frames[::-1], "0\n33"), ([{"FrameWallClock": 123}, frames[1]], "0\n33"),
+        ]:
+            with self.subTest(data=data, times=times):
+                metadata.write_text(data if isinstance(data, str) else json.dumps(data))
+                pts.write_text(times)
+                self.assertIsNone(app_module.read_first_frame_timestamp(metadata, pts))
+
+    def test_worker_only_publishes_first_frame_from_this_recording(self):
+        directory = Path(self.runtime_directory.name)
+        pts = directory / "latest.pts"
+        metadata = pts.with_suffix(".metadata.json")
+        first = 1_798_303_322_185_287_000
+
+        def record(command, duration_ms):
+            app_module.set_state("recording")
+            pts.write_text("0\n33\n")
+            if provide_metadata:
+                metadata.write_text(json.dumps([
+                    {"FrameWallClock": first}, {"FrameWallClock": first + 33_000_000}
+                ]))
+
+        # Simulate two successive recordings. The second must discard the first sidecar.
+        with mock.patch.multiple(
+            app_module, RECORDINGS_DIRECTORY=directory, PTS_FILE=pts,
+            H264_FILE=directory / "latest.h264", MKV_FILE=directory / "latest.mkv",
+            MP4_FILE=directory / "latest.mp4", run_recording_process=record,
+            stop_rtsp_preview=mock.DEFAULT, start_rtsp_preview=mock.DEFAULT,
+            run_command=mock.DEFAULT, validate_file=mock.DEFAULT,
+        ), mock.patch.object(app_module.time, "sleep"):
+            for provide_metadata in (True, False):
+                app_module.recording_worker(None)
+                status = self.client.get("/status").get_json()
+                self.assertEqual(status["state"], "ready")
+                self.assertIsNotNone(status["recordingStartedAt"])
+                self.assertEqual(status["firstFrameCapturedAt"], first / 1e9 if provide_metadata else None)
+
+    def test_stop_must_be_authorized_and_verified_before_any_camera_operation(self):
+        denied = subprocess.CalledProcessError(1, "systemctl", stderr="Authentication required")
+        timeout = subprocess.TimeoutExpired("systemctl", 7)
+        active = "LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=42"
+        for replies, expected in [
+            ([denied], "Authentication required"),
+            ([timeout], "timed out"),
+            ([mock.Mock(), mock.Mock(stdout=active)], "inactive/dead"),
+            ([mock.Mock(), mock.Mock(stdout="ActiveState=inactive")], "inactive/dead"),
+        ]:
+            with self.subTest(expected=expected), mock.patch.multiple(
+                app_module, run_command=mock.DEFAULT, run_recording_process=mock.DEFAULT,
+                delete_previous_recording_files=mock.DEFAULT, start_rtsp_preview=mock.DEFAULT
+            ) as commands:
+                commands["run_command"].side_effect = replies
+                app_module.recording_worker(None)
+                commands["run_command"].assert_any_call(
+                    ["/usr/bin/systemctl", "--no-ask-password", "stop", "mediamtx.service"], timeout=7)
+                commands["delete_previous_recording_files"].assert_not_called()
+                commands["run_recording_process"].assert_not_called()
+                commands["start_rtsp_preview"].assert_called_once()
+                status = self.client.get("/status").get_json()
+                self.assertEqual(status["state"], "error")
+                self.assertIn(expected, status["error"])
+                self.assertEqual(self.client.post("/record/stop").get_json()["error"], status["error"])
+
+    def test_systemd_state_and_rtsp_listener_are_both_required(self):
+        stopped = "LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0"
+        started = "LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=123"
+        with mock.patch.object(app_module, "preview_systemctl", side_effect=["", stopped, "", started]) as ctl, \
+                mock.patch.object(app_module.socket, "create_connection") as connect:
+            stream = connect.return_value.__enter__.return_value
+            stream.makefile.return_value.__enter__.return_value.readline.return_value = b"RTSP/1.0 200 OK\r\n"
+            app_module.stop_rtsp_preview()
+            app_module.start_rtsp_preview()
+            self.assertEqual(ctl.call_args_list, [mock.call(action) for action in ["stop", "show", "start", "show"]])
+            self.assertTrue(stream.sendall.call_args.args[0].startswith(b"OPTIONS "))
+        with mock.patch.object(app_module, "preview_systemctl"), \
+                mock.patch.object(app_module.socket, "create_connection", side_effect=ConnectionRefusedError()), \
+                mock.patch.object(app_module.time, "monotonic", side_effect=[0, 5]):
+            with self.assertRaisesRegex(RuntimeError, "RTSP listener unavailable"):
+                app_module.start_rtsp_preview()
+
+    def test_recording_and_restore_failures_are_both_reported(self):
+        with mock.patch.multiple(
+            app_module, RECORDINGS_DIRECTORY=Path(self.runtime_directory.name),
+            PTS_FILE=Path(self.runtime_directory.name) / "latest.pts",
+            delete_previous_recording_files=mock.DEFAULT, stop_rtsp_preview=mock.DEFAULT,
+            run_recording_process=mock.Mock(side_effect=RuntimeError("Device or resource busy")),
+            start_rtsp_preview=mock.Mock(side_effect=RuntimeError("start denied")),
+        ):
+            app_module.recording_worker(None)
+            status = self.client.get("/status").get_json()
+            self.assertEqual(status["state"], "error")
+            self.assertIn("Device or resource busy", status["error"])
+            self.assertIn("start denied", status["previewError"])
+            self.assertIn(status["previewError"], status["error"])
+
+    def test_recording_stays_reserved_through_restore_and_keeps_completed_video(self):
+        directory = Path(self.runtime_directory.name)
+        h264 = directory / "latest.h264"
+        pts = directory / "latest.pts"
+        mp4 = directory / "latest.mp4"
+        events = []
+
+        def record(command, duration_ms):
+            events.append("record")
+            app_module.set_state("recording")
+            events.append(self.client.get("/status").get_json()["recordingActive"])
+            h264.write_bytes(b"encoded")
+            events.append(self.client.get("/status").get_json()["recordingActive"])
+            pts.write_text("0\n33\n")
+            mp4.write_bytes(b"complete")
+
+        def restore():
+            events.append(self.client.get("/status").get_json()["state"])
+            events.append(self.client.post("/record/start").status_code)
+            raise RuntimeError("start denied")
+
+        with mock.patch.multiple(
+            app_module, RECORDINGS_DIRECTORY=directory, H264_FILE=h264, PTS_FILE=pts,
+            MP4_FILE=mp4, MKV_FILE=directory / "latest.mkv", run_recording_process=record,
+            stop_rtsp_preview=lambda: events.append("stop"), start_rtsp_preview=restore,
+            run_command=mock.DEFAULT, validate_file=mock.DEFAULT,
+        ):
+            app_module.recording_worker(None)
+            status = self.client.get("/status").get_json()
+            self.assertEqual(events, ["stop", "record", False, True, "processing", 409])
+            self.assertEqual(status["state"], "ready")
+            self.assertTrue(status["latestAvailable"])
+            self.assertFalse(status["recordingActive"])
+            self.assertIn("start denied", status["previewError"])
+            with self.client.get("/download/latest") as response:
+                self.assertEqual(response.data, b"complete")
 
     def test_config_endpoint_returns_effective_config(self):
         response = self.client.get("/config")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), VALID_CONFIG)
+
+    def test_three_manual_cycles_release_before_launch_and_restore_before_ready(self):
+        folder = Path(self.runtime_directory.name)
+        h264 = folder / "latest.h264"
+        pts = folder / "latest.pts"
+        mp4 = folder / "latest.mp4"
+        events = []
+        started = threading.Event()
+
+        def record(command, duration):
+            events.append("capture")
+            app_module.set_state("recording")
+            h264.write_bytes(b"encoded")
+            started.set()
+            if not app_module.recording_stop_requested.wait(3):
+                raise RuntimeError("test stop not received")
+            pts.write_text("0\n33\n")
+            pts.with_suffix(".metadata.json").write_text(json.dumps([
+                {"FrameWallClock": 1798303322185287000}, {"FrameWallClock": 1798303322218287000}
+            ]))
+
+        def convert(command, timeout):
+            if command[0] == "ffmpeg":
+                events.append("converted")
+                mp4.write_bytes(b"completed")
+
+        with mock.patch.multiple(
+            app_module, RECORDINGS_DIRECTORY=folder, H264_FILE=h264, PTS_FILE=pts,
+            MP4_FILE=mp4, MKV_FILE=folder / "latest.mkv", run_recording_process=record,
+            stop_rtsp_preview=lambda: events.append("stopped"), start_rtsp_preview=lambda: events.append("restored"),
+            run_command=convert, validate_file=mock.DEFAULT,
+        ):
+            for cycle in range(3):
+                started.clear()
+                self.assertEqual(self.client.post("/record/start").status_code, 202)
+                self.assertTrue(started.wait(3))
+                self.assertTrue(self.client.get("/status").get_json()["recordingActive"])
+                self.assertEqual(self.client.post("/record/stop").status_code, 202)
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    status = self.client.get("/status").get_json()
+                    if not status["busy"]:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(status["state"], "ready", status)
+                self.assertIsNone(status["previewError"])
+                self.assertAlmostEqual(status["firstFrameCapturedAt"], 1798303322.185287, places=5)
+                with self.client.get("/download/latest") as response:
+                    self.assertEqual(response.data, b"completed")
+                self.assertEqual(events, ["stopped", "capture", "converted", "restored"] * (cycle + 1))
 
     def test_device_endpoint_returns_canonical_non_secret_identity(self):
         response = self.client.get("/device")

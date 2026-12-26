@@ -9,7 +9,7 @@ Native SwiftUI companion to the existing GolfCam Android app. The apps are delib
 - A physical iPhone on the same Wi-Fi network as both cameras for REST/discovery testing
 - Face-On and DTL cameras exposing port 8080
 
-Networking uses `URLSession`, discovery uses `Network.framework`, recorded-video playback uses `AVPlayer`, persistence uses app-private Application Support storage, and UI uses SwiftUI. Live RTSP alignment uses `VLCKitSPM` (VLCKit 3.6) because AVFoundation does not support the cameras' RTSP stream.
+Networking uses `URLSession`, discovery uses `Network.framework`, recorded-video playback uses `AVPlayer`, persistence uses app-private Application Support storage, and UI uses SwiftUI. Camera previews use Network.framework for RTSP/TCP and VideoToolbox for H.264. The existing VLCKit 3.6 package provides compatibility retries and Demo playback.
 
 ## Build and test
 
@@ -44,7 +44,7 @@ REST mode follows the Android workflow:
 4. Probe TCP port 8080 with bounded concurrency.
 5. Call `GET /health`, identify `face` and `dtl`, then cache successful URLs.
 6. Enable Record only when both cameras are healthy and ready.
-7. Submit `POST /record/start` to both cameras concurrently and require both to confirm recording with independent start timestamps.
+7. Submit `POST /record/start` to both cameras concurrently and collect launch timestamps when available.
 8. Record until the user presses Stop, then submit `POST /record/stop` to both and poll until both videos are ready.
 9. Download both files concurrently into `.part` files, validate and atomically rename them, then persist `timing.json`.
 10. Analyze Face-On for swing candidates, preview candidates against both synchronized raw files, and export the chosen window into a new processed pair or review the unchanged raw pair.
@@ -73,12 +73,17 @@ Application Support/
 └── captures/
     └── <ISO-8601 capture id>/
         ├── face.mp4
-        └── dtl.mp4
+        ├── dtl.mp4
+        ├── timing.json
+        ├── selected-swing.json  (if a swing was saved)
+        └── processed/           (exported swing clips)
 ```
 
 Incomplete downloads are removed. The Video Bank lists only folders containing both finished files.
 
 ## Review behavior
+
+Linked review and swing processing use the two first-frame capture times when both are valid. If either is unavailable, both views use the existing launch-based calculation. Older captures still open without the new keys. **Review controls → Synchronization** shows both signed offsets, the automatic source, the current files' media origins and the applied seek offset. See [Build 10 verification](../Build-10-verification.md) for the calculation and device checks.
 
 The review screen owns two independent `AVPlayer` instances and supports linked or independent seeking, exact frame stepping, 0.25×/0.5×/1× playback, impact markers, manual impact synchronization, pinch zoom, reset-to-start, Face/DTL maximise, split view, portrait, and landscape.
 
@@ -94,7 +99,7 @@ Debug builds expose Settings â†’ GolfCam Developer Tools â†’ Swing Det
 
 Settings exposes independent 0°/90°/180°/270° preview rotation for each camera. Camera Setup reads `GET /config`, preserves server-owned fields, updates bitrate and auto/manual shutter through `PUT /config`, handles busy responses, and can restore the Android app's recommended recording values.
 
-Alignment opens both `rtsp://<camera-host>:8554/preview` feeds, applies the configured rotations, and provides framing guides, pause/resume, and refresh. Leaving releases both VLC players and observes the same 11-second camera-release window as Android before returning to recording.
+Alignment opens both `rtsp://<camera-host>:8554/preview` feeds, applies the configured rotations, and provides framing guides, pause/resume, and refresh. Leaving closes both sessions before dismissal. Immediate recording depends on the [camera handoff update](../../camera/deploy/preview-transition.md). The prior server can leave the camera busy after the last viewer disconnects. See the [device checklist](../Build-10-device-checklist.md).
 
 ## Physical-device checks
 

@@ -63,7 +63,8 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertEqual(stages, [.preparing, .recording, .finalizing, .downloading, .ready])
         XCTAssertEqual(raw.faceRecordingStartedAtSeconds, 100)
         XCTAssertEqual(raw.captureTiming?.dtlRecordingStartedAtSeconds, 100.2)
-        XCTAssertEqual(raw.dtlRecordingStartedAtSeconds, raw.captureTiming?.effectiveDTLStart)
+        XCTAssertNil(raw.captureTiming?.firstFrameOffset)
+        XCTAssertEqual(raw.dtlRecordingStartedAtSeconds, raw.captureTiming?.selected.dtl)
         let processed = raw.faceVideoURL.deletingLastPathComponent().appendingPathComponent("processed")
         try FileManager.default.createDirectory(at: processed, withIntermediateDirectories: true)
         let saved = SavedSwing(faceFile: "s-face.mp4", dtlFile: "s-dtl.mp4", faceStart: 102, dtlStart: 102,
@@ -89,11 +90,50 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertEqual(ReviewMedia(raw: raw).session(showSwing: true), raw)
     }
 
+    func testReadyFirstFramesOverrideLaunchAndSurviveVideoBankReopen() async throws {
+        let face = URL(string: "http://face.invalid")!, dtl = URL(string: "http://dtl.invalid")!
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bank = CaptureBank(root: root)
+        let client = MockCameraClient(cameras: [face: .face, dtl: .dtl],
+                                      firstFrames: [.face: 1_798_303_322.125, .dtl: 1_798_303_322])
+        let repo = RestCameraRepository(urls: CameraURLs(face: face, dtl: dtl), client: client, captureBank: bank)
+        try await repo.startRecording { _ in }
+        let raw = try await repo.stopRecording { _ in }
+        XCTAssertEqual(raw.captureTiming?.selected.source, .firstFrame)
+        XCTAssertEqual(try XCTUnwrap(raw.captureTiming?.launchOffset), -0.2, accuracy: 0.000001)
+        XCTAssertNotNil(raw.captureTiming?.observedOffsetLow)
+        XCTAssertEqual(raw.mediaOffset, 0.125)
+        XCTAssertEqual(raw.faceRecordingStartedAtSeconds, 1_798_303_322.125)
+        XCTAssertEqual(raw.dtlRecordingStartedAtSeconds, 1_798_303_322)
+        let captures = await CaptureBank(root: root).captures()
+        XCTAssertEqual(captures.first?.session, raw)
+    }
+
+    func testWaitsForEncoderOutputAndRetainsVideoOnPreviewRestoreWarning() async throws {
+        let face = URL(string: "http://face.invalid")!, dtl = URL(string: "http://dtl.invalid")!
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = MockCameraClient(cameras: [face: .face, dtl: .dtl], transition: true)
+        let bank = CaptureBank(root: root)
+        let repo = RestCameraRepository(urls: CameraURLs(face: face, dtl: dtl), client: client, captureBank: bank)
+        try await repo.startRecording { _ in }
+        let polls = await client.recordingPolls
+        XCTAssertEqual(polls, [.face: 2, .dtl: 2])
+        let raw = try await repo.stopRecording { _ in }
+        XCTAssertTrue(raw.previewWarning?.contains("Face-On: Preview restoration failed") == true)
+        let captures = await bank.captures()
+        XCTAssertEqual(captures.count, 1)
+        XCTAssertNil(captures.first?.session.previewWarning)
+        XCTAssertEqual(captures.first?.session.captureTiming, raw.captureTiming)
+    }
+
     func testRawDownloadsSurviveMissingStartsAndUseLateFinalMetadata() async throws {
         let face = URL(string: "http://face.invalid")!, dtl = URL(string: "http://dtl.invalid")!
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let client = MockCameraClient(cameras: [face: .face, dtl: .dtl], lateMetadata: true)
+        let client = MockCameraClient(cameras: [face: .face, dtl: .dtl], lateMetadata: true,
+                                      firstFrames: [.face: .nan, .dtl: 1_798_303_322])
         let bank = CaptureBank(root: root)
         let repo = RestCameraRepository(urls: CameraURLs(face: face, dtl: dtl), client: client, captureBank: bank)
         let events = CaptureEvents()
@@ -103,6 +143,9 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertEqual(stages, [.preparing, .recording, .finalizing, .downloading, .ready])
         XCTAssertEqual(raw.faceRecordingStartedAtSeconds, 100)
         XCTAssertNil(raw.dtlRecordingStartedAtSeconds)
+        XCTAssertNil(raw.captureTiming?.faceFirstFrameCapturedAtSeconds)
+        XCTAssertEqual(raw.captureTiming?.dtlFirstFrameCapturedAtSeconds, 1_798_303_322)
+        XCTAssertEqual(raw.captureTiming?.selected.source, .unavailable)
         XCTAssertNil(raw.mediaOffset)
         let captures = await bank.captures()
         XCTAssertEqual(captures.first?.session, raw)
@@ -132,9 +175,14 @@ private actor MockPortProbe: PortProbing {
 private actor MockCameraClient: CameraHTTPClient {
     private var recording: Set<URL> = []
     let lateMetadata: Bool
-    init(cameras: [URL: CameraRole], lateMetadata: Bool = false) {
+    let firstFrames: [CameraRole: Double]
+    let transition: Bool
+    private(set) var recordingPolls: [CameraRole: Int] = [:]
+    init(cameras: [URL: CameraRole], lateMetadata: Bool = false, firstFrames: [CameraRole: Double] = [:], transition: Bool = false) {
         self.cameras = cameras
         self.lateMetadata = lateMetadata
+        self.firstFrames = firstFrames
+        self.transition = transition
     }
     let cameras: [URL: CameraRole]
 
@@ -146,10 +194,13 @@ private actor MockCameraClient: CameraHTTPClient {
     func status(at baseURL: URL) async throws -> HTTPResult<StatusResponse> {
         guard let role = cameras[baseURL] else { throw URLError(.cannotConnectToHost) }
         let active = recording.contains(baseURL)
+        if active { recordingPolls[role, default: 0] += 1 }
         let stamp: Double? = lateMetadata ? (!active && role == .face ? 100 : nil) : (active ? (role == .face ? 100 : 100.2) : nil)
         return HTTPResult(statusCode: 200, value: StatusResponse(role: role, state: active ? "recording" : "ready",
                           latestAvailable: !active, error: nil, message: nil, ready: !active, busy: active,
-                          recordingStartedAt: stamp))
+                          recordingStartedAt: stamp, firstFrameCapturedAt: active ? nil : firstFrames[role],
+                          recordingActive: transition ? active && recordingPolls[role] == 2 : nil,
+                          previewError: transition && !active && role == .face ? "Preview restoration failed" : nil))
     }
 
     func startRecording(at baseURL: URL) async throws -> HTTPResult<RecordResponse> {
@@ -159,7 +210,7 @@ private actor MockCameraClient: CameraHTTPClient {
 
     func stopRecording(at baseURL: URL) async throws -> HTTPResult<RecordResponse> {
         recording.remove(baseURL)
-        return HTTPResult(statusCode: 202, value: RecordResponse(accepted: true, sessionId: "test", error: nil))
+        return HTTPResult(statusCode: transition ? 200 : 202, value: RecordResponse(accepted: true, sessionId: "test", error: nil))
     }
 
     func latest(at baseURL: URL) async throws -> HTTPResult<LatestResponse> {

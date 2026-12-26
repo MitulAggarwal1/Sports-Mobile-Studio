@@ -64,6 +64,55 @@ final class SwingAndSystemTests: XCTestCase {
                        plan.dtlTrim.recordingStartedAtSeconds + plan.dtlTrim.localStartSeconds, accuracy: 0.0001)
     }
 
+    func testFirstFrameOriginsReachDetectionTrimAndReopenedSwingWithoutDoubleOffset() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("capture")
+        let processed = directory.appendingPathComponent("processed")
+        try FileManager.default.createDirectory(at: processed, withIntermediateDirectories: true)
+        let timing = CaptureTimingMetadata(faceRecordingStartedAtSeconds: nil, dtlRecordingStartedAtSeconds: nil,
+                                           faceFirstFrameCapturedAtSeconds: 1_798_303_322.125, dtlFirstFrameCapturedAtSeconds: 1_798_303_322)
+        let raw = GolfSession(id: "capture", faceVideoURL: directory.appendingPathComponent("face.mp4"),
+                              dtlVideoURL: directory.appendingPathComponent("dtl.mp4"), rawTiming: timing)
+        try JSONEncoder().encode(timing).write(to: directory.appendingPathComponent("timing.json"))
+        try Data([1]).write(to: raw.faceVideoURL)
+        try Data([2]).write(to: raw.dtlVideoURL)
+
+        let workflow = PostStopSwingWorkflow(engine: TestSwingDetector())
+        let detection = try await workflow.detectFaceOn(session: raw)
+        XCTAssertEqual(detection.sourceRecordingStartedAtSeconds, timing.faceFirstFrameCapturedAtSeconds)
+        let candidate = try XCTUnwrap(detection.candidates.first)
+        let plan = try TwoCameraSwingTrimPlanner().plan(candidate: candidate,
+            faceOn: CameraRecordingTiming(camera: .face, recordingStartedAtSeconds: raw.faceRecordingStartedAtSeconds, sourceDurationSeconds: 10),
+            dtl: CameraRecordingTiming(camera: .dtl, recordingStartedAtSeconds: raw.dtlRecordingStartedAtSeconds, sourceDurationSeconds: 10))
+        XCTAssertEqual(plan.faceOnTrim.localStartSeconds, 1.5)
+        XCTAssertEqual(plan.dtlTrim.localStartSeconds, 1.625)
+
+        func output(_ window: CameraTrimWindow, actual: Double) throws -> TrimmedCameraVideo {
+            let url = processed.appendingPathComponent("\(window.camera.rawValue).mp4")
+            try Data([3]).write(to: url)
+            return TrimmedCameraVideo(camera: window.camera, outputURL: url, requestedLocalStartSeconds: window.localStartSeconds,
+                                      requestedLocalEndSeconds: window.localEndSeconds, actualLocalStartSeconds: actual,
+                                      actualLocalEndSeconds: actual + 2, outputDurationSeconds: 2)
+        }
+        let result = try TwoCameraTrimResult(plan: plan, selectedCandidate: candidate,
+                                             faceOnOutput: output(plan.faceOnTrim, actual: 1.5),
+                                             dtlOutput: output(plan.dtlTrim, actual: 1.640625), processingDurationSeconds: 0)
+        let clip = await workflow.trimmedSession(from: result, raw: raw)
+        XCTAssertEqual(clip.mediaOffset, -0.015625)
+        let saved = SavedSwing(faceFile: clip.faceVideoURL.lastPathComponent, dtlFile: clip.dtlVideoURL.lastPathComponent,
+                               faceStart: clip.faceRecordingStartedAtSeconds, dtlStart: clip.dtlRecordingStartedAtSeconds,
+                               duration: 2, originalDuration: 10)
+        let bank = CaptureBank(root: root)
+        try await bank.saveSwing(saved, for: raw)
+        let captures = await bank.captures()
+        let capture = try XCTUnwrap(captures.first)
+        let reopened = try XCTUnwrap(capture.savedSwing?.session(for: capture.session))
+        XCTAssertEqual(capture.session.mediaOffset, 0.125)
+        XCTAssertEqual(reopened.captureTiming, timing)
+        XCTAssertEqual(reopened.mediaOffset, -0.015625)
+    }
+
     func testMotionDetectorExtractsCandidate() {
         let detector = MotionSwingDetector()
         let samples = (0..<12).map { index in
@@ -72,5 +121,14 @@ final class SwingAndSystemTests: XCTestCase {
         let candidates = detector.extractCandidates(samples: samples)
         XCTAssertEqual(candidates.count, 1)
         XCTAssertEqual(candidates.first?.peakMotionSeconds, 0)
+    }
+}
+
+private struct TestSwingDetector: SwingDetectionEngine {
+    func analyze(video: LocalVideo) async throws -> SwingDetectionResult {
+        SwingDetectionResult(candidates: [SwingCandidate(startSeconds: 2, endSeconds: 3, peakMotionSeconds: 2.5, score: 1)],
+                             sourceDurationSeconds: 10, analysisDurationSeconds: 0, backend: "test", framesAnalyzed: 0,
+                             sourceVideoID: video.id, sourceRecordingStartedAtSeconds: video.recordingStartedAtSeconds,
+                             sourceCameraID: video.sourceCameraID)
     }
 }

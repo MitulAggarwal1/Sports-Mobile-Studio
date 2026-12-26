@@ -42,11 +42,8 @@ actor CaptureBank {
                 capturedAt: date,
                 faceBytes: Int64(faceValues?.fileSize ?? 0),
                 dtlBytes: Int64(dtlValues?.fileSize ?? 0),
-                session: GolfSession(
-                    id: directory.lastPathComponent, faceVideoURL: face, dtlVideoURL: dtl, fps: 30,
-                    faceRecordingStartedAtSeconds: timing?.faceRecordingStartedAtSeconds,
-                    dtlRecordingStartedAtSeconds: timing?.effectiveDTLStart, captureTiming: timing
-                ), savedSwing: swing
+                session: GolfSession(id: directory.lastPathComponent, faceVideoURL: face, dtlVideoURL: dtl,
+                                     rawTiming: timing), savedSwing: swing
             )
         }.sorted { $0.capturedAt > $1.capturedAt }
     }

@@ -267,14 +267,14 @@ MAX_MANUAL_DURATION_SECONDS = 30 * 60
 # =============================================================================
 
 state_lock = threading.Lock()
-recording_process_lock = threading.Lock()
-recording_process: subprocess.Popen[str] | None = None
 recording_stop_requested = threading.Event()
 
 camera_state: dict[str, Any] = {
     "state": "ready",
     "error": None,
     "recordingStartedAt": None,
+    "firstFrameCapturedAt": None,
+    "previewError": None,
     "recordingFinishedAt": None,
 }
 
@@ -305,45 +305,60 @@ def run_command(
     )
 
 
-def run_optional_command(command: list[str]) -> None:
-    subprocess.run(
-        command,
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+# The polkit rule grants golf only start/stop of this specific unit.
+PREVIEW_UNIT = "mediamtx.service"
 
 
-# =============================================================================
-# MEDIAMTX CONTROL
-# =============================================================================
+def preview_systemctl(action: str) -> str:
+    command = ["/usr/bin/systemctl", "--no-ask-password", action, PREVIEW_UNIT]
+    if action == "show":
+        command += ["--property=LoadState,ActiveState,SubState,MainPID"]
+    try:
+        return run_command(command, timeout=7).stdout
+    except subprocess.CalledProcessError as error:
+        reason = (error.stderr or "").strip() or f"exit {error.returncode}"
+    except (OSError, subprocess.TimeoutExpired) as error:
+        reason = str(error)
+    raise RuntimeError(f"MediaMTX {action} failed: {reason}")
+
+
+def check_preview_service(running: bool) -> None:
+    info = preview_systemctl("show")
+    fields = dict(line.split("=", 1) for line in info.splitlines() if "=" in line)
+    state = fields.get("ActiveState"), fields.get("SubState")
+    pid = fields.get("MainPID", "")
+    expected = ("active", "running") if running else ("inactive", "dead")
+    if (fields.get("LoadState") != "loaded" or state != expected or
+            not pid.isdecimal() or (int(pid) > 0) != running):
+        raise RuntimeError(
+            f"MediaMTX did not reach {expected[0]}/{expected[1]}: {info.strip()}"
+        )
+
 
 def stop_rtsp_preview() -> None:
-    """
-    Stop MediaMTX before recording so that rpicam-vid can use the camera.
-    """
-    run_optional_command(
-        [
-            "systemctl",
-            "stop",
-            "mediamtx.service",
-        ]
-    )
-
-    time.sleep(0.7)
+    # systemctl waits for the stop job, including the service's control group.
+    preview_systemctl("stop")
+    check_preview_service(False)
 
 
 def start_rtsp_preview() -> None:
-    """
-    Restart MediaMTX after recording and MP4 conversion have finished.
-    """
-    run_optional_command(
-        [
-            "systemctl",
-            "start",
-            "mediamtx.service",
-        ]
-    )
+    preview_systemctl("start")
+    # Type=simple may be active before the listener opens. OPTIONS does not
+    # request the on-demand camera source or compete with a future recording.
+    deadline = time.monotonic() + 4
+    while True:
+        try:
+            with socket.create_connection(("127.0.0.1", 8554), timeout=0.5) as stream:
+                stream.sendall(b"OPTIONS rtsp://127.0.0.1:8554/preview RTSP/1.0\r\nCSeq: 1\r\n\r\n")
+                with stream.makefile("rb") as response:
+                    if not response.readline(256).startswith(b"RTSP/1.0 200 "):
+                        raise OSError("RTSP OPTIONS rejected")
+            break
+        except OSError as error:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"MediaMTX RTSP listener unavailable: {error}") from error
+            time.sleep(0.15)
+    check_preview_service(True)
 
 
 # =============================================================================
@@ -417,6 +432,10 @@ def build_rpicam_vid_command(
         "4.2",
         "--save-pts",
         str(PTS_FILE),
+        "--metadata",
+        str(PTS_FILE.with_suffix(".metadata.json")),
+        "--metadata-format",
+        "json",
         "--inline",
         "-o",
         str(H264_FILE),
@@ -436,8 +455,6 @@ def run_recording_process(
     command: list[str],
     duration_ms: int | None,
 ) -> None:
-    global recording_process
-
     timeout_seconds = (
         (duration_ms / 1000) + 20
         if duration_ms is not None
@@ -452,8 +469,6 @@ def run_recording_process(
             stderr=error_log,
             text=True,
         )
-        with recording_process_lock:
-            recording_process = process
         with state_lock:
             camera_state["recordingStartedAt"] = recording_started_at
         try:
@@ -484,20 +499,63 @@ def run_recording_process(
                     stderr=error_log.read(),
                 )
         finally:
-            with recording_process_lock:
-                if recording_process is process:
-                    recording_process = None
+            # Only reap the child this worker launched, including on I/O errors.
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
 
 
-def request_recording_stop() -> bool:
-    recording_stop_requested.set()
-    with recording_process_lock:
-        process = recording_process
-    return process is not None and process.poll() is None
+def read_first_frame_timestamp(metadata_path, pts_path):
+    import json
+    import math
+
+    try:
+        metadata = json.loads(metadata_path.read_text())
+        pts = [
+            float(line)
+            for line in pts_path.read_text().splitlines()
+            if line.strip() and not line.startswith("#")
+        ]
+
+        if len(metadata) != len(pts) or len(pts) < 2:
+            raise ValueError("Frame metadata and PTS counts differ")
+
+        wall = [int(frame["FrameWallClock"]) for frame in metadata]
+
+        if not all(math.isfinite(p) for p in pts):
+            raise ValueError("Invalid presentation timestamps")
+
+        if not 10**18 <= wall[0] < 4 * 10**18:
+            raise ValueError("Unexpected wall-clock timestamp units")
+
+        if abs(pts[0]) > 0.001:
+            raise ValueError("Unexpected first presentation timestamp")
+
+        if any(b <= a for a, b in zip(wall, wall[1:])):
+            raise ValueError("Non-monotonic wall-clock timestamps")
+
+        error_ms = max(
+            abs((w - wall[0]) / 1e6 - p)
+            for w, p in zip(wall, pts)
+        )
+
+        if error_ms > 1.0:
+            raise ValueError("Frame timing discrepancy exceeds 1 ms")
+
+        return wall[0] / 1e9
+
+    except (OSError, ValueError, TypeError, KeyError, OverflowError) as error:
+        print(f"Frame timestamp unavailable: {error}", flush=True)
+        return None
 
 
 def recording_worker(duration_ms: int | None) -> None:
+    failure = None
+    preview_error = None
     try:
+        stop_rtsp_preview()
+        if recording_stop_requested.is_set():
+            raise RuntimeError("Recording cancelled during preview release.")
         with config_lock:
             recording_config = CAMERA_CONFIG
 
@@ -507,20 +565,7 @@ def recording_worker(duration_ms: int | None) -> None:
         )
 
         delete_previous_recording_files()
-
-        # Stop the RTSP preview so the camera becomes available.
-        stop_rtsp_preview()
-
-        # Stop any abandoned rpicam-vid process from an earlier failure.
-        run_optional_command(
-            [
-                "pkill",
-                "-x",
-                "rpicam-vid",
-            ]
-        )
-
-        time.sleep(0.3)
+        PTS_FILE.with_suffix(".metadata.json").unlink(missing_ok=True)
 
         camera_command = build_rpicam_vid_command(
             duration_ms,
@@ -595,35 +640,32 @@ def recording_worker(duration_ms: int | None) -> None:
             recording_config.recording.minimumValidFileSize,
         )
 
-        set_state("ready")
+        first_frame = read_first_frame_timestamp(
+            PTS_FILE.with_suffix(".metadata.json"), PTS_FILE
+        )
+        with state_lock:
+            camera_state["firstFrameCapturedAt"] = first_frame
 
     except subprocess.TimeoutExpired as error:
-        set_state(
-            "error",
-            f"A recording command timed out: {error}",
-        )
-
+        failure = f"A recording command timed out: {error}"
     except subprocess.CalledProcessError as error:
-        error_message = (
-            error.stderr.strip()
-            if error.stderr
-            else str(error)
-        )
-
-        set_state(
-            "error",
-            error_message,
-        )
-
+        failure = (error.stderr or "").strip() or str(error)
     except Exception as error:
-        set_state(
-            "error",
-            str(error),
-        )
-
+        failure = str(error) or type(error).__name__
     finally:
-        # Always restore the live preview service, even if recording fails.
-        start_rtsp_preview()
+        # Keep the capture reserved through restoration. A second worker must
+        # never stop the service while the first worker is about to start it.
+        try:
+            start_rtsp_preview()
+        except Exception as error:
+            preview_error = f"Preview restoration failed: {error}"
+            app.logger.error(preview_error)
+            if failure:
+                failure = f"{failure}. {preview_error}"
+        with state_lock:
+            camera_state["previewError"] = preview_error
+        # Completed videos remain downloadable even if only preview failed.
+        set_state("error" if failure else "ready", failure)
 
 
 # =============================================================================
@@ -750,8 +792,14 @@ def status():
     with state_lock:
         snapshot = dict(camera_state)
 
-    mp4_exists = MP4_FILE.exists()
-    h264_exists = H264_FILE.exists()
+    def size_if_present(path: Path) -> int | None:
+        try:
+            return path.stat().st_size
+        except FileNotFoundError:
+            return None
+
+    mp4_size = size_if_present(MP4_FILE)
+    h264_size = size_if_present(H264_FILE)
 
     return jsonify(
         {
@@ -772,19 +820,20 @@ def status():
                 "recordingStartedAt"
             ],
 
+            "firstFrameCapturedAt": snapshot["firstFrameCapturedAt"],
+            "previewError": snapshot["previewError"],
+            "recordingActive": (
+                snapshot["state"] == "recording"
+                and snapshot["recordingStartedAt"] is not None
+                and (h264_size or 0) > 0
+            ),
             "recordingFinishedAt": snapshot[
                 "recordingFinishedAt"
             ],
 
-            "latestAvailable": mp4_exists,
-
-            "latestSizeBytes": (
-                MP4_FILE.stat().st_size
-                if mp4_exists
-                else 0
-            ),
-
-            "rawRecordingAvailable": h264_exists,
+            "latestAvailable": mp4_size is not None,
+            "latestSizeBytes": mp4_size or 0,
+            "rawRecordingAvailable": h264_size is not None,
 
             "batteryPercent": None,
 
@@ -804,12 +853,14 @@ def start_recording(duration_ms: int | None):
                     "state": current_state,
                 }
             ), 409
+        recording_stop_requested.clear()
         camera_state["state"] = "recording"
         camera_state["error"] = None
+        camera_state["previewError"] = None
         camera_state["recordingStartedAt"] = None
+        camera_state["firstFrameCapturedAt"] = None
         camera_state["recordingFinishedAt"] = None
 
-    recording_stop_requested.clear()
     recording_thread = threading.Thread(
         target=recording_worker,
         args=(duration_ms,),
@@ -841,9 +892,11 @@ def record_start():
 def record_stop():
     with state_lock:
         current_state = camera_state["state"]
+        failure = camera_state["error"]
+        if current_state == "recording":
+            recording_stop_requested.set()
 
     if current_state == "recording":
-        request_recording_stop()
         return jsonify(
             {
                 "accepted": True,
@@ -862,7 +915,8 @@ def record_stop():
     return jsonify(
         {
             "accepted": False,
-            "message": "The camera is not recording.",
+            "message": failure or "The camera is not recording.",
+            "error": failure,
             "state": current_state,
         }
     ), 200

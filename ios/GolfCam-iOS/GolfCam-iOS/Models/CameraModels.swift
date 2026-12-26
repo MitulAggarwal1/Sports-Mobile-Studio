@@ -37,12 +37,35 @@ struct StatusResponse: Codable, Equatable, Sendable {
     let ready: Bool?
     let busy: Bool?
     let recordingStartedAt: Double?
+    let firstFrameCapturedAt: Double?
+    let recordingActive: Bool?
+    let previewError: String?
 
     private enum CodingKeys: String, CodingKey {
-        case role, state, latestAvailable, error, message, ready, busy, recordingStartedAt
+        case role, state, latestAvailable, error, message, ready, busy, recordingStartedAt, firstFrameCapturedAt
+        case recordingActive, previewError
     }
 
-    init(role: CameraRole?, state: String?, latestAvailable: Bool?, error: String?, message: String?, ready: Bool?, busy: Bool?, recordingStartedAt: Double? = nil) {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            role: try values.decodeIfPresent(CameraRole.self, forKey: .role),
+            state: try values.decodeIfPresent(String.self, forKey: .state),
+            latestAvailable: try values.decodeIfPresent(Bool.self, forKey: .latestAvailable),
+            error: try values.decodeIfPresent(String.self, forKey: .error),
+            message: try values.decodeIfPresent(String.self, forKey: .message),
+            ready: try values.decodeIfPresent(Bool.self, forKey: .ready),
+            busy: try values.decodeIfPresent(Bool.self, forKey: .busy),
+            recordingStartedAt: try? values.decode(Double.self, forKey: .recordingStartedAt),
+            firstFrameCapturedAt: try? values.decode(Double.self, forKey: .firstFrameCapturedAt),
+            recordingActive: try? values.decode(Bool.self, forKey: .recordingActive),
+            previewError: try? values.decode(String.self, forKey: .previewError)
+        )
+    }
+
+    init(role: CameraRole?, state: String?, latestAvailable: Bool?, error: String?, message: String?, ready: Bool?, busy: Bool?,
+         recordingStartedAt: Double? = nil, firstFrameCapturedAt: Double? = nil,
+         recordingActive: Bool? = nil, previewError: String? = nil) {
         self.role = role
         self.state = state
         self.latestAvailable = latestAvailable
@@ -50,7 +73,11 @@ struct StatusResponse: Codable, Equatable, Sendable {
         self.message = message
         self.ready = ready
         self.busy = busy
-        self.recordingStartedAt = recordingStartedAt
+        // Non-finite timestamps cannot be persisted by JSONEncoder. Keep the videos usable.
+        self.recordingStartedAt = recordingStartedAt.flatMap { $0.isFinite ? $0 : nil }
+        self.firstFrameCapturedAt = firstFrameCapturedAt.flatMap { $0.isFinite ? $0 : nil }
+        self.recordingActive = recordingActive
+        self.previewError = previewError
     }
 
     var isReadyForCapture: Bool {
@@ -106,9 +133,20 @@ struct GolfSession: Identifiable, Equatable, Sendable {
     let faceVideoURL: URL
     let dtlVideoURL: URL
     let fps: Int
+    // Origins of these media files. A trimmed file has its own origin even though
+    // it shares the raw capture's timing diagnostics and manual correction.
     let faceRecordingStartedAtSeconds: Double?
     let dtlRecordingStartedAtSeconds: Double?
     let captureTiming: CaptureTimingMetadata?
+    // Transient service condition, separate from the saved media timing.
+    var previewWarning: String?
+
+    init(id: String, faceVideoURL: URL, dtlVideoURL: URL, rawTiming: CaptureTimingMetadata?) {
+        let origins = rawTiming?.selected
+        self.init(id: id, faceVideoURL: faceVideoURL, dtlVideoURL: dtlVideoURL,
+                  faceRecordingStartedAtSeconds: origins?.face, dtlRecordingStartedAtSeconds: origins?.dtl,
+                  captureTiming: rawTiming)
+    }
 
     init(
         id: String,
@@ -142,31 +180,60 @@ struct GolfSession: Identifiable, Equatable, Sendable {
     }
 }
 
-// The Pi publishes time.time() from just before Popen, on its own clock.
-// Phone uptime observations bracket publication, including polling and network delay.
 struct CaptureTimingMetadata: Codable, Equatable, Sendable {
+    enum Source: String {
+        case firstFrame = "First-frame capture"
+        case launch = "Camera launch"
+        case phone = "Phone launch estimate"
+        case unavailable = "Unavailable"
+    }
+
     let faceRecordingStartedAtSeconds: Double?
     let dtlRecordingStartedAtSeconds: Double?
+    var faceFirstFrameCapturedAtSeconds: Double? = nil
+    var dtlFirstFrameCapturedAtSeconds: Double? = nil
     var observedOffsetLow: Double? = nil
     var observedOffsetHigh: Double? = nil
 
-    var measuredOffset: Double? {
+    var launchOffset: Double? {
         guard let f = faceRecordingStartedAtSeconds, let d = dtlRecordingStartedAtSeconds,
               f.isFinite, d.isFinite, (f - d).isFinite else { return nil }
         return f - d
     }
 
-    var conflictsWithPhone: Bool {
-        guard let offset = measuredOffset, let low = observedOffsetLow, let high = observedOffsetHigh else { return false }
-        // Publication follows process creation. Allow scheduling jitter before rejecting Pi clocks.
-        return offset < low - 0.05 || offset > high + 0.05
+    private var firstFrames: (face: Double, dtl: Double)? {
+        // Match the server's FrameWallClock sanity check, converted from ns to Unix seconds.
+        let unixSeconds = 1_000_000_000.0..<4_000_000_000.0
+        guard let face = faceFirstFrameCapturedAtSeconds, let dtl = dtlFirstFrameCapturedAtSeconds,
+              unixSeconds.contains(face), unixSeconds.contains(dtl) else { return nil }
+        return (face, dtl)
     }
 
-    var effectiveDTLStart: Double? {
-        guard conflictsWithPhone else { return dtlRecordingStartedAtSeconds }
-        guard let low = observedOffsetLow, let high = observedOffsetHigh, high >= low,
-              high - low <= 0.2, let face = faceRecordingStartedAtSeconds else { return nil }
-        return face - (low + high) / 2
+    var firstFrameOffset: Double? { firstFrames.map { $0.face - $0.dtl } }
+
+    var selected: (face: Double?, dtl: Double?, source: Source) {
+        if let frames = firstFrames { return (frames.face, frames.dtl, .firstFrame) }
+
+        // Phone uptime brackets publication of the launch timestamp only. Preserve
+        // the original jitter allowance and midpoint fallback for launch pairs.
+        let face = faceRecordingStartedAtSeconds, dtl = dtlRecordingStartedAtSeconds
+        guard let offset = launchOffset, let face else { return (face, dtl, .unavailable) }
+        guard let low = observedOffsetLow, let high = observedOffsetHigh,
+              offset < low - 0.05 || offset > high + 0.05 else { return (face, dtl, .launch) }
+        guard high >= low, high - low <= 0.2 else { return (face, nil, .unavailable) }
+        return (face, face - (low + high) / 2, .phone)
+    }
+}
+
+extension CaptureTimingMetadata {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        faceRecordingStartedAtSeconds = try values.decodeIfPresent(Double.self, forKey: .faceRecordingStartedAtSeconds)
+        dtlRecordingStartedAtSeconds = try values.decodeIfPresent(Double.self, forKey: .dtlRecordingStartedAtSeconds)
+        faceFirstFrameCapturedAtSeconds = try? values.decode(Double.self, forKey: .faceFirstFrameCapturedAtSeconds)
+        dtlFirstFrameCapturedAtSeconds = try? values.decode(Double.self, forKey: .dtlFirstFrameCapturedAtSeconds)
+        observedOffsetLow = try values.decodeIfPresent(Double.self, forKey: .observedOffsetLow)
+        observedOffsetHigh = try values.decodeIfPresent(Double.self, forKey: .observedOffsetHigh)
     }
 }
 

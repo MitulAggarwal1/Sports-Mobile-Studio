@@ -115,7 +115,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func record() {
-        guard captureTask == nil, case .ready(let cameras, _) = state, cameras.count == 2, cameras.allSatisfy(\.ready) else { return }
+        guard !showAlignment, captureTask == nil, case .ready(let cameras, _) = state, cameras.count == 2, cameras.allSatisfy(\.ready) else { return }
         reviewReturnsToBank = false
         candidateSelection = nil
         let currentSettings = settings
@@ -201,9 +201,10 @@ final class AppViewModel: ObservableObject {
         do {
             let detection = try await swingWorkflow.detectFaceOn(session: session)
             let review = try await swingWorkflow.prepareCandidateReview(session: session, detection: detection)
-            state = .swingSelection(cameras: cameras, raw: session, detection: detection, review: review, error: nil)
+            state = .swingSelection(cameras: cameras, raw: session, detection: detection, review: review, error: session.previewWarning)
         } catch {
-            state = .swingSelection(cameras: cameras, raw: session, detection: nil, review: nil, error: error.localizedDescription)
+            let detail = [session.previewWarning, error.localizedDescription].compactMap { $0 }.joined(separator: "\n")
+            state = .swingSelection(cameras: cameras, raw: session, detection: nil, review: nil, error: detail)
         }
     }
 
@@ -288,7 +289,10 @@ final class AppViewModel: ObservableObject {
 
     func openBank() { showVideoBank = true; refreshBank() }
 
-    func openAlignment() { showAlignment = true }
+    func openAlignment() {
+        guard captureTask == nil else { return }
+        showAlignment = true
+    }
 
     func refreshBank() {
         Task { captures = await captureBank.captures() }

@@ -75,8 +75,7 @@ final class ReviewViewModel: ObservableObject {
         }
         guard automaticOffset != nil else { return "Timing unavailable or incompatible. Linked positions use media zero." }
         if session.faceVideoURL == session.dtlVideoURL { return "Both views use the same video." }
-        if session.captureTiming?.conflictsWithPhone == true { return "Phone estimate of encoder startup. Camera clocks disagree." }
-        return "Estimated from encoder starts. Clock agreement and first-frame alignment are unverified."
+        return "Linked playback uses the estimated media origins."
     }
 
     var timingLabel: String {

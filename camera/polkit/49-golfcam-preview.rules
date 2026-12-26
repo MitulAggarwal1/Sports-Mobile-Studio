@@ -1,0 +1,9 @@
+// The unprivileged recorder can transfer ownership of the two camera modes.
+polkit.addRule(function(action, subject) {
+    if (action.id === "org.freedesktop.systemd1.manage-units" &&
+        subject.user === "golf" &&
+        action.lookup("unit") === "mediamtx.service" &&
+        (action.lookup("verb") === "start" || action.lookup("verb") === "stop")) {
+        return polkit.Result.YES;
+    }
+});

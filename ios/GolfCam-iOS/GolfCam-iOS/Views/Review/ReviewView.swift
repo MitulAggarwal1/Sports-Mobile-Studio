@@ -102,20 +102,22 @@ private struct ReviewPlayback: View {
                     Section("Synchronization") {
                         Text(model.timingDescription)
                         let timing = model.session.captureTiming
+                        LabeledContent("Automatic timing source", value: timing?.selected.source.rawValue ?? "Unavailable")
                         ForEach(CameraRole.allCases) { role in
                             let stamp = role == .face ? timing?.faceRecordingStartedAtSeconds : timing?.dtlRecordingStartedAtSeconds
                             LabeledContent("\(role.shortTitle) launch (Unix s)", value: stamp.map { String(format: "%.6f", $0) } ?? "Unavailable")
                         }
-                        LabeledContent("Camera launch Δ (FO − DTL)", value: offset(timing?.measuredOffset))
+                        LabeledContent("Camera launch Δ (FO − DTL)", value: offset(timing?.launchOffset))
+                        LabeledContent("First-frame Δ (FO − DTL)", value: offset(timing?.firstFrameOffset))
                         if let low = timing?.observedOffsetLow, let high = timing?.observedOffsetHigh {
-                            LabeledContent("Phone observation", value: "\(offset(low)) … \(offset(high))")
+                            LabeledContent("Phone launch range", value: "\(offset(low)) … \(offset(high))")
                         }
                         LabeledContent("Media origin Δ", value: offset(model.session.mediaOffset))
                         LabeledContent("Applied DTL seek offset", value: model.linked ? offset(model.timeline?.offset) : "Independent")
                         ForEach(CameraRole.allCases) { role in
                             LabeledContent(role.shortTitle, value: model.rates[role].map { String(format: "%.2f fps", $0) } ?? "Frame rate unavailable")
                         }
-                        Text("The camera API supplies no first-frame wall-clock timestamp. Frame stepping uses video sample times when available.")
+                        Text("Clock agreement between cameras is unverified. Phone observations cover encoder launch only. Frame stepping uses video sample times when available.")
                     }
                     Section("Editing") {
                         Button(annotationToolsVisible ? "Finish annotation" : "Annotate") {
@@ -155,7 +157,7 @@ private struct ReviewPlayback: View {
     }
 
     private func offset(_ value: Double?) -> String {
-        value.map { String(format: "%+.1f ms", $0 * 1000) } ?? "Unavailable"
+        value.map { String(format: "%+.3f ms", $0 * 1000) } ?? "Unavailable"
     }
 
     private func export(_ mode: ReviewExportMode) {

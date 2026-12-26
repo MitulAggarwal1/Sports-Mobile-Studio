@@ -46,6 +46,21 @@ recording start/finish timestamps. A 30-minute safety limit stops an abandoned
 manual recording. The legacy `POST /record` route remains available only for
 callers that explicitly provide `durationMs`; it has no default duration.
 
+`recordingStartedAt` still identifies encoder launch. A ready response can
+also contain `firstFrameCapturedAt` in Unix seconds on the camera's clock.
+The worker validates libcamera's `FrameWallClock` values against the saved
+presentation timestamps before publishing the first frame. Missing or invalid
+metadata leaves this field null. A new recording clears the previous value.
+The check does not measure clock agreement between cameras.
+
+The [Build 10 preview handoff](deploy/preview-transition.md) requires the
+reviewed polkit rule and systemd drop-in. Keep Flask running as `golf`.
+The worker waits for MediaMTX to stop before launching `rpicam-vid`, then
+restores the RTSP listener before publishing the terminal state. The optional
+`recordingActive` flag indicates encoder output during recording. Check
+`previewError` separately from the recording state. If only restoration
+fails, the completed pair remains available for download.
+
 ## Post-recording swing detector (Milestone 1)
 
 The isolated `src/swing_detection` module analyzes a downscaled, sampled copy

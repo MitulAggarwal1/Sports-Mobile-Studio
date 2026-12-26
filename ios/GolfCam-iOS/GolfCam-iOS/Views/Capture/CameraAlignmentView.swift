@@ -1,7 +1,9 @@
 import SwiftUI
 import VLCKitSPM
 
+@MainActor
 struct CameraAlignmentView: View {
+    @State private var sessions = AlignmentSessions()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     let addresses: CameraURLs
@@ -25,7 +27,8 @@ struct CameraAlignmentView: View {
                         let layout = row >= column ? AnyLayout(HStackLayout(spacing: 2)) : AnyLayout(VStackLayout(spacing: 2))
                         layout {
                             ForEach(CameraRole.allCases) { role in
-                                AlignmentPreview(role: role, source: addresses.previewURL(for: role, mode: settings.operatingMode),
+                                AlignmentPreview(role: role, connection: role == .face ? sessions.face : sessions.dtl,
+                                    source: addresses.previewURL(for: role, mode: settings.operatingMode),
                                     rotation: settings.previewRotation(for: role), paused: paused.contains(role) || scenePhase != .active,
                                     showGuides: showGuides, size: sizes[role], onSize: { size in
                                         if sizes[role] != size { sizes[role] = size }
@@ -68,7 +71,7 @@ struct CameraAlignmentView: View {
         guard !leaving else { return }
         leaving = true
         Task {
-            try? await Task.sleep(for: .seconds(settings.operatingMode == .rest ? 11 : 0))
+            await sessions.release()
             dismiss()
         }
     }
@@ -76,6 +79,7 @@ struct CameraAlignmentView: View {
 
 private struct AlignmentPreview: View {
     let role: CameraRole
+    let connection: PreviewConnection
     let source: URL?
     let rotation: Int
     let paused: Bool
@@ -85,7 +89,6 @@ private struct AlignmentPreview: View {
     let togglePause: () -> Void
     @State private var status = PreviewStatus.connecting
     @State private var detail = ""
-    @State private var port = ""
     @State private var refreshID = UUID()
     @State private var diagnostics = false
 
@@ -111,7 +114,7 @@ private struct AlignmentPreview: View {
                     let turned = rotation % 180 != 0
                     let fitted = size.map { PreviewGeometry.fitted(video: $0, rotation: rotation, inside: geo.size) } ?? geo.size
                     ZStack {
-                        VLCPreviewSurface(url: source, onSize: onSize) { state, message in
+                        PreviewSurface(connection: connection, url: source, onSize: onSize) { state, message in
                             status = state
                             detail = message
                         }
@@ -123,22 +126,19 @@ private struct AlignmentPreview: View {
                             AlignmentGuides(role: role).frame(width: fitted.width, height: fitted.height).allowsHitTesting(false)
                         }
                     }.position(x: geo.size.width / 2, y: geo.size.height / 2)
-                    .task(id: refreshID) {
-                        guard source.scheme == "rtsp", let host = source.host, let number = source.port,
-                              let rtspPort = UInt16(exactly: number) else { return }
-                        port = "Checking TCP port \(number)…"
-                        let open = await NetworkPortProbe(timeout: .seconds(2)).isOpen(host: host, port: rtspPort)
-                        if !Task.isCancelled { port = open ? "TCP \(number) accepted a connection" : "TCP \(number) unreachable during probe" }
-                    }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity).clipped().background(.black)
         }
-        .onChange(of: paused) { _, _ in status = .connecting; detail = ""; port = "" }
+        .onChange(of: paused) { _, paused in
+            if paused { connection.stop() }
+            status = .connecting
+            detail = ""
+        }
         .sheet(isPresented: $diagnostics) {
             NavigationStack {
                 Form {
                     Text(source?.absoluteString ?? "No verified camera address. Scan again.")
-                    if !port.isEmpty { Text(port) }
+                    if source?.scheme == "rtsp" { Text("H.264 · RTP and RTCP over one TCP connection") }
                     Text(paused ? "Paused" : detail.isEmpty ? status.rawValue : detail)
                     if let size { Text("\(Int(size.width)) × \(Int(size.height)) · \(rotation)°") }
                     Text(role == .face ? "Keep your body, club and feet inside the guide." : "Keep your body and club inside the guide.")
@@ -174,21 +174,25 @@ private struct AlignmentGuides: View {
     }
 }
 
-private struct VLCPreviewSurface: UIViewRepresentable {
+private struct PreviewSurface: UIViewRepresentable {
+    let connection: PreviewConnection
     let url: URL
     let onSize: @MainActor (CGSize) -> Void
     let report: @MainActor (PreviewStatus, String) -> Void
 
-    func makeCoordinator() -> PreviewConnection { PreviewConnection() }
-
     func makeUIView(context: Context) -> PreviewDrawable {
         let view = PreviewDrawable()
-        let connection = context.coordinator
+        let owner = UUID()
         view.backgroundColor = .black
-        view.onAttach = { [weak view] in
-            guard let view else { return }
-            connection.connect(make: { software in
-                VLCPlayback(url: url, view: view, software: software, onSize: onSize)
+        view.contentMode = .scaleAspectFit
+        view.onAttachment = { [weak view] attached in
+            guard let view, attached else { connection.stop(owner: owner); return }
+            connection.connect(owner: owner, rtsp: url.scheme == "rtsp", make: { engine in
+                if url.scheme == "rtsp", engine == .native,
+                   let native = CameraRTSPPlayback(url: url, view: view, onSize: onSize) {
+                    return native
+                }
+                return VLCPlayback(url: url, view: view, software: engine == .software, onSize: onSize)
             }, report: report)
         }
         return view
@@ -196,21 +200,24 @@ private struct VLCPreviewSurface: UIViewRepresentable {
 
     func updateUIView(_ view: PreviewDrawable, context: Context) {}
 
-    static func dismantleUIView(_ view: PreviewDrawable, coordinator: PreviewConnection) {
-        view.onAttach = nil
-        coordinator.stop()
+    static func dismantleUIView(_ view: PreviewDrawable, coordinator: ()) {
+        view.onAttachment?(false)
+        view.onAttachment = nil
     }
 }
 
-private final class PreviewDrawable: UIView {
-    var onAttach: (() -> Void)?
-    override func didMoveToWindow() { super.didMoveToWindow(); attachIfReady() }
-    override func layoutSubviews() { super.layoutSubviews(); attachIfReady() }
+private final class PreviewDrawable: UIImageView {
+    var onAttachment: ((Bool) -> Void)?
+    private var attached = false
 
-    private func attachIfReady() {
-        guard window != nil, !bounds.isEmpty, let attach = onAttach else { return }
-        onAttach = nil
-        attach()
+    override func didMoveToWindow() { super.didMoveToWindow(); updateAttachment() }
+    override func layoutSubviews() { super.layoutSubviews(); updateAttachment() }
+
+    private func updateAttachment() {
+        let ready = window != nil && !bounds.isEmpty
+        guard ready != attached else { return }
+        attached = ready
+        onAttachment?(ready)
     }
 }
 
@@ -260,8 +267,10 @@ private final class VLCPlayback: PreviewPlayback {
                              decoded: Int(stats.decodedVideo), state: state)
     }
 
-    func stop() {
+    func stop() -> Task<Void, Never>? {
         player.stop()
         player.drawable = nil
+        player.media = nil
+        return nil
     }
 }

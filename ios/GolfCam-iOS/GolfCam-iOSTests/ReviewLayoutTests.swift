@@ -11,31 +11,49 @@ final class ReviewLayoutTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
+        let first = 1_798_303_322.0
+        let timing = CaptureTimingMetadata(faceRecordingStartedAtSeconds: first - 1, dtlRecordingStartedAtSeconds: first - 1,
+                                           faceFirstFrameCapturedAtSeconds: first, dtlFirstFrameCapturedAtSeconds: first + 0.13)
         let raw = GolfSession(id: "export", faceVideoURL: dir.appendingPathComponent("face.mp4"),
-                              dtlVideoURL: dir.appendingPathComponent("dtl.mp4"),
-                              faceRecordingStartedAtSeconds: 100, dtlRecordingStartedAtSeconds: 100.13)
+                              dtlVideoURL: dir.appendingPathComponent("dtl.mp4"), rawTiming: timing)
         try await writeFrames(to: raw.faceVideoURL)
         try FileManager.default.copyItem(at: raw.faceVideoURL, to: raw.dtlVideoURL)
         let candidate = SwingCandidate(startSeconds: 0.34, endSeconds: 0.96, peakMotionSeconds: 0.7, score: 1)
-        let plan = try TwoCameraSwingTrimPlanner(preRollSeconds: 0, postRollSeconds: 0).plan(candidate: candidate,
-            faceOn: CameraRecordingTiming(camera: .face, recordingStartedAtSeconds: 100, sourceDurationSeconds: 1.5),
-            dtl: CameraRecordingTiming(camera: .dtl, recordingStartedAtSeconds: 100.13, sourceDurationSeconds: 1.5))
-        let preview = PostStopCandidatePreview(captureID: raw.id, candidateIndex: 0, candidate: candidate,
-            faceOn: CandidatePreviewSource(url: raw.faceVideoURL, recordingStartedAtSeconds: 100, startSeconds: 0.34, endSeconds: 0.96),
-            dtl: CandidatePreviewSource(url: raw.dtlVideoURL, recordingStartedAtSeconds: 100.13, startSeconds: 0.21, endSeconds: 0.83),
-            canonicalStartSeconds: 100.34, canonicalEndSeconds: 100.96, trimPlan: plan)
-        let workflow = PostStopSwingWorkflow()
+        let detection = SwingDetectionResult(candidates: [candidate], sourceDurationSeconds: 1.5, analysisDurationSeconds: 0,
+                                             backend: "test", framesAnalyzed: 15, sourceVideoID: raw.id,
+                                             sourceRecordingStartedAtSeconds: first, sourceCameraID: nil)
+        let workflow = PostStopSwingWorkflow(planner: TwoCameraSwingTrimPlanner(preRollSeconds: 0, postRollSeconds: 0))
+        let review = try await workflow.prepareCandidateReview(session: raw, detection: detection)
+        let preview = try XCTUnwrap(review.current)
+        XCTAssertEqual(preview.faceOn.startSeconds, 0.34, accuracy: 0.000001)
+        XCTAssertEqual(preview.dtl.startSeconds, 0.21, accuracy: 0.000001)
         let result = try await workflow.trimCandidate(session: raw, preview: preview)
         let clip = await workflow.trimmedSession(from: result, raw: raw)
         let facePTS = try await presentationTimes(in: AVURLAsset(url: clip.faceVideoURL))
         let dtlPTS = try await presentationTimes(in: AVURLAsset(url: clip.dtlVideoURL))
-        XCTAssertEqual(try XCTUnwrap(clip.faceRecordingStartedAtSeconds) + XCTUnwrap(facePTS.first), 100.4, accuracy: 0.0001)
-        XCTAssertEqual(try XCTUnwrap(clip.dtlRecordingStartedAtSeconds) + XCTUnwrap(dtlPTS.first), 100.43, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(clip.faceRecordingStartedAtSeconds) + XCTUnwrap(facePTS.first), first + 0.4, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(clip.dtlRecordingStartedAtSeconds) + XCTUnwrap(dtlPTS.first), first + 0.43, accuracy: 0.0001)
         XCTAssertEqual(try grayValue(in: clip.faceVideoURL, at: XCTUnwrap(facePTS.first)),
                        try grayValue(in: raw.faceVideoURL, at: 0.4), accuracy: 4)
         XCTAssertEqual(try grayValue(in: clip.dtlVideoURL, at: XCTUnwrap(dtlPTS.first)),
                        try grayValue(in: raw.dtlVideoURL, at: 0.3), accuracy: 4)
         XCTAssertEqual(try Data(contentsOf: raw.faceVideoURL), try Data(contentsOf: raw.dtlVideoURL))
+    }
+
+    func testVideoToolboxDecodesTwoIndependentMainProfilePreviews() async throws {
+        // One synthetic green 640×360 IDR, encoded by libx264 at 15 fps, Main, no B frames.
+        let sps = try XCTUnwrap(Data(base64Encoded: "Z01AFtkAoC/5cBEAAAMAAQAAAwAeDxYuSA=="))
+        let pps = try XCTUnwrap(Data(base64Encoded: "aOvDyyA="))
+        let idr = try XCTUnwrap(Data(base64Encoded: "ZYiEC//+21vzLJYKKrC0Abs70v1w6svdwqUDRlDO08l6mYAAAAMAAAMAACjl4H1pkDwmpUAAAB2ABgQlIVAPkOwNUPAUMdYpxACBAAADAAADAAADAAADAAADALeB"))
+        let picture = PreviewPicture(sps: sps, pps: pps, avcc: Data([0, 0, 0, UInt8(idr.count)]) + idr,
+                                     timestamp: 0, keyframe: true)
+        async let first = PreviewDecoder().decode(picture)
+        async let second = PreviewDecoder().decode(picture)
+        let frames = try await [first, second]
+        for frame in frames {
+            XCTAssertEqual(frame.width, 640)
+            XCTAssertEqual(frame.height, 360)
+        }
     }
 
     private func grayValue(in url: URL, at seconds: Double) throws -> Double {
@@ -155,13 +173,15 @@ final class ReviewLayoutTests: XCTestCase {
     func testAutomaticTimingAndOptionalCorrectionAcrossSourcesAndReopen() {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("timed-capture")
+        let timing = CaptureTimingMetadata(faceRecordingStartedAtSeconds: 1_798_303_320.125, dtlRecordingStartedAtSeconds: 1_798_303_320,
+                                           faceFirstFrameCapturedAtSeconds: 1_798_303_322, dtlFirstFrameCapturedAtSeconds: 1_798_303_322.25)
         let raw = GolfSession(id: "raw", faceVideoURL: directory.appendingPathComponent("face.mp4"),
-                              dtlVideoURL: directory.appendingPathComponent("dtl.mp4"),
-                              faceRecordingStartedAtSeconds: 100, dtlRecordingStartedAtSeconds: 100.25)
+                              dtlVideoURL: directory.appendingPathComponent("dtl.mp4"), rawTiming: timing)
         let clipDir = directory.appendingPathComponent("processed")
         let clip = GolfSession(id: "clip", faceVideoURL: clipDir.appendingPathComponent("face.mp4"),
                                dtlVideoURL: clipDir.appendingPathComponent("dtl.mp4"),
-                               faceRecordingStartedAtSeconds: 102, dtlRecordingStartedAtSeconds: 102)
+                               faceRecordingStartedAtSeconds: 1_798_303_324, dtlRecordingStartedAtSeconds: 1_798_303_324,
+                               captureTiming: timing)
         func open(_ source: GolfSession) -> ReviewViewModel {
             let model = ReviewViewModel(session: source, defaults: defaults)
             model.durations = [.face: 6.66, .dtl: 6.86]
@@ -172,6 +192,11 @@ final class ReviewLayoutTests: XCTestCase {
         XCTAssertEqual(model.positions, [.face: 0.25, .dtl: 0])
         model.seek(role: .dtl, seconds: 2)
         XCTAssertEqual(model.positions[.face], 2.25)
+        model.setRate(0.25)
+        model.step(1)
+        XCTAssertEqual(model.positions[.dtl] ?? 0, 2 + 1.0 / 30, accuracy: 0.0001)
+        model.seek(role: .face, seconds: 3)
+        XCTAssertEqual(model.positions[.dtl], 2.75)
         model.impactMarkers = [.face: 3, .dtl: 2.875]
         model.synchronize()
         let swing = open(clip)
