@@ -1,3 +1,9 @@
+<!--
+    Google Material Icons, Fullscreen, Apache License 2.0.
+    Adapted for Sports Mobile Studio as an Android vector drawable with
+    a fixed white fill and equivalent path commands.
+    https://www.apache.org/licenses/LICENSE-2.0
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
