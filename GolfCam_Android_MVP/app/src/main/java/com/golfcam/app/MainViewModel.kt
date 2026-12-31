@@ -604,14 +604,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun openAddGolfCamLoaded(reprovisionDeviceId: String? = null) {
         addGolfCamStateJob?.cancel()
-        val setupCredential = SetupNetworkCredential.fromConfiguredValue(
-            BuildConfig.GOLFCAM_SETUP_PASSWORD
-        )
         val controller = AddGolfCamController(
             scope = viewModelScope,
             connector = setupWifiConnector,
             client = HttpProvisioningClient(),
-            setupCredential = setupCredential,
             initialMembership = latestSystemMembership,
             persistMembership = ::persistOnboardingMembership,
             updateRole = { member, role ->
@@ -709,7 +705,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun findSetupCameras() { addGolfCamController?.findCameras() }
-    fun selectSetupCamera(ssid: String) { addGolfCamController?.selectCamera(ssid) }
+    fun selectSetupCamera(ssid: String, passphrase: String) {
+        addGolfCamController?.selectCamera(ssid, SetupNetworkCredential.fromConfiguredValue(passphrase))
+    }
     fun selectProvisioningWifi(network: ProvisioningNetwork) { addGolfCamController?.selectWifi(network) }
     fun openManualProvisioningSsid() { addGolfCamController?.openManualSsid() }
     fun setManualProvisioningSsid(value: String) { addGolfCamController?.setManualSsid(value) }

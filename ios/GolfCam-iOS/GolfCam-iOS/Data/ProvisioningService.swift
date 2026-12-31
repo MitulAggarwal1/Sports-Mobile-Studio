@@ -61,6 +61,7 @@ enum AddGolfCamStep: Equatable {
 @MainActor
 final class AddGolfCamViewModel: ObservableObject {
     @Published private(set) var step: AddGolfCamStep = .enterSetupNetwork
+    @Published var setupPassphrase = ""
     @Published var setupSSID = "GolfCam-Setup-"
     @Published private(set) var setupStatus: ProvisioningStatus?
     @Published private(set) var networks: [ProvisioningNetwork] = []
@@ -77,7 +78,6 @@ final class AddGolfCamViewModel: ObservableObject {
     private let store: SettingsStore
     private var task: Task<Void, Never>?
     private var reprovisionDeviceID: String?
-    private static let developmentSetupPassword = (Bundle.main.object(forInfoDictionaryKey: "GolfCamSetupPassphrase") as? String) ?? ""
 
     init(store: SettingsStore, provisioning: any ProvisioningClient = URLSessionProvisioningClient(),
          cameraClient: any CameraHTTPClient = URLSessionCameraClient.shared, discovery: CameraDiscovery? = nil) {
@@ -96,12 +96,17 @@ final class AddGolfCamViewModel: ObservableObject {
         guard Self.deviceID(forSetupSSID: ssid) != nil else {
             step = .failed("Enter the camera network shown as GolfCam-Setup-XXXX."); return
         }
+        guard (8...63).contains(setupPassphrase.utf8.count), setupPassphrase.utf8.allSatisfy({ (32...126).contains($0) }) else {
+            step = .failed("Enter the setup passphrase for this camera (8–63 printable ASCII characters)."); return
+        }
+        let passphrase = setupPassphrase
+        setupPassphrase = ""
         step = .connecting; message = "Joining \(ssid)…"
         task = Task { [weak self] in
             guard let self else { return }
             defer { task = nil }
             do {
-                try await Self.join(ssid: ssid)
+                try await Self.join(ssid: ssid, passphrase: passphrase)
                 let status = try await provisioning.status()
                 guard status.setupActive, status.setupSsid == ssid else { throw GolfCamError.provisioning("The selected camera is not in setup mode.") }
                 guard !membership.members.contains(where: { $0.deviceId == status.deviceId }) || reprovisionDeviceID == status.deviceId else {
@@ -209,8 +214,8 @@ final class AddGolfCamViewModel: ObservableObject {
         throw GolfCamError.provisioning("The camera accepted Wi-Fi details but was not found on the home network. Retry discovery without resending the password.")
     }
 
-    private static func join(ssid: String) async throws {
-        let configuration = NEHotspotConfiguration(ssid: ssid, passphrase: developmentSetupPassword, isWEP: false)
+    private static func join(ssid: String, passphrase: String) async throws {
+        let configuration = NEHotspotConfiguration(ssid: ssid, passphrase: passphrase, isWEP: false)
         configuration.joinOnce = true
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             NEHotspotConfigurationManager.shared.apply(configuration) { error in

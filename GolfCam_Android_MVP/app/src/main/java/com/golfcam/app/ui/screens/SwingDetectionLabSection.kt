@@ -130,12 +130,16 @@ fun SwingDetectionLabSection(
         ) {
             Text("Swing Detection Lab", style = MaterialTheme.typography.titleMedium)
             if (BuildConfig.DEBUG) {
+                val assets = LocalContext.current.assets
+                val hasModel = remember(assets) { "swing_verifier_v2.onnx" in assets.list("").orEmpty() }
+                val hasFixtures = remember(assets) { "references.json" in assets.list("verifier_v2_fixtures").orEmpty() }
                 Text("Swing Verifier v2 · advisory only")
+                Text("Inference needs separately supplied weights. Fixture parity also requires private reference inputs.")
                 Text("Device fixture parity: ${state.verifierParity}")
-                OutlinedButton(onClick = { onVerifierAction("fixtures") }, enabled = state.verifierParity != "RUNNING") {
+                OutlinedButton(onClick = { onVerifierAction("fixtures") }, enabled = hasModel && hasFixtures && state.verifierParity != "RUNNING") {
                     Text("Validate Swing Verifier v2 Fixtures")
                 }
-                OutlinedButton(onClick = { onVerifierAction("verify") }, enabled = state.verifierRunningId == null) {
+                OutlinedButton(onClick = { onVerifierAction("verify") }, enabled = hasModel && state.verifierRunningId == null) {
                     Text("Verify All Motion Candidates (Face-On)")
                 }
                 state.verifierRunningId?.let { Text("Verifying $it") }
@@ -721,6 +725,7 @@ fun SwingLabReviewWorkspace(
                     item, faceConfiguration, dtlConfiguration, onBallConfigurationChange,
                     onnxDebugView, onnxDebugReport
                 )
+                Text("ONNX ball inference requires separately supplied golfball_v1.onnx")
                 Text("Raw ONNX parity", style = MaterialTheme.typography.titleSmall)
                 BallCameraView.entries.forEach { view ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -815,7 +820,8 @@ private fun SwingLabReviewPanel(
     item.label?.let { Text("Current label: ${it.displayName}") }
     item.ballValidation?.let { BallValidationEvidence(it) }
         ?: OutlinedButton(onClick = onValidateBallState) { Text("Validate Ball State") }
-    Text("Raw ONNX parity", style = MaterialTheme.typography.titleSmall)
+    Text("ONNX ball inference requires separately supplied golfball_v1.onnx")
+                Text("Raw ONNX parity", style = MaterialTheme.typography.titleSmall)
     BallCameraView.entries.forEach { view ->
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(

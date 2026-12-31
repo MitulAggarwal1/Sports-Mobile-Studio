@@ -23,7 +23,7 @@ data class GolfCamSettings(
     val dtl: CameraEndpoint = CameraEndpoint(DEFAULT_DTL_URL)
 ) {
     companion object {
-        const val DEFAULT_FACE_URL = "http://192.0.2.11:8080"
-        const val DEFAULT_DTL_URL = "http://192.0.2.12:8080"
+        const val DEFAULT_FACE_URL = "http://golfcam-face.local:8080"
+        const val DEFAULT_DTL_URL = "http://golfcam-dtl.local:8080"
     }
 }

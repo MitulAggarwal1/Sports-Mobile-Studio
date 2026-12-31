@@ -81,7 +81,7 @@ class AddGolfCamController(
     private val scope: CoroutineScope,
     private val connector: SetupWifiConnector,
     private val client: ProvisioningClient,
-    private val setupCredential: SetupNetworkCredential,
+    private val setupCredential: SetupNetworkCredential? = null,
     initialMembership: GolfCamSystemMembership = GolfCamSystemMembership(),
     private val persistMembership: suspend (GolfCamSystemMembership) -> Unit = {},
     private val updateRole: suspend (GolfCamSystemMember, CameraRole) -> Boolean = { _, _ -> true },
@@ -132,8 +132,8 @@ class AddGolfCamController(
         }
     }
 
-    fun selectCamera(ssid: String) = launchAction(AddGolfCamStep.CONNECTING_CAMERA) {
-        val credential = setupCredential
+    fun selectCamera(ssid: String, supplied: SetupNetworkCredential? = setupCredential) = launchAction(AddGolfCamStep.CONNECTING_CAMERA) {
+        val credential = requireNotNull(supplied) { "Enter the setup passphrase for this camera." }
         logger.debug("Connecting to GolfCam setup network: ssid=$ssid")
         connector.connect(ssid, credential)
         val status = client.status()
@@ -388,7 +388,7 @@ fun AddGolfCamScreen(
     state: AddGolfCamState,
     onBack: () -> Unit,
     onFind: () -> Unit,
-    onSelectCamera: (String) -> Unit,
+    onSelectCamera: (String, String) -> Unit,
     onSelectWifi: (ProvisioningNetwork) -> Unit,
     onOpenManualSsid: () -> Unit,
     onManualSsidChange: (String) -> Unit,
@@ -457,7 +457,18 @@ fun AddGolfCamScreen(
                 }
                 AddGolfCamStep.CHOOSE_CAMERA -> {
                     Text("Visible GolfCam cameras", style = MaterialTheme.typography.headlineMedium)
-                    state.setupSsids.forEach { ssid -> ElevatedCard(Modifier.fillMaxWidth().clickable { onSelectCamera(ssid) }) { Text(ssid, Modifier.padding(20.dp)) } }
+                    var passphrase by remember { mutableStateOf("") }
+                    OutlinedTextField(value = passphrase, onValueChange = { passphrase = it },
+                        label = { Text("Camera setup passphrase (8–63 printable ASCII characters)") }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                    val valid = SetupNetworkCredential.isValid(passphrase)
+                    state.setupSsids.forEach { ssid ->
+                        ElevatedCard(Modifier.fillMaxWidth().clickable(enabled = valid) {
+                            onSelectCamera(ssid, passphrase)
+                            passphrase = ""
+                        }) { Text(ssid, Modifier.padding(20.dp)) }
+                    }
                     OutlinedButton(onClick = onFind) { Text("Scan again") }
                 }
                 AddGolfCamStep.CHOOSE_WIFI -> {

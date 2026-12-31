@@ -22,13 +22,26 @@ CHECKPOINT = ROOT / "tools/swing_verifier/runs/v2/model_checkpoint.pt"
 
 
 @pytest.fixture(scope="module")
-def model():
+def checkpoint(tmp_path_factory):
+    """Exercise the same tensor contract without distributing pretrained weights."""
     set_deterministic(20260905, 1)
-    return load_checkpoint(CHECKPOINT)
+    net = export_onnx.SwingVerifierModel(
+        export_onnx.MobileNetV3SmallFeatures(export_onnx.mobilenet_v3_small(weights=None)),
+        export_onnx.CandidateHead(576, "mean_max", hidden_dim=128),
+    )
+    path = tmp_path_factory.mktemp("synthetic") / "fixture.pt"
+    torch.save({**export_onnx.CHECKPOINT_METADATA, "modelStateDict": net.state_dict()}, path)
+    return path
 
 
-def test_checkpoint_loads_exact_architecture(model):
-    state = torch.load(CHECKPOINT, map_location="cpu", weights_only=True)["modelStateDict"]
+@pytest.fixture(scope="module")
+def model(checkpoint):
+    set_deterministic(20260905, 1)
+    return load_checkpoint(checkpoint)
+
+
+def test_checkpoint_loads_exact_architecture(model, checkpoint):
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True)["modelStateDict"]
     assert state.keys() == model.state_dict().keys()
     for key, tensor in model.state_dict().items():
         assert torch.equal(state[key], tensor), key
@@ -40,8 +53,8 @@ def test_checkpoint_loads_exact_architecture(model):
 
 
 @pytest.mark.parametrize("mutation", ["missing", "unexpected", "shape", "aggregation", "imageSize", "frameCount", "classNames", "backbone"])
-def test_incompatible_checkpoint_rejected(tmp_path, mutation):
-    checkpoint = torch.load(CHECKPOINT, map_location="cpu", weights_only=True)
+def test_incompatible_checkpoint_rejected(tmp_path, mutation, checkpoint):
+    checkpoint = torch.load(checkpoint, map_location="cpu", weights_only=True)
     state = checkpoint["modelStateDict"]
     if mutation == "missing":
         del state["head.classifier.3.bias"]
@@ -103,7 +116,7 @@ def test_nonfinite_logit_rejected():
         swing_probability(float("nan"))
 
 
-def test_onnx_checker_deterministic_export_and_real_candidate_parity(model, tmp_path):
+def test_onnx_checker_deterministic_export_and_synthetic_candidate_parity(model, tmp_path):
     first, second = tmp_path / "first.onnx", tmp_path / "second.onnx"
     contract = export_model(model, first)
     export_model(model, second)
@@ -111,8 +124,15 @@ def test_onnx_checker_deterministic_export_and_real_candidate_parity(model, tmp_
     onnx.checker.check_model(onnx.load(str(first)), full_check=True)
     assert contract["input"]["shape"] == INPUT_SHAPE
     assert contract["output"]["shape"] == [1]
-    sequences = candidate_sequences(read_manifest(ROOT / "training-manifest.json"), ROOT / "swing-verifier-dataset")["validation"]
-    dataset = CandidateSequenceDataset(sequences[:1], transforms(160)[0])
+    frames = []
+    for index in range(10):
+        path = tmp_path / f"frame_{index:03d}.jpg"
+        Image.new("RGB", (180, 200), (20 * index, 50, 100)).save(path)
+        frames.append(path.name)
+    sample = {"frameFiles": frames, "candidateId": "synthetic", "humanLabel": "REAL_SWING",
+              "binaryTarget": "SWING"}
+    sequences = candidate_sequences({"validation": [sample]}, tmp_path)["validation"]
+    dataset = CandidateSequenceDataset(sequences, transforms(160)[0])
     rows = evaluate(model, cpu_session(first), dataset)
     assert rows[0]["absoluteDifference"] <= 1e-4
     assert rows[0]["classMatch"]
@@ -137,17 +157,31 @@ def test_acceptance_requires_full_parity():
     assert parity_summary(rows)["status"] == "fail"
 
 
-def test_failed_parity_reports_failure_without_replacing_output(tmp_path, monkeypatch, model):
+def test_failed_parity_reports_failure_without_replacing_output(tmp_path, monkeypatch, model, checkpoint):
     output = tmp_path / "model.onnx"
     output.write_bytes(b"existing artifact")
     monkeypatch.setattr(export_onnx, "load_checkpoint", lambda path: model)
     monkeypatch.setattr(export_onnx, "evaluate", lambda *args: [])
+    monkeypatch.setattr(export_onnx, "read_manifest", lambda path: {})
+    monkeypatch.setattr(export_onnx, "audit_manifest", lambda *args: ({}, {"validation": [None] * 33}))
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text("{}")
     with pytest.raises(ValueError, match="parity failed"):
-        export_onnx.run_export(CHECKPOINT, ROOT / "training-manifest.json",
+        export_onnx.run_export(checkpoint, manifest,
                                ROOT / "swing-verifier-dataset", output)
     assert output.read_bytes() == b"existing artifact"
     report = json.loads((tmp_path / "onnx_export_report.json").read_text())
     predictions = json.loads((tmp_path / "onnx_parity_predictions.json").read_text())
     assert report["status"] == predictions["status"] == "fail"
-    assert report["checkpointSha256"] == predictions["checkpointSha256"] == sha256(CHECKPOINT)
+    assert report["checkpointSha256"] == predictions["checkpointSha256"] == sha256(checkpoint)
     assert not list(tmp_path.glob("onnx-export-*"))
+
+
+def test_original_frozen_export_and_candidate_parity_when_available(tmp_path):
+    manifest = ROOT / "training-manifest.json"
+    dataset = ROOT / "swing-verifier-dataset"
+    if not (CHECKPOINT.exists() and manifest.exists() and dataset.exists()):
+        pytest.skip("Frozen checkpoint, manifest and private validation frames withheld")
+    report = export_onnx.run_export(CHECKPOINT, manifest, dataset, tmp_path / "frozen.onnx")
+    assert report["status"] == "pass"
+    assert report["classMatchCount"] == 33

@@ -1,6 +1,5 @@
 package com.golfcam.app.ui.screens
 
-import com.golfcam.app.BuildConfig
 import com.golfcam.app.data.ProvisionWifiResponse
 import com.golfcam.app.data.ProvisioningClient
 import com.golfcam.app.data.ProvisioningNetwork
@@ -22,18 +21,24 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AddGolfCamCredentialTest {
-    private val configuredPassphrase = BuildConfig.GOLFCAM_SETUP_PASSWORD.ifEmpty { java.util.UUID.randomUUID().toString() }
+    @Test
+    fun setupPassphraseMatchesCameraCharacterAndLengthLimits() {
+        assertFalse(SetupNetworkCredential.isValid(""))
+        assertFalse(SetupNetworkCredential.isValid("x".repeat(64)))
+        assertFalse(SetupNetworkCredential.isValid("x".repeat(8) + "\n"))
+        assertTrue(SetupNetworkCredential.isValid("x".repeat(8)))
+        assertTrue(SetupNetworkCredential.isValid("x".repeat(63)))
+    }
 
     @Test
-    fun developmentCredentialReachesSetupWifiConnector() = runTest {
-        assertTrue(configuredPassphrase.length in 8..63)
+    fun perCameraCredentialReachesSetupWifiConnector() = runTest {
         val credential = SetupNetworkCredential.fromConfiguredValue(
-            configuredPassphrase
+            java.util.UUID.randomUUID().toString()
         )
         val connector = RecordingConnector()
-        val controller = AddGolfCamController(this, connector, ReadyClient(), credential) { null }
+        val controller = AddGolfCamController(this, connector, ReadyClient()) { null }
 
-        controller.selectCamera("GolfCam-Setup-A001")
+        controller.selectCamera("GolfCam-Setup-A001", credential)
         advanceUntilIdle()
 
         assertSame(credential, connector.receivedCredential)
@@ -42,7 +47,7 @@ class AddGolfCamCredentialTest {
 
     @Test
     fun credentialIsRedactedAndNeverAddedToUiStateOrErrorText() = runTest {
-        val credentialValue = configuredPassphrase
+        val credentialValue = java.util.UUID.randomUUID().toString()
         val credential = SetupNetworkCredential.fromConfiguredValue(credentialValue)
         val connector = RecordingConnector(failConnection = true)
         val controller = AddGolfCamController(this, connector, ReadyClient(), credential) { null }
@@ -59,7 +64,7 @@ class AddGolfCamCredentialTest {
 
     @Test
     fun debugDiscoveryConnectsToSingleVisibleSetupCameraWithoutQr() = runTest {
-        val credential = SetupNetworkCredential.fromConfiguredValue(configuredPassphrase)
+        val credential = SetupNetworkCredential.fromConfiguredValue(java.util.UUID.randomUUID().toString())
         val connector = RecordingConnector()
         val controller = AddGolfCamController(this, connector, ReadyClient(), credential) { null }
 
@@ -78,10 +83,10 @@ class AddGolfCamCredentialTest {
 
     @Test
     fun changeWifiRejectsProvisioningStatusFromAnotherDevice() = runTest {
-        val credential = SetupNetworkCredential.fromConfiguredValue(configuredPassphrase)
+        val credential = SetupNetworkCredential.fromConfiguredValue(java.util.UUID.randomUUID().toString())
         val membership = GolfCamSystemMembership(
             camera1 = GolfCamSystemMember(
-                "GC-A001", CameraRole.FACE, "http://192.0.2.11:8080"
+                "GC-A001", CameraRole.FACE, "http://192.168.1.21:8080"
             )
         )
         val controller = AddGolfCamController(
@@ -105,7 +110,7 @@ class AddGolfCamCredentialTest {
     fun changeWifiScanShowsOnlyTheSelectedSavedCamera() = runTest {
         val membership = GolfCamSystemMembership(
             camera1 = GolfCamSystemMember(
-                "GC-A001", CameraRole.FACE, "http://192.0.2.11:8080"
+                "GC-A001", CameraRole.FACE, "http://192.168.1.21:8080"
             )
         )
         val controller = AddGolfCamController(
@@ -115,7 +120,7 @@ class AddGolfCamCredentialTest {
             ),
             client = ReadyClient(),
             setupCredential = SetupNetworkCredential.fromConfiguredValue(
-                configuredPassphrase
+                java.util.UUID.randomUUID().toString()
             ),
             initialMembership = membership,
             reprovisionDeviceId = "GC-A001",

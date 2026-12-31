@@ -14,6 +14,8 @@ import kotlinx.coroutines.runBlocking
 class SwingVerifierV2DeviceTest {
     @Test fun knownCandidatePreprocessingAndOnnxParity() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        org.junit.Assume.assumeTrue("Frozen device weights and fixtures required",
+            context.assets.list("").orEmpty().toSet().containsAll(listOf("swing_verifier_v2.onnx", "verifier_v2_fixtures")))
         assertEquals(SwingVerifierV2.SHA, sha256Hex(context.assets.open("swing_verifier_v2.onnx").use { it.readBytes() }))
         val engine = AndroidSwingVerifierV2(context)
         val status = engine.validateFixtures()

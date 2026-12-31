@@ -407,7 +407,7 @@ def main() -> None:
         "validationAccuracy": selected_metrics["accuracy"],
         "verdict": (
             "Clear overfitting tendency: training loss is near zero while validation loss is "
-            "materially higher; perfect validation accuracy is based on only 10 candidates."
+            "materially higher; inspect the reported grouped validation counts."
             if loss_ratio >= 3.0 and selected["trainMetricsAt050"]["accuracy"] >= 0.99
             else "No large loss/accuracy gap, but the validation sample remains too small for certainty."
         ),
@@ -426,9 +426,9 @@ def main() -> None:
         "onnx": onnx_status,
         "overfittingAssessment": overfitting_assessment,
         "recommendation": (
-            "COLLECT_MORE_DATA: do not integrate v1 yet. The visual model clearly beats both "
-            "baselines, but validation has only 10 candidates from 5 capture groups and two "
-            "probabilities are close to the 0.50 boundary. Expand golfer, range, lighting, clothing, "
+            "COLLECT_MORE_DATA: evaluate on independent captures before deployment. "
+            "Inspect class-specific errors and "
+            "probabilities close to the 0.50 boundary. Expand golfer, range, lighting, clothing, "
             "camera-position, and hard-negative coverage, then rerun the unchanged grouped protocol."
         ),
     }
@@ -470,7 +470,7 @@ def write_report(output, integrity, configuration, metrics, threshold_rows, pred
         row for row in metrics["variants"] if row["aggregation"] == metrics["selectedVariant"]
     )
     lines = [
-        "# GolfCam Swing Verifier v1 experiment",
+        "# GolfCam Swing Verifier experiment",
         "",
         "## Scope",
         "",
@@ -544,7 +544,7 @@ def write_report(output, integrity, configuration, metrics, threshold_rows, pred
         f"Best-checkpoint train/validation loss: "
         f"{metrics['overfittingAssessment']['trainLoss']:.6f} / "
         f"{metrics['overfittingAssessment']['validationLoss']:.6f}.",
-        "The held-out set contains only 10 candidates from 5 capture groups. Treat all metrics as "
+        "Treat the grouped model-selection metrics as "
         "preliminary and inspect every prediction before deciding on integration.",
         f"**Recommendation: {metrics['recommendation']}**",
         "",

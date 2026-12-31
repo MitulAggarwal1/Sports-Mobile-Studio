@@ -8,8 +8,8 @@ class CameraPreviewRepositoryTest {
     @Test
     fun `control URL converts IP to RTSP preview URL`() {
         assertEquals(
-            "rtsp://192.0.2.11:8554/preview",
-            controlUrlToRtspPreviewUrl("http://192.0.2.11:8080")
+            "rtsp://192.168.1.21:8554/preview",
+            controlUrlToRtspPreviewUrl("http://192.168.1.21:8080")
         )
     }
 
@@ -31,7 +31,7 @@ class CameraPreviewRepositoryTest {
 
     @Test(expected = IllegalArgumentException::class)
     fun `conversion rejects non HTTP control URL`() {
-        controlUrlToRtspPreviewUrl("ssh://192.0.2.11:22")
+        controlUrlToRtspPreviewUrl("ssh://192.168.1.21:22")
     }
 
     @Test

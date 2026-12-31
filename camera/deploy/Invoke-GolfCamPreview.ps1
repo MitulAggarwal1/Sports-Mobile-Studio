@@ -3,11 +3,12 @@
 param(
     [Parameter(Mandatory)][ValidateSet('face', 'dtl')][string]$Role,
     [Parameter(Mandatory)][ValidateSet('install', 'rollback')][string]$Action,
+    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$')][string]$CameraHost,
     [string]$Archive = '.\GolfCam-Pi-Build-10.tar.gz'
 )
 $ErrorActionPreference = 'Stop'
 $expected = '7231c78b86756845f7076081cee06e50789b7a5d96e2fb235a9d6ce7de49bb53'
-$target = if ($Role -eq 'face') { 'golf@192.0.2.21' } else { 'golf@192.0.2.22' }
+$target = "golf@$CameraHost"
 $Action = $Action.ToLowerInvariant()
 $Role = $Role.ToLowerInvariant()
 

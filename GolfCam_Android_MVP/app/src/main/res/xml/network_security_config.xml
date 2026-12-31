@@ -4,7 +4,7 @@
          Discovery itself only generates addresses inside the active Wi-Fi subnet. -->
     <base-config cleartextTrafficPermitted="true" />
     <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">192.0.2.11</domain>
-        <domain includeSubdomains="false">192.0.2.12</domain>
+        <domain includeSubdomains="false">golfcam-face.local</domain>
+        <domain includeSubdomains="false">golfcam-dtl.local</domain>
     </domain-config>
 </network-security-config>

@@ -27,7 +27,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-fun createSwingVerifierEngine(context: Context): SwingVerifierEngine? = AndroidSwingVerifierV2(context)
+fun createSwingVerifierEngine(context: Context): SwingVerifierEngine? = if ("swing_verifier_v2.onnx" in context.assets.list("").orEmpty()) AndroidSwingVerifierV2(context) else null
 
 internal fun decodeVerifierJpeg(bytes: ByteArray): Bitmap = requireNotNull(BitmapFactory.decodeByteArray(
     bytes, 0, bytes.size, BitmapFactory.Options().apply {

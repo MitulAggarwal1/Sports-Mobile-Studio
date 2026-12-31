@@ -144,8 +144,7 @@ def test_networkmanager_to_hostapd_handoff_and_cached_scan(identity):
 
 
 def test_hostapd_receives_configured_shared_setup_password(identity):
-    generated_passphrase = secrets.token_urlsafe(18)
-    password = generated_passphrase
+    password = secrets.token_urlsafe(18)
     network, ap = FakeNetwork(), FakeAccessPoint()
     current = controller(identity, network, ap)
     current.setup_password = password

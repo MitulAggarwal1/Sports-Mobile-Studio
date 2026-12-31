@@ -1,4 +1,3 @@
-import java.util.Properties
 import java.security.MessageDigest
 
 plugins {
@@ -6,14 +5,6 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
-
-val developmentProvisioning = Properties().apply {
-    rootProject.file("development-provisioning.properties").inputStream().use { load(it) }
-}
-val developmentSetupPassword = developmentProvisioning.getProperty("GOLFCAM_SETUP_PASSWORD", "")
-val escapedSetupPassword = developmentSetupPassword
-    .replace("\\", "\\\\")
-    .replace("\"", "\\\"")
 
 android {
     namespace = "com.golfcam.app"
@@ -26,7 +17,6 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = 1
         versionName = "0.1.0"
-        buildConfigField("String", "GOLFCAM_SETUP_PASSWORD", "\"$escapedSetupPassword\"")
     }
 
     buildFeatures {
@@ -87,8 +77,12 @@ dependencies {
 
 val verifySwingVerifierV2Asset by tasks.registering {
     val model = layout.projectDirectory.file("src/debug/assets/swing_verifier_v2.onnx")
-    inputs.file(model)
+    inputs.files(layout.projectDirectory.asFileTree.matching { include("src/debug/assets/swing_verifier_v2.onnx") })
     doLast {
+        if (!model.asFile.exists()) {
+            logger.lifecycle("Public snapshot: optional debug verifier weights absent")
+            return@doLast
+        }
         val bytes = model.asFile.readBytes()
         val sha = MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it.toInt() and 255) }

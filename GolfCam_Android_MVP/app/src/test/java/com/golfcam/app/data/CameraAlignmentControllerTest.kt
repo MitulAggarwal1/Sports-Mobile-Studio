@@ -15,7 +15,7 @@ import org.junit.Test
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class CameraAlignmentControllerTest {
     private val endpoints = mapOf(
-        CameraRole.FACE to CameraEndpoint("http://192.0.2.11:8080"),
+        CameraRole.FACE to CameraEndpoint("http://192.168.1.21:8080"),
         CameraRole.DTL to CameraEndpoint("http://golfcam2.local:8080/")
     )
     private val rotations = mapOf(CameraRole.FACE to 90, CameraRole.DTL to 270)

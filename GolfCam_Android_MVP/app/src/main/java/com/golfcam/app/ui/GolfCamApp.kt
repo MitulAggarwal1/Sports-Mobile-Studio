@@ -53,7 +53,7 @@ fun GolfCamApp(
     onOpenAddGolfCam: () -> Unit,
     onCloseAddGolfCam: () -> Unit,
     onFindSetupCameras: () -> Unit,
-    onSelectSetupCamera: (String) -> Unit,
+    onSelectSetupCamera: (String, String) -> Unit,
     onSelectProvisioningWifi: (ProvisioningNetwork) -> Unit,
     onOpenManualProvisioningSsid: () -> Unit,
     onManualProvisioningSsidChange: (String) -> Unit,

@@ -307,8 +307,8 @@ enum OperatingMode: String, CaseIterable, Codable, Sendable {
 }
 
 struct GolfCamSettings: Equatable, Codable, Sendable {
-    static let defaultFaceURL = "http://192.0.2.11:8080"
-    static let defaultDTLURL = "http://192.0.2.12:8080"
+    static let defaultFaceURL = "http://golfcam-face.local:8080"
+    static let defaultDTLURL = "http://golfcam-dtl.local:8080"
 
     var operatingMode: OperatingMode = .demo
     var faceURL: String = defaultFaceURL

@@ -55,4 +55,3 @@ class SwingVerifierModel(nn.Module):
         batch, frame_count, channels, height, width = frames.shape
         features = self.backbone(frames.reshape(batch * frame_count, channels, height, width))
         return self.head(features.reshape(batch, frame_count, -1))
-

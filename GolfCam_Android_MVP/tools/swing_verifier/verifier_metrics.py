@@ -36,4 +36,3 @@ def threshold_analysis(
 
 def safe_ratio(numerator: float, denominator: float) -> float:
     return float(numerator / denominator) if denominator else 0.0
-

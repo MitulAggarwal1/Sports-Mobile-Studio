@@ -40,6 +40,7 @@ struct AddGolfCamView: View {
                 TextField("GolfCam-Setup-XXXX", text: $viewModel.setupSSID).textInputAutocapitalization(.characters).autocorrectionDisabled()
                 Text("iOS does not allow apps to scan nearby Wi-Fi names. Enter the setup network printed on the camera, then approve the iOS join prompt.")
                     .font(.footnote).foregroundStyle(.secondary)
+                SecureField("Camera setup passphrase", text: $viewModel.setupPassphrase)
                 Button("Join and find Wi-Fi networks") { viewModel.connectToSetupNetwork() }
             }
         case .connecting, .transitioning, .verifying:

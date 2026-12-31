@@ -244,7 +244,11 @@ class RestCameraRepositoryTest {
         private val face: RestCameraClient,
         private val dtl: RestCameraClient
     ) : RestCameraClientFactory {
-        override fun create(baseUrl: String) = if (baseUrl.contains("119")) face else dtl
+        override fun create(baseUrl: String) = when (baseUrl) {
+            GolfCamSettings.DEFAULT_FACE_URL -> face
+            GolfCamSettings.DEFAULT_DTL_URL -> dtl
+            else -> error("Unexpected test camera endpoint")
+        }
     }
 
     private class FakeClient(

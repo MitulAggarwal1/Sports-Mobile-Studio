@@ -86,7 +86,11 @@ class HttpResponseOwnershipTest {
             capturesRoot = createTempDirectory("golfcam-real-retry").toFile(),
             settings = GolfCamSettings(),
             clientFactory = RestCameraClientFactory { baseUrl ->
-                if (baseUrl.contains("119")) faceClient else dtlClient
+                when (baseUrl) {
+                    GolfCamSettings.DEFAULT_FACE_URL -> faceClient
+                    GolfCamSettings.DEFAULT_DTL_URL -> dtlClient
+                    else -> error("Unexpected test camera endpoint")
+                }
             },
             pollIntervalMs = 1,
             delayFunction = {},
@@ -104,7 +108,7 @@ class HttpResponseOwnershipTest {
     }
 
     private fun cameraClient(okHttpClient: OkHttpClient): RetrofitCameraClient {
-        val baseUrl = "http://192.0.2.11:8080"
+        val baseUrl = "http://192.168.1.21:8080"
         val api = Retrofit.Builder()
             .baseUrl("$baseUrl/")
             .client(okHttpClient)
