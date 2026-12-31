@@ -1,0 +1,13 @@
+# Four stops through Sports Mobile Studio
+
+About five minutes. Follow a recording from the camera sensor to the phone, then open one experiment that worked and one physical test that is still open.
+
+1. **Capture one swing from two angles.** Start at `recording_worker` in the Pi service. It releases the preview camera, records H.264 and frame timecodes, then packages the result for download. Open the Android test `oneCameraStartFailureStopsTheCameraThatStarted` to see what happens when only one Pi accepts the start. Two successful HTTP requests would still leave the question of which frame was captured first. [Pi capture worker](../camera/src/app.py) · [Android coordination tests](../GolfCam_Android_MVP/app/src/test/java/com/golfcam/app/data/RestCameraRepositoryTest.kt)
+
+2. **Trace a motion candidate into two clips.** The detector smooths frame differences, joins nearby active regions and assigns each region a peak time. The trim planner takes one face-on interval and converts it to each camera's local file time. Inspect its tests for a late-starting camera and a window near a file boundary. [Motion detector](../GolfCam_Android_MVP/app/src/main/java/com/golfcam/app/data/swing/MotionSwingDetector.kt) · [Trim planner](../GolfCam_Android_MVP/app/src/main/java/com/golfcam/app/domain/SwingTrimming.kt) · [Planner tests](../GolfCam_Android_MVP/app/src/test/java/com/golfcam/app/domain/SwingTrimPlannerTest.kt)
+
+3. **Inspect the verifier's one missed swing.** At the fixed threshold of 0.50, the model classified 32 of 33 validation candidates correctly. The missed practice swing had a probability near 0.182. Android reproduced that decision on a physical fixture. That is evidence of a faithful deployment of an imperfect classifier. The release app omits the verifier. [Corrected run results](../GolfCam_Android_MVP/tools/swing_verifier/runs/v2/README.md) · [Individual predictions](../GolfCam_Android_MVP/tools/swing_verifier/runs/v2/predictions.json) · [Physical fixture results](../GolfCam_Android_MVP/tools/swing_verifier/android_validation/device_parity_report.json)
+
+4. **Read the open iPhone timing test.** The iOS timing model reconciles two Pi timestamps with observations made on the phone. Find `CaptureTimingMetadata` and the common interval in `ReviewTimeline`. Then read the visible-pulse test for build 9: early and late pulses can reveal different errors even when the playback sliders agree. The acceptance target remains unverified on the physical rig. [Timing model](../ios/GolfCam-iOS/GolfCam-iOS/Models/CameraModels.swift) · [Build 8 observations and build 9 test plan](../ios/Build-9-verification.md)
+
+For the hardware design, setup instructions and authorship record, return to the [project overview](../README.md).
