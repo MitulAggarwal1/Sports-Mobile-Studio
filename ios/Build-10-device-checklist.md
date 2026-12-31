@@ -1,11 +1,13 @@
 # GolfCam Build 10 physical acceptance
 
+> Historical engineering record. Commit IDs and CI details refer to the private development graph. The release copy uses example addresses and an inactive workflow template. Follow the [current test notes](../docs/validation.md) for results on the sanitised source.
+
 **Pending.** Record the iPhone model, iOS version, candidate revision, archive build number, both camera identities, network topology and date. Keep staging and distribution separate. Start the hardware checks only after approval for the [camera update](../camera/deploy/preview-transition.md). Stop at the first failed condition and retain the logs.
 
 ## Before recording
 
 - [ ] On a Mac, run **Product → Test** with the shared GolfCam-iOS scheme on an installed iPhone simulator. Check the VideoToolbox test, actual H.264 export and frame contents, unreadable-export cleanup and the small-phone layout. Install the reviewed candidate on a physical iPhone.
-- [ ] Use the existing personal hotspot with both Pis and the app phone. Allow Local Network access. Verify the REST roles and addresses on this network. The supplied Face-On address is `192.0.2.21` and DTL is `192.0.2.22`. Rescan if the leases change. Keep the hotspot awake. Record whether the app runs on the hotspot host or a separate client.
+- [ ] Use the existing personal hotspot with both Pis and the app phone. Allow Local Network access. Verify the REST roles and addresses on this network. The example Face-On address is `192.0.2.21` and DTL is `192.0.2.22`. Rescan if the leases change. Keep the hotspot awake. Record whether the app runs on the hotspot host or a separate client.
 - [ ] On both cameras, check the deployed script hash, `golfcam.service` user, successful permission checks and the 60-frame TCP baseline from the deployment guide. Close external players before testing. Never leave an FFmpeg reader running during the transition.
 - [ ] For each capture, save the two final status responses before the next start. Record `recordingStartedAt`, `firstFrameCapturedAt`, `recordingFinishedAt`, `previewError`, file sizes and the app's applied offset. An absent first-frame pair should select launch fallback or unavailable timing.
 

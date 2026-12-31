@@ -1,6 +1,6 @@
 # GolfCam for iOS
 
-Native SwiftUI companion to the existing GolfCam Android app. The apps are deliberately separate implementations of the same product and communicate with the unchanged Raspberry Pi REST API.
+Native SwiftUI companion to the existing GolfCam Android app. The mobile clients communicate with a shared Raspberry Pi REST API.
 
 ## Requirements
 
@@ -32,7 +32,7 @@ xcodebuild -project GolfCam-iOS.xcodeproj \
   build test
 ```
 
-This repository was generated on Windows, where Apple’s SDK and `xcodebuild` are unavailable. The first macOS/Xcode build is therefore the required final compiler and simulator validation.
+The cleaned source requires validation with the Apple SDK and Xcode. The simulator build for the earlier private project predates the sanitisation work.
 
 ## Camera workflow
 
@@ -50,6 +50,8 @@ REST mode follows the Android workflow:
 10. Analyze Face-On for swing candidates, preview candidates against both synchronized raw files, and export the chosen window into a new processed pair or review the unchanged raw pair.
 
 ## Add GolfCam system
+
+Enter the individual setup passphrase configured on each Pi. The camera setup access point and the target Wi-Fi network use separate credentials.
 
 The app joins a camera's `GolfCam-Setup-*` network with Apple's Hotspot Configuration API, reads the port-8090 provisioning service, sends home-network credentials without logging or saving the password, rediscovers the camera by persistent `deviceId`, and onboards two distinct cameras. It assigns exactly one Face-On and one DTL role through `PUT /device/role`, verifies both identities, and stores device IDs separately from replaceable IP-address hints.
 
@@ -93,7 +95,7 @@ Review also supports freehand, line, and circle annotations; independent pan/zoo
 
 ## Debug swing-detection lab
 
-Debug builds expose Settings â†’ GolfCam Developer Tools â†’ Swing Detection Lab. It analyzes saved captures sequentially, imports external movies into private storage, resumes candidate review, records real/practice/partial/not-a-swing/bad-detection labels and missed-swing flags, persists results atomically, and exports a deterministic verifier-training manifest. Raw video bytes are never embedded in the dataset JSON.
+Debug builds expose Settings → GolfCam Developer Tools → Swing Detection Lab. It analyzes saved captures sequentially, imports external movies into private storage, resumes candidate review, records real/practice/partial/not-a-swing/bad-detection labels and missed-swing flags, persists results atomically, and exports a deterministic verifier-training manifest. Raw video bytes are never embedded in the dataset JSON.
 
 ## Camera setup and alignment
 
@@ -113,10 +115,7 @@ After the first Xcode build, verify on the real iPhone:
 - linked sliders, frame stepping, speeds, impact sync, pinch zoom, split/maximise, and both orientations behave correctly;
 - display rotation is clockwise and upright in split and full-screen views.
 
-## Internal TestFlight build
 
-Use the manual **GolfCam iOS Internal TestFlight** workflow on the iOS build branch. It builds the shared Release scheme with Xcode 26.2 and uses Codemagic's project build number for `CFBundleVersion`. If version 1.0 already has builds from another uploader, ensure the next project build number exceeds the highest uploaded number.
+## Distribution
 
-In the Codemagic app's environment variables, create or reuse the group `golfcam-ios-signing`. Store a persistent RSA distribution certificate private key as the secret `CERTIFICATE_PRIVATE_KEY`. The existing `SportsMobileStudio` integration supplies App Store Connect authentication. The workflow uses the certificate key to reuse or create a distribution identity and fetch or create an App Store profile. If it reports a missing Hotspot entitlement, regenerate the profile for `com.golfcam.ios` with Hotspot Configuration enabled.
-
-After Apple processes the upload, open **Sports Mobile Studio → TestFlight**, complete any export compliance prompt, and add the build and your Apple Account to an internal testing group. Open the invitation in TestFlight on your iPhone, install GolfCam, select REST mode in Settings, and run the physical-device checks above.
+The [workflow example](../../codemagic.yaml.example) is inactive. Reconfigure signing, the developer account, a cleared application icon and the AppIcon build setting before any distribution. See the [device checklist](../Build-10-device-checklist.md).

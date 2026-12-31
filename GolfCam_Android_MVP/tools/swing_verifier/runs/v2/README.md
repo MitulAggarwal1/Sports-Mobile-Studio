@@ -18,7 +18,7 @@ All 1,820 frame references were verified. Capture groups and frame hashes are di
 | Frozen visual features, mean | 30/33 | 0.889 |
 | Frozen visual features, mean + max | 32/33 | 0.960 |
 
-The mean-only run trained for 24 epochs and reached 0.980 training accuracy. The mean + max run trained for 30 and reached 1.000. Its selected checkpoint's training and validation losses were 0.020864 and 0.157324. The small six-group validation set was used to compare heads and checkpoints. It cannot establish performance on new golfers, venues or sessions. [Run metrics](metrics.json) · [Learning curves](learning_curves.png)
+The mean-only run trained for 24 epochs and reached 0.980 training accuracy. The mean + max run trained for 30 and reached 1.000. Its selected checkpoint's training and validation losses were 0.020864 and 0.157324. The small six-group validation set was used to compare heads and checkpoints. It cannot establish performance on new golfers, venues or sessions. [Run metrics](metrics.json)
 
 ## Errors and threshold sensitivity
 
@@ -27,7 +27,7 @@ The mean-only run trained for 24 epochs and reached 0.980 training accuracy. The
 | Swing | 12 | 1 |
 | Non-swing | 0 | 20 |
 
-Swing precision was 1.000, recall 0.923 and F1 0.960 at 0.50. The missed practice swing scored approximately 0.182. Lowering the threshold to 0.30 introduced two false positives while leaving the false negative. [Per-candidate predictions](predictions.json) · [Confusion matrix](confusion_matrix.json)
+Swing precision was 1.000, recall 0.923 and F1 0.960 at 0.50. The missed practice swing scored approximately 0.182. Lowering the threshold to 0.30 introduced two false positives while leaving the false negative. [Confusion matrix](confusion_matrix.json)
 
 | Threshold | False positives | False negatives | Correct | Swing F1 |
 | ---: | ---: | ---: | ---: | ---: |
@@ -41,8 +41,8 @@ The deployment threshold is fixed at 0.50. A prospective test needs later captur
 
 ## Export and Android checks
 
-The training-time report recorded that ONNX export was unavailable in that environment. A subsequent export produced an opset-17 graph with input `frames` of shape `[1,10,3,160,160]` and one logit. On the same 33 validation candidates, ONNX Runtime and PyTorch agreed on all classes. The maximum absolute probability difference was 9.3583 × 10⁻⁶. The checkpoint is 4,435,937 bytes. The training run reported 62.7 ms mean CPU inference per candidate on its host. This is a host benchmark. [Export report](onnx_export_report.json) · [Paired probabilities](onnx_parity_predictions.json)
+The training-time report recorded that ONNX export was unavailable in that environment. A subsequent export produced an opset-17 graph with input `frames` of shape `[1,10,3,160,160]` and one logit. On the same 33 validation candidates, ONNX Runtime and PyTorch agreed on all classes. The maximum absolute probability difference was 9.3583 × 10⁻⁶. The checkpoint is 4,435,937 bytes. The training run reported 62.7 ms mean CPU inference per candidate on its host. This is a host benchmark. [Export report](onnx_export_report.json)
 
-The physical Android report covers five selected fixtures on a Huawei VOG-L29, API 29. Full input tensor hashes matched and the maximum absolute probability difference was 1.2672 × 10⁻⁶. The handset reproduced the same false negative. Advisory inference and fixtures are in the Android debug source set. [Physical device records](../../android_validation/device_parity_report.json) · [Fixture methodology](../../ANDROID_V2_VALIDATION.md)
+The physical Android report covers five selected fixtures on a Huawei VOG-L29, API 29. Full input tensor hashes matched and the maximum absolute probability difference was 1.2672 × 10⁻⁶. The handset reproduced the same false negative. Advisory inference uses the Android debug source set. The reference pixels and weights are withheld. [Physical device records](../../android_validation/validation_summary.json) · [Fixture methodology](../../ANDROID_V2_VALIDATION.md)
 
-**Reading the original artifacts.** The training report generator reused v1 wording about ten validation candidates and the initial ONNX status. The tables here use the v2 predictions, numeric metrics and later export/device records. The original experiment outputs remain available for inspection. [v1 comparison](../v1/README.md) · [ML results across the project](../../../../../docs/ml-results.md)
+**Reading the original artifacts.** The training report generator reused v1 wording about ten validation candidates and the initial ONNX status. The tables here use the v2 predictions, numeric metrics and later export/device records. The linked JSON files preserve aggregate fields from those records. [v1 comparison](../v1/README.md) · [ML results across the project](../../../../../docs/ml-results.md)

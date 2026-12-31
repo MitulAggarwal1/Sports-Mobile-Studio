@@ -36,6 +36,12 @@ NumPy, OpenCV and the FFmpeg executable available.
 python -m pytest -q camera/tests
 ```
 
+## Recording availability
+
+`GET /latest` returns both `available` and `latestAvailable`. A completed file produces HTTP 200 and the download path. An absent file produces HTTP 404 and both flags are false. On HTTP 200, the phone clients prefer the current field, fall back to the legacy field and treat two missing fields as unavailable. The usual paired capture path polls `GET /status` before `GET /download/latest`.
+
+[Per-camera setup](PROVISIONING.md) · [Service configuration](config/default.json)
+
 ## Manual recording API
 
 `POST /record/start` begins an indefinite recording using the configured full

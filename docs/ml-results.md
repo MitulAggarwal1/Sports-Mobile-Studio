@@ -4,7 +4,7 @@ Three pieces of code answer different questions about a recording. The normal po
 
 ## Motion candidates
 
-Android decodes sampled luminance frames, scores changes over time, smooths the scores and merges nearby regions above threshold. Ordinary setup movement can generate candidates. The root lab export contains 20 analyses, 40 human candidate decisions and three missed-swing records. These are review records with different units and do not yield a stand-alone end-to-end accuracy percentage. The Pi has a separate post-recording analysis CLI. [Android detector](../GolfCam_Android_MVP/app/src/main/java/com/golfcam/app/data/swing/MotionSwingDetector.kt) · [Pi implementation](../camera/src/swing_detection/) · [Motion lab export](../swing-detection-dataset.json)
+Android decodes sampled luminance frames, scores changes over time, smooths the scores and merges nearby regions above threshold. Ordinary setup movement can generate candidates. The private historical lab export contains 20 analyses, 40 human candidate decisions and three missed-swing records. These are review records with different units and do not yield a stand-alone end-to-end accuracy percentage. The Pi has a separate post-recording analysis CLI. [Android detector](../GolfCam_Android_MVP/app/src/main/java/com/golfcam/app/data/swing/MotionSwingDetector.kt) · [Pi implementation](../camera/src/swing_detection/)
 
 ## Golf-ball detection
 
@@ -17,7 +17,7 @@ The private Roboflow export used for the ball experiment contains 24 training im
 
 These are **bounding-box validation metrics**. mAP50 scores detections at an intersection-over-union threshold of 0.50. mAP50–95 averages over progressively tighter overlap thresholds. The difference matters for a small ball. This experiment provides no independent estimate for deciding whether a player hit the ball during a range session.
 
-**Provenance.** The rows above come from the private `golfball_v1/results.csv` (SHA-256 `b543f36834bfe954e7ccc769d8a23f3a310b776bfda3878300d76bad0cb66017`). Its run's `weights/best.onnx` and the Android asset have identical bytes (SHA-256 `8807d940012264c301ea07e94398596528cd54b535770b1be50f7d6a2cfcf771`). The original settings, CSV and labelled image split are held outside Git. A separate local run used different settings and lacks an artifact match to the app. [Bundled model location](../GolfCam_Android_MVP/app/src/main/assets/) · [Model and data attribution](../ATTRIBUTION.md)
+**Provenance.** The rows above come from the private `golfball_v1/results.csv` (SHA-256 `b543f36834bfe954e7ccc769d8a23f3a310b776bfda3878300d76bad0cb66017`). Its run's `weights/best.onnx` and the historical Android asset had identical bytes (SHA-256 `8807d940012264c301ea07e94398596528cd54b535770b1be50f7d6a2cfcf771`). The original settings, CSV and labelled image split are held outside Git. A separate local run used different settings and lacks an artifact match to the app. [Selected CSV rows](evidence/ball-validation.csv) · [Model and data attribution](../ATTRIBUTION.md)
 
 ## Swing Verifier
 

@@ -1,5 +1,7 @@
 # GolfCam iOS Build 10 review
 
+> Historical engineering record. Commit IDs and CI details refer to the private development graph. The release copy uses example addresses and an inactive workflow template. Follow the [current test notes](../docs/validation.md) for results on the sanitised source.
+
 This candidate targets version 1.0 on `ios/testflight-distribution` from `1c5fc2c`. Debug and Release default to build 10 in Xcode. The existing Codemagic TestFlight workflow overrides that default with `PROJECT_BUILD_NUMBER`. Confirm the counter and the existing App Store Connect availability check before distribution.
 
 **Status** — Build 10 source candidate. The live iPhone preview, real camera handoff and deployment remain unverified. See the [physical acceptance checklist](Build-10-device-checklist.md) and [camera deployment and rollback](../camera/deploy/preview-transition.md).

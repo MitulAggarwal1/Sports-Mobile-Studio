@@ -1,5 +1,7 @@
 # Build 9 candidate verification
 
+> Historical engineering record. Commit IDs and CI details refer to the private development graph. The release copy uses example addresses and an inactive workflow template. Follow the [current test notes](../docs/validation.md) for results on the sanitised source.
+
 ## What the code and Build 8 observations establish
 
 | Path | Evidence |
