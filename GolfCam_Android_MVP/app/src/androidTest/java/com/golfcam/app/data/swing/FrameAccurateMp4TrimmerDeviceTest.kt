@@ -98,7 +98,17 @@ class FrameAccurateMp4TrimmerDeviceTest {
             }
             val duration = format.getLong(MediaFormat.KEY_DURATION) / 1_000_000.0
             extractor.selectTrack(track)
-            val buffer = java.nio.ByteBuffer.allocate(16)
+            // MediaExtractor copies a whole compressed sample, including for this readability check.
+            val sampleBytes = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                extractor.sampleSize
+            } else if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).toLong()
+            } else {
+                // Legacy MP4 extractors may omit the size hint. Allow one uncompressed RGBA frame.
+                width.toLong() * height * 4
+            }
+            require(sampleBytes in 1..Int.MAX_VALUE.toLong()) { "Invalid video sample size: $sampleBytes" }
+            val buffer = java.nio.ByteBuffer.allocateDirect(sampleBytes.toInt())
             val readable = extractor.readSampleData(buffer, 0) > 0
             val displayWidth = if (rotation % 180 == 0) width else height
             val displayHeight = if (rotation % 180 == 0) height else width
