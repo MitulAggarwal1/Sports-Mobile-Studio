@@ -26,6 +26,30 @@ import kotlin.io.path.createTempDirectory
 
 class HttpResponseOwnershipTest {
     @Test
+    fun latestSupportsLegacyAndCurrentKeysAndClosesTheBody() = runTest {
+        for ((json, expected) in listOf(
+            """{"available":true}""" to true,
+            """{"latestAvailable":true}""" to true,
+            """{"latestAvailable":false,"available":true}""" to false,
+            """{"latestAvailable":null,"available":true}""" to true,
+            """{"available":false}""" to false,
+            "{}" to false
+        )) {
+            val body = TrackingBody(json.encodeToByteArray())
+            val result = cameraClient(responseClient(200, body)).latest()
+            assertTrue(result.successful && result.body?.latestAvailable == expected)
+            assertTrue(body.closed)
+        }
+    }
+
+    @Test
+    fun latestPreservesMissingFileStatus() = runTest {
+        val body = TrackingBody("""{"available":false}""".encodeToByteArray())
+        val result = cameraClient(responseClient(404, body)).latest()
+        assertTrue(result.code == 404 && result.body == null && body.closed)
+    }
+
+    @Test
     fun successfulJsonResponseBodyIsClosed() = runTest {
         val body = TrackingBody(
             """{"apiVersion":"1.0","hostname":"golfcam1","ok":true,"role":"face"}"""

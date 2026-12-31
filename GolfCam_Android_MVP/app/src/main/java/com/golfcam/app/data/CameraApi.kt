@@ -75,9 +75,13 @@ data class RecordResponse(
 )
 
 data class LatestResponse(
-    val latestAvailable: Boolean = false,
-    val sessionId: String? = null
-)
+    @com.squareup.moshi.Json(name = "latestAvailable") private val current: Boolean? = null,
+    val sessionId: String? = null,
+    @com.squareup.moshi.Json(name = "available") private val legacy: Boolean? = null
+) {
+    // Honour a current false value even if a legacy peer also reports true.
+    val latestAvailable: Boolean get() = current ?: legacy ?: false
+}
 
 data class CameraRecordingConfig(
     val width: Int,

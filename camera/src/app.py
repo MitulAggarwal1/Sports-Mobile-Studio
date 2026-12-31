@@ -965,6 +965,7 @@ def latest():
         return jsonify(
             {
                 "available": False,
+                "latestAvailable": False,
                 "message": (
                     "No completed recording is available."
                 ),
@@ -974,6 +975,7 @@ def latest():
     return jsonify(
         {
             "available": True,
+            "latestAvailable": True,
             "deviceId": effective_device_id(),
             "role": effective_role(),
             "filename": MP4_FILE.name,

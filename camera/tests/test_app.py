@@ -108,6 +108,20 @@ class CameraConfigTests(unittest.TestCase):
         config_path.write_text(json.dumps(config), encoding="utf-8")
         return config_path
 
+    def test_latest_advertises_both_keys_and_preserves_not_found(self):
+        completed = Path(self.runtime_directory.name) / "completed.mp4"
+        with mock.patch.object(app_module, "MP4_FILE", completed):
+            for present, code in ((False, 404), (True, 200)):
+                if present:
+                    completed.write_bytes(b"test content")
+                result = self.client.get("/latest")
+                self.assertEqual(result.status_code, code)
+                payload = result.get_json()
+                self.assertIs(payload["available"], present)
+                self.assertIs(payload["latestAvailable"], present)
+                if present:
+                    self.assertEqual(payload["downloadPath"], "/download/latest")
+
     def test_valid_config_loads(self):
         config = load_camera_config(self.write_config(VALID_CONFIG))
 

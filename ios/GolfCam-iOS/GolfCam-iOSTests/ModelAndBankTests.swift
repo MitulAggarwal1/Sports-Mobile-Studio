@@ -2,6 +2,20 @@ import XCTest
 @testable import GolfCam_iOS
 
 final class ModelAndBankTests: XCTestCase {
+    func testLatestResponseAcceptsBothWireFormats() throws {
+        for (json, expected) in [
+            (#"{"available":true}"#, true),
+            (#"{"latestAvailable":true}"#, true),
+            (#"{"latestAvailable":false,"available":true}"#, false),
+            (#"{"latestAvailable":null,"available":true}"#, true),
+            (#"{"available":false}"#, false),
+            ("{}", false)
+        ] {
+            let parsed = try JSONDecoder().decode(LatestResponse.self, from: Data(json.utf8))
+            XCTAssertEqual(parsed.latestAvailable, expected)
+        }
+    }
+
     func testTimelineMapsBothSignsAndClampsToSamePhysicalInstant() throws {
         let laterDTL = try XCTUnwrap(ReviewTimeline(offset: -0.35, faceDuration: 6.66, dtlDuration: 6.86))
         XCTAssertEqual(laterDTL.pair(from: .face, seconds: 0).face, 0.35)

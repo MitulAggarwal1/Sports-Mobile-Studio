@@ -100,6 +100,23 @@ struct RecordResponse: Codable, Equatable, Sendable {
 struct LatestResponse: Codable, Equatable, Sendable {
     let latestAvailable: Bool
     let sessionId: String?
+
+    private enum CodingKeys: String, CodingKey { case latestAvailable, sessionId }
+    private enum LegacyKeys: String, CodingKey { case available }
+
+    init(latestAvailable: Bool, sessionId: String?) {
+        self.latestAvailable = latestAvailable
+        self.sessionId = sessionId
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+        latestAvailable = try values.decodeIfPresent(Bool.self, forKey: .latestAvailable)
+            ?? legacy.decodeIfPresent(Bool.self, forKey: .available)
+            ?? false
+        sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
+    }
 }
 
 struct CameraRecordingConfig: Codable, Equatable, Sendable {
